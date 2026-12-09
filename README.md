@@ -240,6 +240,21 @@ línea y en las celdas de Tiempo y Ahorro) se explica el motivo.
 Cada trabajo en cola que aún no ha empezado muestra su tiempo y peso estimados
 en la tarjeta de la cola, con el mismo criterio.
 
+### Prueba de velocidad con un vídeo de ejemplo
+
+Para no esperar a que termine una conversión larga, en **Ajustes → Estimaciones**
+hay un botón que mide una máquina al momento: descarga una sola vez el tráiler de
+**Sintel** (Blender Foundation, CC BY 3.0; 52 s, 1080p, H.264, ~15 MB) y lo
+convierte con el perfil elegido en esa máquina.
+
+- El vídeo se guarda en `.benchmark/` dentro de la carpeta de salida (los agentes
+  lo ven en la misma ruta) y **nunca** entra en la biblioteca.
+- La salida se borra al terminar; solo queda la muestra medida (velocidad y
+  ratio), que ya se usa en Pendientes y en la cola.
+- Ocupa la máquina: si está convirtiendo, la prueba espera su turno. Medir con
+  otro encode en marcha daría números falsos.
+- Los trabajos de prueba no aparecen en la cola ni en el historial.
+
 ## Acceso con contraseña (opcional)
 
 En **Ajustes → Acceso** se puede marcar «Pedir usuario y contraseña». Hasta que

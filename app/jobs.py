@@ -1487,6 +1487,29 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
     """Cierra un trabajo: éxito con verificación, cancelado, reencolado o error."""
     job_id = job["id"]
     out_base = os.path.splitext(out_path or "")[0]
+    if rc == 0 and not canceled and job.get("kind") == "bench":
+        # prueba de velocidad: solo interesa la muestra (velocidad y ratio),
+        # sin verificación, sin avisos y sin dejar basura en Convertidos
+        final = out_path if out_path and os.path.exists(out_path) else None
+        size = None
+        try:
+            size = os.path.getsize(final) if final else None
+        except OSError:
+            size = None
+        _update(conn, job["id"], status="done", progress=100.0, finished=time.time(),
+                out_path=None, out_size=size, message="prueba de velocidad",
+                log="\n".join(log_lines[-8:]))
+        try:
+            _record_stat(conn, dict(job, out_size=size, finished=time.time()))
+        except Exception:  # noqa: BLE001
+            pass
+        conn.commit()
+        if final:
+            try:
+                os.remove(final)
+            except OSError:
+                pass
+        return
     if rc == 0 and not canceled:
         final = out_path if out_path and os.path.exists(out_path) else None
         try:
@@ -1680,7 +1703,8 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
 def list_jobs(limit=200):
     conn = db.connect()
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM jobs ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1"
+        "SELECT * FROM jobs WHERE COALESCE(kind,'') != 'bench'"
+        " ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1"
         " ELSE 2 END, id DESC LIMIT ?", (limit,)
     ).fetchall()]
     cache = {}
@@ -1706,6 +1730,86 @@ def list_jobs(limit=200):
     finally:
         conn.close()
     return rows
+
+
+BENCH_DIR = os.path.join(OUTPUT_ROOT, ".benchmark")
+BENCH_CLIP = "sintel-1080p-h264.mp4"
+# Sintel (Blender Foundation), CC BY 3.0: 52 s, 1080p, H.264, ~15 MB
+BENCH_URL = "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4"
+
+
+def bench_clip_path():
+    return os.path.join(BENCH_DIR, BENCH_CLIP)
+
+
+def ensure_bench_clip():
+    """Descarga el clip de prueba una sola vez (en /output, que ven los agentes)."""
+    path = bench_clip_path()
+    try:
+        if os.path.getsize(path) > 5_000_000:
+            return path
+    except OSError:
+        pass
+    os.makedirs(BENCH_DIR, exist_ok=True)
+    tmp = path + ".part"
+    req = urllib.request.Request(BENCH_URL, headers={"User-Agent": "CodecForge"})
+    with urllib.request.urlopen(req, timeout=180) as r, open(tmp, "wb") as fh:
+        shutil.copyfileobj(r, fh)
+    os.replace(tmp, path)
+    return path
+
+
+def _probe_duration(path):
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                            "-of", "default=nw=1:nk=1", path],
+                           capture_output=True, text=True, timeout=60)
+        return float(r.stdout.strip())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def start_benchmark(worker, preset):
+    """Encola una conversión corta del clip de prueba para medir esa máquina."""
+    presets = {p["full"]: p for p in load_presets()}
+    if preset not in presets:
+        raise ValueError("perfil desconocido")
+    path = ensure_bench_clip()
+    conn = db.connect()
+    try:
+        conn.execute("DELETE FROM jobs WHERE kind = 'bench'")
+        cur = conn.execute(
+            "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full, status,"
+            " created, worker, kind, progress) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (path, ".benchmark/prueba", "Prueba de velocidad (Sintel 1080p, 52 s)",
+             os.path.getsize(path), _probe_duration(path), presets[preset]["name"], preset,
+             "queued", time.time(), worker or LOCAL_WORKER, "bench", 0.0))
+        conn.commit()
+        job_id = cur.lastrowid
+    finally:
+        conn.close()
+    if (worker or LOCAL_WORKER) == LOCAL_WORKER:
+        start_worker()
+    return job_id
+
+
+def bench_status():
+    """Estado (y resultado) de la última prueba de velocidad."""
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM jobs WHERE kind = 'bench' ORDER BY id DESC LIMIT 1").fetchone()
+        if not row:
+            return None
+        out = dict(row)
+        st = conn.execute("SELECT * FROM stats WHERE job_id = ?", (row["id"],)).fetchone()
+        if st and st["seconds"]:
+            out["speed"] = round(st["duration"] / st["seconds"], 2) if st["duration"] else None
+            out["ratio"] = round(st["out_size"] / st["in_size"], 3) if (st["out_size"] and st["in_size"]) else None
+            out["out_size"] = st["out_size"]
+            out["in_size"] = st["in_size"]
+    finally:
+        conn.close()
+    return out
 
 
 def _file_info(conn, path):

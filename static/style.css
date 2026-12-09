@@ -334,3 +334,7 @@ body.browsing #folders .folder{cursor:progress}
 }
 /* columna de la derecha: la burbuja crece hacia la izquierda para no salirse */
 .ptable td.tip-r[data-tip]:hover::after{left:auto;right:0}
+
+/* ---------- prueba de velocidad ---------- */
+.benchrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px}
+.benchrow select{max-width:min(320px,60vw)}

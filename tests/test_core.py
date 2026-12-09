@@ -136,6 +136,35 @@ class TestCola(Base):
             jobs.enqueue([f"{LIB}/Peliculas/x.mkv"], "No Existe", worker="pcsamuel")
 
 
+class TestBenchmark(Base):
+    def test_prueba_no_entra_en_la_cola_ni_toca_la_biblioteca(self):
+        clip = os.path.join(os.environ["OUTPUT_ROOT"], "clip-de-prueba.mp4")
+        with open(clip, "wb") as fh:
+            fh.write(b"0" * 1024)
+        orig_clip, orig_probe = jobs.ensure_bench_clip, jobs._probe_duration
+        jobs.ensure_bench_clip = lambda: clip
+        jobs._probe_duration = lambda _p: 52.2
+        try:
+            jid = jobs.start_benchmark("pcsamuel", PRESET)
+        finally:
+            jobs.ensure_bench_clip, jobs._probe_duration = orig_clip, orig_probe
+        self.assertTrue(jid)
+        fila = self.conn.execute("SELECT kind, worker, status, duration FROM jobs WHERE id = ?", (jid,)).fetchone()
+        self.assertEqual(fila["kind"], "bench")
+        self.assertEqual(fila["duration"], 52.2)
+        # no aparece en la cola de la web
+        self.assertNotIn(jid, [j["id"] for j in jobs.list_jobs()])
+        # una segunda prueba sustituye a la anterior
+        jobs.ensure_bench_clip = lambda: clip
+        jobs._probe_duration = lambda _p: 52.2
+        try:
+            jid2 = jobs.start_benchmark("local", PRESET)
+        finally:
+            jobs.ensure_bench_clip, jobs._probe_duration = orig_clip, orig_probe
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM jobs WHERE kind='bench'").fetchone()[0], 1)
+        self.assertNotEqual(jid, jid2)
+
+
 class TestRetencion(Base):
     def test_solo_borra_los_sustituidos(self):
         now = time.time()

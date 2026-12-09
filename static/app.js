@@ -1446,6 +1446,22 @@ function renderSettings() {
       ${check("setonstart", st.scan_on_start, L("Escanear al arrancar", "Scan on startup"))}
     </div>
     <div class="setgroup">
+      <div class="settitle">${L("Estimaciones", "Estimates")}</div>
+      <div class="setrow">
+        <label>${L("Medir una máquina", "Measure a machine")}</label>
+        <div>
+          <div class="benchrow">
+            <select id="setbenchworker">${(state.workers.length ? state.workers : [{name:"local"}]).map((w) =>
+              `<option value="${esc(w.name)}" ${w.name === (state.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? L("este servidor", "this server") : w.name)}</option>`).join("")}</select>
+            <select id="setbenchpreset">${presets.map((p) =>
+              `<option value="${esc(p.full)}" ${p.full === (st.default_preset || (presets[0] || {}).full) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+            <button class="btn tiny" id="setbenchgo">${L("Probar ahora", "Test now")}</button>
+          </div>
+          <div class="dim small" id="setbenchinfo">${L("Convierte 52 s de vídeo 1080p H.264 (Sintel, Creative Commons) para medir velocidad y tamaño reales. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts 52 s of 1080p H.264 footage (Sintel, Creative Commons) to measure real speed and size. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
+        </div>
+      </div>
+    </div>
+    <div class="setgroup">
       <div class="settitle">${L("Acceso", "Access")}</div>
       ${check("setauthen", st.auth_enabled, L("Pedir usuario y contraseña", "Require a password"))}
       <div class="setrow">
@@ -1479,7 +1495,53 @@ function renderSettings() {
     </div>`;
 }
 
+let benchTimer = null;
+
+async function runBenchmark() {
+  const info = $("#setbenchinfo");
+  const preset = $("#setbenchpreset").value;
+  const worker = $("#setbenchworker").value;
+  if (!preset) { toast(L("Elige un perfil", "Pick a profile"), "bad"); return; }
+  info.textContent = L("Preparando el vídeo de prueba…", "Preparing the test clip…");
+  const r = await fetch("/api/benchmark", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ worker, preset }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { info.textContent = d.detail || L("No se pudo empezar", "Could not start"); return; }
+  clearTimeout(benchTimer);
+  const t0 = Date.now();
+  const tick = async () => {
+    const st = await (await fetch("/api/benchmark/status")).json();
+    if (st.status === "queued") {
+      info.textContent = L("En cola en " + (st.worker === "local" ? "este servidor" : st.worker) + "…",
+                           "Queued on " + (st.worker === "local" ? "this server" : st.worker) + "…");
+    } else if (st.status === "running") {
+      info.textContent = L(`Convirtiendo… ${Math.round(st.progress || 0)} %`,
+                           `Converting… ${Math.round(st.progress || 0)} %`);
+    } else if (st.status === "done") {
+      const seg = Math.round((Date.now() - t0) / 1000);
+      const partes = [];
+      if (st.speed) partes.push(L(`tarda ${Math.round(52 / st.speed)} s en 52 s de vídeo (${st.speed.toFixed(2)}× tiempo real)`,
+                                   `takes ${Math.round(52 / st.speed)} s for 52 s of video (${st.speed.toFixed(2)}× real time)`));
+      if (st.ratio) partes.push(L(`la salida pesa el ${Math.round(st.ratio * 100)} % del original`,
+                                  `output is ${Math.round(st.ratio * 100)}% of the original`));
+      info.textContent = L(`Listo en ${seg} s · ${partes.join(" · ")}. Ya cuenta para las estimaciones.`,
+                           `Done in ${seg} s · ${partes.join(" · ")}. It now counts for the estimates.`);
+      return;
+    } else if (st.status === "error") {
+      info.textContent = L("La prueba falló: ", "The test failed: ") + (st.message || "");
+      return;
+    } else {
+      info.textContent = L("Empezando…", "Starting…");
+    }
+    benchTimer = setTimeout(tick, 2000);
+  };
+  tick();
+}
+
 document.addEventListener("click", (e) => {
+  if (e.target && e.target.id === "setbenchgo") { e.preventDefault(); runBenchmark(); }
   if (e.target && e.target.id === "setlogout") {
     fetch("/api/logout", { method: "POST" }).then(() => { location.href = "/login"; });
   }

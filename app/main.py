@@ -680,6 +680,31 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
     }
 
 
+class BenchIn(BaseModel):
+    worker: str = ""
+    preset: str = ""
+
+
+@app.post("/api/benchmark")
+def benchmark(req: BenchIn):
+    try:
+        job_id = jobs.start_benchmark(req.worker, req.preset)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"no se pudo preparar el vídeo de prueba: {e}") from e
+    return {"job_id": job_id}
+
+
+@app.get("/api/benchmark/status")
+def benchmark_status():
+    j = jobs.bench_status()
+    if not j:
+        return {"status": "none"}
+    return {k: j.get(k) for k in ("id", "status", "worker", "progress", "message",
+                                  "speed", "ratio", "in_size", "out_size")}
+
+
 @app.get("/api/jellyfin")
 def jellyfin_info():
     sessions = jobs.jellyfin_sessions()
