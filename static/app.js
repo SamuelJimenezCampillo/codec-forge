@@ -1186,9 +1186,9 @@ $("#morebtn").addEventListener("click", () => {
 
 /* ---------------- ajustes ---------------- */
 const AUDIO_FALLBACK = {
-  all: ["todas las pistas del fichero", "every track in the file"],
-  any: ["solo si no tienen idioma", "only when tracks have no language tag"],
-  none: ["nada (dejar la salida sin ese audio)", "nothing (skip the file's audio)"],
+  all: ["todas las pistas del fichero (no perder audio)", "every track in the file (never lose audio)"],
+  first: ["solo la primera pista (audio principal)", "only the first track (main audio)"],
+  none: ["nada: dejar la salida sin audio", "nothing: leave the output without audio"],
 };
 
 function renderSettings() {

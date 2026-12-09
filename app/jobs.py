@@ -772,7 +772,11 @@ def _audio_plan(path, preset_full):
         mode = cfg.get("audio_fallback") or "all"
         if mode == "none":
             return [], " (sin pista en %s)" % ", ".join(wanted)
-        keep = sorted(set(present)) or ["und"]
+        if mode == "first":
+            # solo el audio principal: la primera pista del fichero
+            keep = [tracks[0]["lang"]] if tracks else []
+        else:
+            keep = sorted(set(present)) or ["und"]
 
     lightest = bool(cfg.get("audio_prefer_lightest"))
     chosen, first = [], []

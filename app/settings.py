@@ -16,7 +16,7 @@ DEFAULTS = {
     "lang": "es",                      # es | en
     # audio
     "audio_langs": "",                 # "spa,eng" (orden de preferencia); vacío = las del perfil
-    "audio_fallback": "all",           # all = todas las del fichero | any = sin etiqueta | none
+    "audio_fallback": "all",           # all = todas las del fichero | first = solo la primera | none = sin audio
     "audio_prefer_lightest": True,     # elegir la pista más ligera del idioma
     # conversión / biblioteca
     "default_preset": "",              # perfil preseleccionado (vacío = el primero de "Mis perfiles")
@@ -26,7 +26,7 @@ DEFAULTS = {
 
 _ALLOWED = {
     "lang": {"es", "en"},
-    "audio_fallback": {"all", "any", "none"},
+    "audio_fallback": {"all", "first", "none"},
 }
 
 
@@ -45,6 +45,8 @@ def _clean(values):
                 continue
         else:
             val = str(val if val is not None else "").strip()
+            if key == "audio_fallback" and val == "any":
+                val = "all"            # valor antiguo
             if key in _ALLOWED and val not in _ALLOWED[key]:
                 continue
             out[key] = val
