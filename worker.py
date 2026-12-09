@@ -34,6 +34,9 @@ LOGS = os.environ.get("LOGS_DIR", "/data/logs")
 # el servidor manda "--preset-import-file <ruta suya>"; el agente se descarga el
 # presets.json efectivo (GUI + importados) y reescribe esa ruta a una local
 PRESETS_LOCAL = os.environ.get("PRESETS_FILE", "/data/presets.json")
+# dueño de la salida (igual que en el servidor) para que Jellyfin pueda leerla
+FILE_UID = int(os.environ.get("FILE_UID", "0") or 0)
+FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
 VERSION = "1"
 
 RE_PROGRESS = re.compile(r"([\d.]+)\s*%")
@@ -237,6 +240,18 @@ def run_job(job):
             rc = proc.returncode if proc.returncode is not None else -1
             break
         time.sleep(0.5)
+
+    if FILE_UID and job.get("out_path"):
+        try:
+            os.chown(job["out_path"], FILE_UID, FILE_GID)
+            d = os.path.dirname(job["out_path"])
+            for _ in range(6):
+                if d in ("/", "") or not d.startswith("/output"):
+                    break
+                os.chown(d, FILE_UID, FILE_GID)
+                d = os.path.dirname(d)
+        except OSError as e:
+            log("no pude ajustar el propietario:", e)
 
     tail = ""
     try:
