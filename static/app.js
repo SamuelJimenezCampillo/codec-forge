@@ -713,6 +713,13 @@ function renderJobs() {
       </div>
       <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : L("este servidor", "this server")}${offWorkers.has(j.worker || "local") && j.status === "running" ? ` <b class="jfoff">${L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
       <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
+      ${j.status === "queued" ? `<div class="qmove">
+        <button class="btn tiny ghost" data-act="jup" data-id="${j.id}" title="${L("Subir en la cola", "Move up")}">↑</button>
+        <button class="btn tiny ghost" data-act="jdown" data-id="${j.id}" title="${L("Bajar en la cola", "Move down")}">↓</button>
+        <span class="dim small">${L("máquina:", "machine:")}</span>
+        <select data-act="jworker" data-id="${j.id}">${(state.workers.length ? state.workers : [{ name: "local" }]).map((w) =>
+          `<option value="${esc(w.name)}" ${w.name === (j.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? L("este servidor", "this server") : w.name)}</option>`).join("")}</select>
+      </div>` : ""}
       <div class="jobmeta dim small"${j.status === "queued" ? ` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"` : ""}>${j.status === "queued"
         ? queuedEstimate(j)
         : ""}${j.status === "running" && !isReplacing ? pct.toFixed(1) + " % " + fps + " " + eta : ""}${isReplacing
@@ -753,6 +760,19 @@ function renderJobs() {
         const open = !state.checksOpen.has(key);
         if (open) state.checksOpen.add(key); else state.checksOpen.delete(key);
         if (el) el.hidden = !open;
+        return;
+      }
+      if (act === "jup" || act === "jdown") {
+        const r = await fetch(`/api/jobs/${id}/move`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dir: act === "jup" ? "up" : "down" }),
+        });
+        if (!r.ok) {
+          const d = await r.json().catch(() => ({}));
+          toast(d.detail || L("No se pudo mover", "Could not move"), "bad");
+          return;
+        }
+        await pollJobs();
         return;
       }
       if (act === "ssim") {
@@ -1257,6 +1277,22 @@ function gotoPending(path) {
   if (state.view !== "pending") setView("pending");
 }
 
+document.addEventListener("change", async (e) => {
+  const sel = e.target;
+  if (!sel || sel.dataset.act !== "jworker") return;
+  const r = await fetch(`/api/jobs/${sel.dataset.id}/worker`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ worker: sel.value }),
+  });
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    toast(d.detail || L("No se pudo cambiar", "Could not change"), "bad");
+  } else {
+    toast(L("Máquina cambiada", "Machine changed"), "ok");
+  }
+  await pollJobs();
+});
+
 $("#targetsel").addEventListener("change", (e) => {
   state.pendingTarget = e.target.value;
   state.pendingPreset = null;
@@ -1338,6 +1374,29 @@ const AUDIO_FALLBACK = {
   first: ["solo la primera pista (audio principal)", "only the first track (main audio)"],
   none: ["nada: dejar la salida sin audio", "nothing: leave the output without audio"],
 };
+
+async function loadPerformance() {
+  const box = $("#perfbox");
+  if (!box) return;
+  let d = {};
+  try { d = await (await fetch("/api/performance")).json(); } catch (e) { box.textContent = "—"; return; }
+  const rows = d.rows || [];
+  if (!rows.length) {
+    box.textContent = L("Todavía no hay medidas. Usa «Probar ahora».",
+                        "No measurements yet. Use “Test now”.");
+    return;
+  }
+  box.innerHTML = `<table class="perftable">
+    <thead><tr><th>${L("Máquina", "Machine")}</th><th>${L("Resolución", "Resolution")}</th>
+      <th class="num">fps</th><th class="num">${L("Salida", "Output")}</th>
+      <th class="num">${L("Muestras", "Samples")}</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr>
+      <td>${esc(r.worker === "local" ? L("este servidor", "this server") : r.worker)}</td>
+      <td class="dim">${r.width}×${r.height}</td>
+      <td class="num">${r.fps}</td>
+      <td class="num">${r.ratio ? Math.round(r.ratio * 100) + " %" : "—"}</td>
+      <td class="num dim">${r.samples}</td></tr>`).join("")}</tbody></table>`;
+}
 
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
@@ -1466,6 +1525,10 @@ function renderSettings() {
           <div class="dim small" id="setbenchinfo">${L("Convierte 52 s de Sintel (Creative Commons) en cada resolución para medir velocidad y tamaño reales. Se descargan una sola vez. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts 52 s of Sintel (Creative Commons) at each resolution to measure real speed and size. Downloaded once. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
         </div>
       </div>
+      <div class="setrow">
+        <label>${L("Rendimiento medido", "Measured speed")}</label>
+        <div id="perfbox" class="dim small">${L("Cargando…", "Loading…")}</div>
+      </div>
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Acceso", "Access")}</div>
@@ -1499,6 +1562,7 @@ function renderSettings() {
         </div>
       </div>
     </div>`;
+  loadPerformance();
 }
 
 let benchTimer = null;

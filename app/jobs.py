@@ -2643,7 +2643,7 @@ def claim(worker_name):
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT * FROM jobs WHERE status='queued' AND COALESCE(worker, ?) = ?"
-            " ORDER BY id LIMIT 1", (LOCAL_WORKER, worker_name)
+            " ORDER BY COALESCE(priority, id), id LIMIT 1", (LOCAL_WORKER, worker_name)
         ).fetchone()
         if not row:
             conn.rollback()
@@ -2665,6 +2665,95 @@ def claim(worker_name):
                 "out_path": out_path, "note": note or "", "preset": job["preset"]}
     finally:
         conn.close()
+
+
+def move_job(job_id, direction):
+    """Sube o baja un trabajo dentro de la cola de su máquina."""
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            return False, "no existe"
+        if row["status"] != "queued":
+            return False, "solo se puede mover lo que está en cola"
+        worker = row["worker"] or LOCAL_WORKER
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id FROM jobs WHERE status='queued' AND COALESCE(worker, ?) = ?"
+            " ORDER BY COALESCE(priority, id), id", (LOCAL_WORKER, worker))]
+        ids = [r["id"] for r in rows]
+        i = ids.index(job_id)
+        j = i - 1 if direction == "up" else i + 1
+        if j < 0 or j >= len(ids):
+            return False, "ya está en un extremo"
+        # se materializa el orden y se intercambian las dos posiciones
+        for k, jid in enumerate(ids):
+            conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (k * 10, jid))
+        conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (j * 10, job_id))
+        conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (i * 10, ids[j]))
+        conn.commit()
+        return True, None
+    finally:
+        conn.close()
+
+
+def set_job_worker(job_id, worker):
+    """Cambia la máquina de un trabajo que aún no ha empezado."""
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            return False, "no existe"
+        if row["status"] != "queued":
+            return False, "solo se puede cambiar mientras está en cola"
+        conocidas = {r["name"] for r in conn.execute("SELECT name FROM workers")} | {LOCAL_WORKER}
+        if worker not in conocidas:
+            return False, "máquina desconocida"
+        conn.execute("UPDATE jobs SET worker = ? WHERE id = ?", (worker, job_id))
+        conn.commit()
+    finally:
+        conn.close()
+    if worker == LOCAL_WORKER:
+        start_worker()
+    return True, None
+
+
+def performance():
+    """Rendimiento medido por máquina y resolución (para la tabla de Ajustes)."""
+    conn = db.connect()
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT worker, width, height, fps, duration, seconds, in_size, out_size, finished,"
+            " preset_name FROM stats")]
+    finally:
+        conn.close()
+    grupos = {}
+    for r in rows:
+        if not (r["width"] and r["height"]):
+            continue
+        clave = (r["worker"] or "local", r["width"], r["height"])
+        g = grupos.setdefault(clave, {"worker": clave[0], "width": r["width"],
+                                      "height": r["height"], "n": 0, "dur": 0.0,
+                                      "seg": 0.0, "frames": 0.0, "size_in": 0,
+                                      "size_out": 0, "last": 0, "preset": r["preset_name"]})
+        g["n"] += 1
+        g["dur"] += r["duration"] or 0
+        g["frames"] += (r["duration"] or 0) * (r["fps"] or 24)
+        g["seg"] += r["seconds"] or 0
+        g["size_in"] += r["in_size"] or 0
+        g["size_out"] += r["out_size"] or 0
+        g["last"] = max(g["last"], r["finished"] or 0)
+    out = []
+    for g in grupos.values():
+        if not g["seg"]:
+            continue
+        fps_src = g["frames"] / g["seg"]
+        out.append({
+            "worker": g["worker"], "width": g["width"], "height": g["height"],
+            "fps": round(fps_src, 1),
+            "ratio": round(g["size_out"] / g["size_in"], 3) if g["size_in"] and g["size_out"] else None,
+            "samples": g["n"], "last": int(g["last"]), "preset": g["preset"],
+        })
+    return sorted(out, key=lambda x: (x["worker"] != "local", x["worker"], x["height"]))
 
 
 def worker_progress(job_id, pct=None, fps=None, eta=None, message=None):

@@ -344,3 +344,13 @@ body.browsing #folders .folder{cursor:progress}
   width:min(520px,100%);resize:vertical}
 
 .jdown{color:var(--accent);font-weight:600}
+
+/* ---------- cola: mover y cambiar de máquina ---------- */
+.qmove{display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.qmove select{background:var(--panel2);color:var(--txt);border:1px solid var(--line);
+  border-radius:8px;padding:4px 8px;font-size:12px}
+.perftable{border-collapse:collapse;margin-top:6px;font-size:12px;min-width:min(520px,100%)}
+.perftable th{text-align:left;color:var(--dim);font-weight:600;padding:4px 10px 4px 0;
+  border-bottom:1px solid var(--line)}
+.perftable td{padding:4px 10px 4px 0;border-bottom:1px solid var(--line)}
+.perftable .num{text-align:right}

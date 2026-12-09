@@ -94,6 +94,7 @@ MIGRATIONS = [
     ("jobs", "replaced", "INTEGER"),
     ("stats", "worker", "TEXT"),
     ("jobs", "kind", "TEXT"),
+    ("jobs", "priority", "INTEGER"),
     ("stats", "width", "INTEGER"),
     ("stats", "height", "INTEGER"),
     ("stats", "fps", "REAL"),

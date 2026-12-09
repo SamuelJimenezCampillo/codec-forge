@@ -443,6 +443,35 @@ def job_create(req: JobRequest):
     return {"created": len(ids), "ids": ids, "skipped": skipped}
 
 
+class MoveIn(BaseModel):
+    dir: str = "up"
+
+
+class JobWorkerIn(BaseModel):
+    worker: str = ""
+
+
+@app.post("/api/jobs/{job_id}/move")
+def job_move(job_id: int, body: MoveIn):
+    ok, err = jobs.move_job(job_id, body.dir)
+    if not ok:
+        raise HTTPException(400, err)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/worker")
+def job_worker(job_id: int, body: JobWorkerIn):
+    ok, err = jobs.set_job_worker(job_id, body.worker)
+    if not ok:
+        raise HTTPException(400, err)
+    return {"ok": True}
+
+
+@app.get("/api/performance")
+def performance():
+    return {"rows": jobs.performance()}
+
+
 @app.post("/api/jobs/{job_id}/cancel")
 def job_cancel(job_id: int, req: Request):
     print(f"[cancel] job {job_id} desde {req.client.host} ua={req.headers.get('user-agent','')[:60]}",

@@ -189,6 +189,9 @@ barra de selección con **Sustituir N originales** y **Quitar N de la cola**
   sustitución es un `rename` instantáneo. Aquí están en dos *bind mounts*
   distintos del mismo NFS, así que Linux devuelve `EXDEV` y se copia a unos
   50 MB/s (una película de 3,7 GB tarda ~75 s, con su barra).
+- Mientras un trabajo está **en cola** se puede **subir o bajar** dentro de la
+  cola de su máquina y **cambiar de máquina** con el desplegable de su tarjeta.
+  En cuanto empieza, ambas cosas desaparecen.
 - **Quitar en lote** solo borra entradas de la cola (no toca ningún fichero de
   la biblioteca) y nunca quita trabajos que estén en cola o convirtiendo.
 
@@ -242,6 +245,10 @@ línea y en las celdas de Tiempo y Ahorro) se explica el motivo.
 
 Cada trabajo en cola que aún no ha empezado muestra su tiempo y peso estimados
 en la tarjeta de la cola, con el mismo criterio.
+
+La tabla **Rendimiento medido** (misma sección) muestra lo último que se sabe de
+cada máquina y resolución: fps reales, porcentaje que ocupa la salida, número de
+muestras y de qué perfil salen.
 
 ### Prueba de velocidad a 720p, 1080p y 4K
 
