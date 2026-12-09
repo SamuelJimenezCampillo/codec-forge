@@ -27,6 +27,8 @@ import urllib.request
 
 SERVER = os.environ.get("WORKER_SERVER", "").rstrip("/")
 NAME = os.environ.get("WORKER_NAME", "") or socket.gethostname()
+# dentro de un contenedor gethostname() es el id: se puede fijar el nombre real
+HOST = os.environ.get("WORKER_HOST", "") or socket.gethostname()
 POLL = float(os.environ.get("WORKER_POLL", "10"))
 LOGS = os.environ.get("LOGS_DIR", "/data/logs")
 # el servidor manda "--preset-import-file <ruta suya>"; el agente se descarga el
@@ -97,7 +99,7 @@ def heartbeat_loop():
     while True:
         try:
             post("/api/worker/heartbeat",
-                 {"worker": NAME, "host": socket.gethostname(), "version": VERSION},
+                 {"worker": NAME, "host": HOST, "version": VERSION},
                  timeout=15)
         except Exception:  # noqa: BLE001
             pass
@@ -260,12 +262,14 @@ def _hard_kill(pid):
 def main():
     if not SERVER:
         sys.exit("falta WORKER_SERVER")
-    log("agente '%s' conectado a %s" % (NAME, SERVER))
+    log("agente '%s' (%s) conectado a %s" % (NAME, HOST, SERVER))
+    if not os.path.isdir("/media") or not os.listdir("/media"):
+        log("AVISO: /media está vacío: revisa que la biblioteca esté montada")
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     while True:
         try:
             ans = post("/api/worker/claim",
-                       {"worker": NAME, "host": socket.gethostname(), "version": VERSION})
+                       {"worker": NAME, "host": HOST, "version": VERSION})
         except Exception as e:  # noqa: BLE001
             log("sin conexión con el servidor:", e)
             time.sleep(POLL)

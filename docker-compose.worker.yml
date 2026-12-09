@@ -16,6 +16,9 @@ services:
       # ajusta estos dos a tu red (o define WORKER_SERVER en el .env)
       - WORKER_SERVER=${WORKER_SERVER:-http://192.168.1.10:8099}
       - WORKER_NAME=${WORKER_NAME:-mi-pc}
+      # nombre de la máquina a mostrar en la web (dentro del contenedor el
+      # hostname es el id del contenedor)
+      - WORKER_HOST=${WORKER_HOST:-}
       - WORKER_POLL=10
       # perfiles: el agente se descarga /api/presets/file del servidor
       - PRESETS_FILE=/data/presets.json
