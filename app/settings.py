@@ -25,6 +25,8 @@ DEFAULTS = {
     # escaneo
     "scan_workers": int(os.environ.get("SCAN_WORKERS", "6") or 6),
     "scan_on_start": os.environ.get("SCAN_ON_START", "1") == "1",
+    # vídeo con el que se mide una máquina (Estimaciones → Probar ahora)
+    "bench_url": "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4",
     # calidad
     "ssim_auto": False,
     "ssim_min": 0.95,
@@ -77,6 +79,12 @@ def _clean(values):
                 continue
         else:
             val = str(val if val is not None else "").strip()
+            if key == "bench_url":
+                val = str(val).strip()
+                if not val:            # vacío = la de por defecto
+                    val = DEFAULTS["bench_url"]
+                elif not val.lower().startswith(("http://", "https://")):
+                    continue           # no es una URL: se queda la anterior
             if key == "audio_fallback" and val == "any":
                 val = "all"            # valor antiguo
             if key in _ALLOWED and val not in _ALLOWED[key]:

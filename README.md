@@ -247,6 +247,11 @@ hay un botón que mide una máquina al momento: descarga una sola vez el tráile
 **Sintel** (Blender Foundation, CC BY 3.0; 52 s, 1080p, H.264, ~15 MB) y lo
 convierte con el perfil elegido en esa máquina.
 
+- El vídeo se puede cambiar: **Ajustes → Estimaciones → Vídeo de prueba (URL)**,
+  con el tráiler de Sintel rellenado por defecto (si lo dejas vacío vuelve al de
+  por defecto; solo acepta `http(s)://` directos a un fichero mp4/mkv). El nombre
+  del fichero depende de la URL, así que al cambiarla se descarga el nuevo y se
+  borra el anterior.
 - El vídeo se guarda en `.benchmark/` dentro de la carpeta de salida (los agentes
   lo ven en la misma ruta) y **nunca** entra en la biblioteca.
 - La salida se borra al terminar; solo queda la muestra medida (velocidad y

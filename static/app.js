@@ -1457,6 +1457,8 @@ function renderSettings() {
               `<option value="${esc(p.full)}" ${p.full === (st.default_preset || (presets[0] || {}).full) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
             <button class="btn tiny" id="setbenchgo">${L("Probar ahora", "Test now")}</button>
           </div>
+          <div class="dim small" style="margin:8px 0 4px">${L("Vídeo de prueba (URL directa a un mp4/mkv; se descarga una sola vez)", "Test video (direct link to an mp4/mkv; downloaded once)")}</div>
+          <input id="setbenchurl" type="text" value="${esc(st.bench_url || "")}" placeholder="https://…">
           <div class="dim small" id="setbenchinfo">${L("Convierte 52 s de vídeo 1080p H.264 (Sintel, Creative Commons) para medir velocidad y tamaño reales. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts 52 s of 1080p H.264 footage (Sintel, Creative Commons) to measure real speed and size. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
         </div>
       </div>
@@ -1567,6 +1569,7 @@ $("#settingssave").addEventListener("click", async () => {
     scan_on_start: $("#setonstart").checked,
     notify_done: $("#setndone").checked,
     notify_error: $("#setnerror").checked,
+    bench_url: $("#setbenchurl").value.trim(),
     auth_enabled: $("#setauthen").checked,
     auth_user: $("#setauthuser").value.trim(),
     notify_replace: $("#setnreplace").checked,

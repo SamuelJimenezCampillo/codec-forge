@@ -1,5 +1,6 @@
 """Cola de conversiones con HandBrakeCLI."""
 import errno
+import hashlib
 import json
 import os
 import re
@@ -1733,29 +1734,50 @@ def list_jobs(limit=200):
 
 
 BENCH_DIR = os.path.join(OUTPUT_ROOT, ".benchmark")
-BENCH_CLIP = "sintel-1080p-h264.mp4"
-# Sintel (Blender Foundation), CC BY 3.0: 52 s, 1080p, H.264, ~15 MB
-BENCH_URL = "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4"
+# por defecto: Sintel (Blender Foundation), CC BY 3.0 — 52 s, 1080p, H.264, ~15 MB
+BENCH_DEFAULT_URL = "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4"
 
 
-def bench_clip_path():
-    return os.path.join(BENCH_DIR, BENCH_CLIP)
+def bench_url():
+    """URL del vídeo de prueba (ajustable en Ajustes; vacío = la de por defecto)."""
+    try:
+        url = (cfg.get("bench_url") or "").strip()
+    except Exception:  # noqa: BLE001
+        url = ""
+    return url or BENCH_DEFAULT_URL
+
+
+def bench_clip_path(url=None):
+    """Ruta estable por URL: si cambias el vídeo, no se reutiliza el anterior."""
+    url = url or bench_url()
+    name = os.path.basename(urllib.parse.urlparse(url).path) or "clip.mp4"
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[-60:]
+    tag = hashlib.sha1(url.encode("utf-8")).hexdigest()[:8]
+    return os.path.join(BENCH_DIR, f"{tag}-{name}")
 
 
 def ensure_bench_clip():
-    """Descarga el clip de prueba una sola vez (en /output, que ven los agentes)."""
-    path = bench_clip_path()
+    """Descarga el vídeo de prueba una sola vez (en /output, que ven los agentes)."""
+    url = bench_url()
+    path = bench_clip_path(url)
     try:
-        if os.path.getsize(path) > 5_000_000:
+        if os.path.getsize(path) > 1_000_000:
             return path
     except OSError:
         pass
     os.makedirs(BENCH_DIR, exist_ok=True)
     tmp = path + ".part"
-    req = urllib.request.Request(BENCH_URL, headers={"User-Agent": "CodecForge"})
+    req = urllib.request.Request(url, headers={"User-Agent": "CodecForge"})
     with urllib.request.urlopen(req, timeout=180) as r, open(tmp, "wb") as fh:
         shutil.copyfileobj(r, fh)
     os.replace(tmp, path)
+    # los clips de otras URLs ya no hacen falta
+    for f in os.listdir(BENCH_DIR):
+        if f != os.path.basename(path) and not f.endswith(".part"):
+            try:
+                os.remove(os.path.join(BENCH_DIR, f))
+            except OSError:
+                pass
     return path
 
 
