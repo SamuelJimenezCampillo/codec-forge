@@ -610,7 +610,7 @@ function renderJobs() {
       <div class="checks" id="checks-${j.id}"${state.checksOpen.has(j.id) ? "" : " hidden"}>
         ${checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
             <span class="cico">${c.ok ? "✓" : "✗"}</span>
-            <span class="clabel">${esc(c.key ? t("chk." + c.key) : c.label)}</span>
+            <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
             <small>${esc(c.detail || "")}</small></div>`).join("")}
       </div>`;
     }
