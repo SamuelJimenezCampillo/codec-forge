@@ -6,7 +6,7 @@ sustitución del original y cálculo de ahorro.
 
 - Escanea la biblioteca con `ffprobe` y cachea en SQLite (`./data/library.db`).
 - La UI lee de la caché, así que navegar es instantáneo aunque el NAS sea NFS.
-- Rescaneo incremental al arrancar y cada 6 h (`SCAN_INTERVAL_HOURS`).
+- Rescaneo incremental al arrancar y cada N horas (configurable en Ajustes).
 
 ## Puesta en marcha
 
@@ -33,9 +33,9 @@ de HandBrake, sin tocar el compose:
 - **Idioma de la interfaz**: español o inglés (la estructura admite más idiomas
   añadiendo un diccionario en `static/app.js`).
 - **Audio**: idiomas preferidos en orden (`spa,eng,…`, códigos ISO 639-2 o vacío
-  para usar los del perfil), qué hacer si no hay pista en esos idiomas (todas las
-  del fichero / solo si no tienen etiqueta / nada) y si se prefiere la pista más
-  ligera.
+  para usar los del perfil), qué hacer si no hay ninguna pista en esos idiomas
+  (todas las del fichero / solo la primera, que suele ser el audio original /
+  ninguna) y si se prefiere la pista más ligera entre las del mismo idioma.
 - **Conversión**: perfil por defecto y guardar copia del original al sustituir.
 - **Calidad**: analizar SSIM automáticamente al terminar y umbral para avisar.
 - **Jellyfin**: URL y clave de API (la clave no se devuelve al navegador),
@@ -178,38 +178,53 @@ barra de selección con **Sustituir N originales** y **Quitar N de la cola**
 - **Quitar en lote** solo borra entradas de la cola (no toca ningún fichero de
   la biblioteca) y nunca quita trabajos que estén en cola o convirtiendo.
 
-## Encolar por lotes y vista "Pendientes"
+## Vista «Pendientes»
 
-Arriba hay dos selectores:
+Pendientes **solo informa**: dice qué falta por convertir, cuánto pesa y qué se
+ahorraría. Para convertir se usa la biblioteca (seleccionar ficheros o
+carpetas y pulsar Convertir). No hay botones de encolar aquí.
+
+Arriba hay tres selectores:
 
 - **Formato**: destino de la conversión, **AV1** o **H.265**. Al cambiarlo se
   recalculan los números y la lista de perfiles se filtra sola a los de ese
   codec (un perfil AV1 no sirve para H.265).
-- **Perfil**: perfil de HandBrake que se usará al encolar desde esta pestaña
-  (el de la barra inferior sigue siendo el de la biblioteca).
+- **Perfil**: con cuál se estima el tamaño de salida (el ratio depende de los
+  ajustes del perfil).
+- **Máquina**: dónde se supone que correrá; la velocidad estimada es la de esa
+  máquina, que no tiene por qué parecerse a la de otra.
 
 Debajo de la descripción aparece una **comparativa** con las dos estimaciones
 para el mismo conjunto de ficheros (archivos, horas y ahorro con AV1 y con
 H.265), para decidir sin ir cambiando el selector.
 
-Los alcances se adaptan al destino:
+### Navegación
+
+La tabla lista las carpetas del nivel actual. Se entra pinchando en el nombre y
+se sube con las migas de pan de arriba (`‹ subir · Todo › Series › …`). En una
+carpeta sin subcarpetas se muestra una fila «(esta carpeta)» con sus totales.
+La ruta es la misma que la de la biblioteca, así que al volver estarás ahí.
+
+### Alcances
 
 - **H.264 y otros → destino**: lo que no está en AV1/H.265 (el objetivo principal).
-- **H.265 → AV1** (o **AV1 → H.265**): recompresión de lo que ya es el otro codec
-  moderno. H.265→AV1 ahorra bastante menos que desde H.264; AV1→H.265 **no
-  ahorra nada** (AV1 es más eficiente que H.265: la salida pesa más), y la app
-  lo marca en rojo con el crecimiento estimado antes de dejar encolar. El
-  ahorro se calcula por fichero con una tabla origen→destino (H.264→AV1 0,55;
-  H.264→H.265 0,65; H.265→AV1 0,70; H.265→H.265 0,90; AV1→H.265 1,05), usando
-  el H.264→destino medido de tus conversiones cuando existe.
-- **Todo**: suma de los dos anteriores, es decir todo lo que **no está ya en el
-  codec de destino** (con AV1 seleccionado no aparecen los AV1; con H.265 no
-  salen los H.265). Así el total coincide siempre con pendientes + recompresión.
+- **H.265 → AV1**: recompresión de lo que ya es el otro codec moderno; ahorra
+  bastante menos que desde H.264. Solo aparece cuando el destino es AV1:
+  recompresión AV1 → H.265 **no se ofrece** porque engorda el fichero.
+- **Todo (sin destino)**: todo lo que no está ya en el codec de destino.
 
-Cada alcance muestra archivos, GB, horas estimadas y GB de ahorro por carpeta.
+Cada fila muestra archivos, GB, horas estimadas y GB de ahorro.
 
-Las estimaciones usan tus conversiones reales (velocidad y ratio de tamaño
-medidos); hasta que haya datos usa ~0,1× tiempo real y 45 % de ahorro.
+### Estimaciones
+
+Salen de tus conversiones reales: la **velocidad** se mide por máquina y el
+**ratio de tamaño** por perfil. Con una sola conversión medida ya se estima (la
+línea lo marca como «1 muestra»); si todavía no hay ninguna, en vez de una
+cifra inventada pone **«sin datos»**, y al pasar el ratón por el texto (en la
+línea y en las celdas de Tiempo y Ahorro) se explica el motivo.
+
+Cada trabajo en cola que aún no ha empezado muestra su tiempo y peso estimados
+en la tarjeta de la cola, con el mismo criterio.
 
 ## Pausa automática si Jellyfin transcodifica
 
