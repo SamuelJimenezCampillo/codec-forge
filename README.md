@@ -238,10 +238,21 @@ que en el servidor** (`/media` y `/output`), porque los comandos de HandBrake
 que llegan usan esas rutas. El agente se descarga el `presets.json` efectivo
 (GUI + importados) y reescribe esa ruta en el comando.
 
-En Windows con Docker Desktop, monta la carpeta compartida del NAS en una
-unidad y pásala como volumen, o usa un montaje CIFS dentro de un contenedor
-privilegiado. Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo
-al contenedor (`gpus: all` con NVIDIA, o `/dev/dri` con Intel).
+`WORKER_HOST` sirve para que en la web salga el nombre de la máquina (dentro
+del contenedor el hostname es el id). `TZ` ajusta la hora de los logs.
+
+En Windows lo más cómodo es Docker dentro de WSL2: monta la carpeta compartida
+en `/mnt/biblioteca` (`mount -t drvfs '\\\\NAS\\Biblioteca' /mnt/biblioteca`) y
+usa esa ruta en `LIBRARY_PATH`. Ojo: ese montaje necesita una sesión de usuario,
+así que conviene una tarea programada al iniciar sesión que monte y reinicie el
+contenedor:
+
+    wsl.exe -d Ubuntu -e true
+    wsl.exe -d Ubuntu -u root -e /usr/local/bin/mount-biblioteca.sh
+    wsl.exe -d Ubuntu -u root -e docker restart codec-forge-worker
+
+Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
+(`gpus: all` con NVIDIA, o `/dev/dri` con Intel).
 
 ## Seguridad
 
