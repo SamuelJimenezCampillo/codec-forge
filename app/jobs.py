@@ -548,6 +548,8 @@ def load_presets():
                 "encoder": p.get("VideoEncoder"),
                 "quality": p.get("VideoQualitySlider"),
                 "format": p.get("FileFormat") or "av_mkv",
+                "width": p.get("PictureWidth"),
+                "height": p.get("PictureHeight"),
                 "audio_langs": [str(x).strip().lower()
                                 for x in (p.get("AudioLanguageList") or [])],
                 "audio_encoder": ((p.get("AudioList") or [{}])[0] or {}).get("AudioEncoder"),
@@ -1714,7 +1716,7 @@ def list_jobs(limit=200):
             if j.get("status") != "queued":
                 continue
             info = _file_info(conn, j["path"])
-            px = _px_rate(info.get("width"), info.get("height"), info.get("fps"))
+            px = _out_px(j["preset_full"], info.get("width"), info.get("height"), info.get("fps"))
             key = (j.get("preset_full") or "", j.get("worker") or LOCAL_WORKER, round(px / 1e6))
             if key not in cache:
                 target = _encoder_codec(key[0]) or "av1"
@@ -2065,6 +2067,12 @@ def _record_stat(conn, job):
         else:
             # el vídeo de prueba no está en la biblioteca: se mira al vuelo
             w, h, f = _probe_stream(job["path"])
+        # si el perfil recorta la resolución, lo que cuenta es la de salida
+        cap_w, cap_h = _preset_size(job["preset_full"] or "")
+        if cap_w or cap_h:
+            ow, oh, of = _probe_stream(job.get("out_path") or "")
+            if ow and oh:
+                w, h, f = ow, oh, (of or f)
         seconds = (job["finished"] - job["started"]) if job.get("started") and job.get("finished") else None
         conn.execute(
             "INSERT OR REPLACE INTO stats"
@@ -2102,6 +2110,27 @@ def backfill_stats(conn=None):
 
 # píxeles por segundo de referencia: 1080p a 24 fps
 REF_PX = 1920.0 * 1080.0 * 24.0
+
+
+def _preset_size(preset_full):
+    """(ancho, alto) que impone el perfil, o (None, None) si no recorta."""
+    try:
+        for p in load_presets():
+            if p["full"] == (preset_full or ""):
+                return p.get("width"), p.get("height")
+    except Exception:  # noqa: BLE001
+        pass
+    return None, None
+
+
+def _out_px(preset_full, w, h, fps):
+    """Píxeles por segundo que se CODIFICAN: el perfil puede bajar la resolución."""
+    cap_w, cap_h = _preset_size(preset_full)
+    if cap_w and w:
+        w = min(float(w), float(cap_w))
+    if cap_h and h:
+        h = min(float(h), float(cap_h))
+    return _px_rate(w, h, fps)
 
 
 def _px_rate(w, h, fps):

@@ -617,8 +617,8 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
                 thr_cache[key] = jobs.estimates(conn, target, preset, worker or None, px)["throughput"]
             return thr_cache[key]
 
-        items = [(r, jobs._px_rate(r["width"], r["height"], r["fps"]),
-                  thr_for(jobs._px_rate(r["width"], r["height"], r["fps"]))) for r in rows]
+        items = [(r, jobs._out_px(preset, r["width"], r["height"], r["fps"]),
+                  thr_for(jobs._out_px(preset, r["width"], r["height"], r["fps"]))) for r in rows]
     finally:
         conn.close()
 
