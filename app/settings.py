@@ -25,8 +25,6 @@ DEFAULTS = {
     # escaneo
     "scan_workers": int(os.environ.get("SCAN_WORKERS", "6") or 6),
     "scan_on_start": os.environ.get("SCAN_ON_START", "1") == "1",
-    # aviso: no convertir si el ahorro estimado es menor que este % (0 = siempre)
-    "min_saving_pct": 0,
     # calidad
     "ssim_auto": False,
     "ssim_min": 0.95,
@@ -69,7 +67,7 @@ def _clean(values):
                 continue
         elif isinstance(default, int):
             try:
-                out[key] = max(0, min(95, int(val)))
+                out[key] = max(0, int(val))
             except (TypeError, ValueError):
                 continue
         else:

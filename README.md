@@ -36,9 +36,7 @@ de HandBrake, sin tocar el compose:
   para usar los del perfil), qué hacer si no hay pista en esos idiomas (todas las
   del fichero / solo si no tienen etiqueta / nada) y si se prefiere la pista más
   ligera.
-- **Conversión**: perfil por defecto, guardar copia del original al sustituir y
-  **ahorro mínimo** (los ficheros que no llegan a ese % no se encolan y se
-  avisan en Pendientes; 0 = convertir siempre).
+- **Conversión**: perfil por defecto y guardar copia del original al sustituir.
 - **Calidad**: analizar SSIM automáticamente al terminar y umbral para avisar.
 - **Jellyfin**: URL y clave de API (la clave no se devuelve al navegador),
   pausar si transcodifica vídeo o también audio, y si al pausar se congela

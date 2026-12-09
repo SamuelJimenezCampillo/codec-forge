@@ -549,11 +549,7 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
     finally:
         conn.close()
 
-    try:
-        min_save = float(settings.get("min_saving_pct") or 0)
-    except (TypeError, ValueError):
-        min_save = 0
-    below = unknown = 0
+    unknown = 0
     by_codec, by_folder = {}, {}
     tot_n = tot_size = tot_dur = 0
     tot_saving = 0            # solo lo que se puede calcular
@@ -568,8 +564,6 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
             # negativo = la salida pesaría más que el original
             saving = int(size * (1 - ratio)) if ratio < 1 else -int(size * (ratio - 1))
             tot_saving += saving
-            if min_save > 0 and (100 * saving / size if size else 0) < min_save:
-                below += 1
         tot_n += 1
         tot_size += size
         tot_dur += dur
@@ -608,8 +602,6 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         "scope": scope,
         "target": est["target"],
         "recompress": recompress,
-        "min_saving_pct": min_save,
-        "below_threshold": below,
         "est_samples": est["samples"],
         "est_by_preset": est["preset"],
         "est_by_worker": est["worker"],

@@ -1096,9 +1096,7 @@ function renderPending(d, other) {
                       : L(" · recomprimir un codec ya moderno ahorra mucho menos", " · recompressing an already modern codec saves much less"))
       : "") +
     (state.pendingPreset ? L(` · perfil: ${state.pendingPreset.split("/").pop()}`, ` · profile: ${state.pendingPreset.split("/").pop()}`) : "") +
-    (d.below_threshold > 0
-      ? L(` · ${d.below_threshold} no compensan (ahorro < ${d.min_saving_pct} %)`, ` · ${d.below_threshold} not worth it (saving < ${d.min_saving_pct} %)`)
-      : "") + " ";
+    "";
   // el detalle, al pasar el ratón: ahí cabe la explicación que no cabe en la línea
   const tip = d.est_samples && d.est_speed
     ? (d.est_by_worker
@@ -1113,11 +1111,11 @@ function renderPending(d, other) {
   const pi = $("#pendinginfo");
   const estTxt = (d.est_samples && d.est_speed)
     ? (d.est_by_worker
-      ? L(`· ${d.est_speed} fps en ${d.est_worker}${d.est_samples === 1 ? " (1 muestra)" : ""}`,
-          `· ${d.est_speed} fps on ${d.est_worker}${d.est_samples === 1 ? " (1 sample)" : ""}`)
-      : L(`· ${d.est_speed} fps de media${d.est_samples === 1 ? " (1 muestra)" : ` (${d.est_samples} muestras)`}`,
-          `· ${d.est_speed} fps on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
-    : L("· sin datos todavía", "· no data yet");
+      ? L(` · ${d.est_speed} fps en ${d.est_worker}${d.est_samples === 1 ? " (1 muestra)" : ""}`,
+          ` · ${d.est_speed} fps on ${d.est_worker}${d.est_samples === 1 ? " (1 sample)" : ""}`)
+      : L(` · ${d.est_speed} fps de media${d.est_samples === 1 ? " (1 muestra)" : ` (${d.est_samples} muestras)`}`,
+          ` · ${d.est_speed} fps on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
+    : L(" · sin datos todavía", " · no data yet");
   pi.dataset.tip = tip;              // toda la línea responde al ratón
   pi.title = tip;
   const sp = document.createElement("span");
@@ -1355,13 +1353,6 @@ function renderSettings() {
         <select id="setpreset">${opts}</select>
       </div>
       ${check("setkeep", st.keep_originals, L("Guardar copia del original al sustituir", "Keep a backup of the original when replacing"))}
-      <div class="setrow">
-        <label for="setminsave">${L("Ahorro mínimo para convertir (%)", "Minimum saving to convert (%)")}</label>
-        <div>
-          <input id="setminsave" type="number" min="0" max="95" value="${Number(st.min_saving_pct ?? 0)}">
-          <div class="dim small">${L("0 = convertir siempre. Los ficheros por debajo de este ahorro no se encolan y se avisa en Pendientes. Necesita conversiones medidas: sin datos no se descarta nada.", "0 = always convert. Files below this saving are not queued and a warning is shown in Pending. Needs measured conversions: without data nothing is skipped.")}</div>
-        </div>
-      </div>
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Calidad", "Quality")}</div>
@@ -1433,7 +1424,6 @@ $("#settingssave").addEventListener("click", async () => {
     audio_prefer_lightest: $("#setlightest").checked,
     default_preset: $("#setpreset").value,
     keep_originals: $("#setkeep").checked,
-    min_saving_pct: Number($("#setminsave").value || 0),
     ssim_auto: $("#setssimauto").checked,
     ssim_min: Number($("#setssimmin").value || 0.95),
     jellyfin_url: $("#setjfurl").value,

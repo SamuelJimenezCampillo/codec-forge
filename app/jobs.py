@@ -1603,16 +1603,8 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
 
     conn = db.connect()
     created = []
-    skipped = []
+    skipped = []          # se mantiene la forma de la respuesta; ya no se descarta nada
     now = time.time()
-    try:
-        min_save = float(cfg.get("min_saving_pct") or 0)
-    except (TypeError, ValueError):
-        min_save = 0
-    target = presets[preset].get("codec")
-    base_ratio = None
-    if min_save > 0 and target:
-        base_ratio = estimates(conn, target, preset, worker)["ratio"]
     for p in paths:
         if not p.startswith(LIBRARY_ROOT + "/"):
             continue
@@ -1622,11 +1614,6 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
         if dup:
             continue
         row = conn.execute("SELECT name, size, duration, vcodec FROM files WHERE path = ?", (p,)).fetchone()
-        if min_save > 0 and target and row is not None:
-            saved = estimated_saving(row["vcodec"], target, base_ratio)
-            if saved is not None and saved < min_save:
-                skipped.append({"path": p, "name": row["name"], "saving": saved})
-                continue
         name = row["name"] if row else os.path.basename(p)
         size = row["size"] if row else None
         dur = row["duration"] if row else None
