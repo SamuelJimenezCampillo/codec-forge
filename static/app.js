@@ -1186,7 +1186,7 @@ function renderPending(d, other) {
       <td class="num dim">${f.count}</td>
       <td class="num">${fmtSize(f.size)}</td>
       <td class="num dim"${f.hours == null ? ` data-tip="${esc(tipNoTime)}"` : ""}>${f.hours == null ? nodata : `≈${f.hours} h`}</td>
-      <td class="num"${f.saving == null ? ` data-tip="${esc(tipNoSaving)}" style="color:var(--dim)"` : ` style="color:${f.saving < 0 ? "var(--other)" : "var(--h265)"}"`}>${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}</td>
+      <td class="num${f.saving == null ? " tip-r" : ""}"${f.saving == null ? ` data-tip="${esc(tipNoSaving)}" style="color:var(--dim)"` : ` style="color:${f.saving < 0 ? "var(--other)" : "var(--h265)"}"`}>${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}</td>
     </tr>`).join("");
 
   $("#pendingbox").innerHTML = `
