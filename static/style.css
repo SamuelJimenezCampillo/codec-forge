@@ -296,3 +296,5 @@ body.browsing #folders .folder{cursor:progress}
 .settings input[type=text]{width:min(340px,100%)}
 .settings input[type=number]{width:90px;min-width:0}
 @media(max-width:620px){.setrow{flex-direction:column;gap:6px}.setrow>label{flex:auto;padding-top:0}}
+
+.jfoff{color:var(--h264);font-weight:600}

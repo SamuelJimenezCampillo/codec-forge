@@ -2243,8 +2243,14 @@ def undo_replace(job_id):
 
 
 # ---------------------------------------------------------------- máquinas (workers)
-def touch_worker(name, host="", version=""):
-    """Marca la máquina como viva (se llama en cada petición del agente)."""
+def touch_worker(name, host="", version="", job_id=None, reports_jobs=False):
+    """Marca la máquina como viva (se llama en cada petición del agente).
+
+    Los agentes que informan de su trabajo en curso (versión 2 o superior)
+    permiten detectar el caso de reinicio a mitad: si dicen que no están
+    convirtiendo nada y aquí consta un trabajo `running` suyo, ese trabajo está
+    muerto y se marca como error en vez de quedarse congelado al X %.
+    """
     conn = db.connect()
     conn.execute(
         "INSERT INTO workers(name, host, last_seen, version) VALUES(?,?,?,?)"
@@ -2254,6 +2260,16 @@ def touch_worker(name, host="", version=""):
         (name, host, time.time(), version),
     )
     conn.commit()
+    if reports_jobs and job_id is None:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, started FROM jobs WHERE status='running' AND worker = ?", (name,))]
+        for r in rows:
+            if time.time() - (r["started"] or 0) > 90:   # margen para arrancar
+                _update(conn, r["id"], status="error", finished=time.time(),
+                        message=f"la máquina {name} se reinició y ya no lo estaba convirtiendo")
+                notify_event("error", f"❌ <b>Conversión perdida</b>\n"
+                                      f"<i>{name}</i> se reinició a mitad de un trabajo.")
+        conn.commit()
     conn.close()
 
 

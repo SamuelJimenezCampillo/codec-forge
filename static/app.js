@@ -462,7 +462,7 @@ async function loadWorkers() {
   const prev = sel.value || state.worker;
   sel.innerHTML = state.workers.map((w) => {
     const st = w.online ? "" : L(" (sin conexión)", " (offline)");
-    const cur = w.current ? ` · ${Math.round(w.current.progress || 0)}%` : "";
+    const cur = "";   // el % vive en la cola y en el tooltip; aquí solo estorba
     const title = w.current
       ? L(`Convirtiendo ${w.current.name} (${Math.round(w.current.progress || 0)} %)`,
           `Converting ${w.current.name} (${Math.round(w.current.progress || 0)} %)`)
@@ -578,6 +578,7 @@ function renderJobs() {
     // la pausa de Jellyfin solo afecta al trabajo de ESTA máquina: el estado es
     // global, así que sin comparar el id cualquier trabajo remoto parecía pausado
     const isLocalJob = !j.worker || j.worker === "local";
+  const offWorkers = new Set((state.workers || []).filter((w) => !w.online).map((w) => w.name));
     // local: el estado de pausa es del proceso; remoto: lo pide el servidor y
     // el agente congela su HandBrake
     const pausedNow = j.status === "running" && (
@@ -647,7 +648,7 @@ function renderJobs() {
         <div class="jobname" title="${esc(j.name)}">${esc(j.name)}</div>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
-      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")}${j.worker && j.worker !== "local" ? " · 🖥 " + esc(j.worker) : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
+      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : L("este servidor", "this server")}${offWorkers.has(j.worker || "local") && j.status === "running" ? ` <b class="jfoff">${L("· sin conexión", "· offline")}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
       <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
       <div class="jobmeta dim small">${j.status === "running" && !isReplacing ? pct.toFixed(1) + " % " + fps + " " + eta : ""}${isReplacing
         ? `sustituyendo ${(rep.pct || 0).toFixed(1).replace(".", ",")} %` +
@@ -890,6 +891,11 @@ $("#bulkdel").addEventListener("click", async () => {
 
 async function pollJobs() {
   try {
+    // el estado de las máquinas cambia aunque no haya trabajos
+    if (!pollJobs._w || Date.now() - pollJobs._w > 20000) {
+      pollJobs._w = Date.now();
+      loadWorkers();
+    }
     const r = await fetch("/api/jobs");
     const d = await r.json();
     const prevRunning = state.jobs.some((j) => j.status === "running");

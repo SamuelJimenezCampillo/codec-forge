@@ -245,6 +245,7 @@ class WorkerReq(BaseModel):
     worker: str
     host: str = ""
     version: str = ""
+    job_id: int | None = None
 
 
 class WorkerProgress(BaseModel):
@@ -263,7 +264,12 @@ class WorkerFinish(BaseModel):
 
 @app.post("/api/worker/heartbeat")
 def worker_heartbeat(req: WorkerReq):
-    jobs.touch_worker(req.worker, req.host, req.version)
+    try:
+        v = int(req.version or 0)
+    except (TypeError, ValueError):
+        v = 0
+    # solo los agentes nuevos informan de su trabajo en curso
+    jobs.touch_worker(req.worker, req.host, req.version, req.job_id, reports_jobs=v >= 2)
     return {"ok": True, "local": jobs.LOCAL_WORKER}
 
 

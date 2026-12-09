@@ -37,7 +37,7 @@ PRESETS_LOCAL = os.environ.get("PRESETS_FILE", "/data/presets.json")
 # dueño de la salida (igual que en el servidor) para que Jellyfin pueda leerla
 FILE_UID = int(os.environ.get("FILE_UID", "0") or 0)
 FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
-VERSION = "1"
+VERSION = "2"
 
 RE_PROGRESS = re.compile(r"([\d.]+)\s*%")
 RE_FPS = re.compile(r"([\d.]+)\s*fps")
@@ -98,11 +98,17 @@ def nice(cmd):
     return pre + cmd
 
 
+# trabajo que se está convirtiendo ahora mismo (None = ninguno); el servidor lo
+# usa para detectar que el agente se reinició a mitad y el trabajo quedó muerto
+CURRENT = {"job_id": None}
+
+
 def heartbeat_loop():
     while True:
         try:
             post("/api/worker/heartbeat",
-                 {"worker": NAME, "host": HOST, "version": VERSION},
+                 {"worker": NAME, "host": HOST, "version": VERSION,
+                  "job_id": CURRENT["job_id"]},
                  timeout=15)
         except Exception:  # noqa: BLE001
             pass
@@ -307,7 +313,11 @@ def main():
         if not job or job.get("error"):
             time.sleep(POLL)
             continue
-        run_job(job)
+        CURRENT["job_id"] = job.get("job_id")
+        try:
+            run_job(job)
+        finally:
+            CURRENT["job_id"] = None
 
 
 if __name__ == "__main__":
