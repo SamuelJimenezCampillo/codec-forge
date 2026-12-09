@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, jobs, scanner
+from . import db, jobs, scanner, settings
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -298,6 +298,20 @@ def workers_list():
     return {"workers": jobs.workers_status(), "local": jobs.LOCAL_WORKER}
 
 
+class SettingsIn(BaseModel):
+    values: dict = {}
+
+
+@app.get("/api/settings")
+def settings_get():
+    return {"settings": settings.get_all(), "defaults": settings.DEFAULTS}
+
+
+@app.put("/api/settings")
+def settings_put(body: SettingsIn):
+    return {"settings": settings.update(body.values)}
+
+
 @app.get("/api/presets")
 def presets():
     data = jobs.load_presets()
@@ -428,7 +442,7 @@ def job_bulk_replace(body: BulkIds):
         # comprobación no destructiva: lista exacta de lo que se sustituiría
         ok, errors = jobs.validate_replace(body.ids)
         return {"dry_run": True, "ok": ok, "errors": errors,
-                "keep_originals": jobs.KEEP_ORIGINALS}
+                "keep_originals": jobs.keep_originals()}
     started, errors = jobs.replace_many(body.ids)
     if not started:
         detail = errors[0]["error"] if errors else "no se pudo sustituir"
@@ -597,7 +611,7 @@ def system_status():
         "jobs": jobs.status(),
         "output_root": jobs.OUTPUT_ROOT,
         "originals_dir": jobs.ORIGINALS_NAME,
-        "keep_originals": jobs.KEEP_ORIGINALS,
+        "keep_originals": jobs.keep_originals(),
         "library_rw": os.path.isdir(jobs.LIBRARY_RW),
         "notify": bool(jobs.TG_TOKEN and jobs.TG_CHAT),
     }

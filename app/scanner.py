@@ -7,7 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import db
+from . import db, settings as cfg
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media")
 WORKERS = int(os.environ.get("SCAN_WORKERS", "6"))
@@ -301,14 +301,21 @@ def maybe_scan_on_start():
     if not SCAN_ON_START:
         return
     threading.Timer(2.0, lambda: scan(force=False)).start()
-    if SCAN_INTERVAL_H > 0:
-        threading.Thread(target=_scheduler_loop, args=(SCAN_INTERVAL_H,),
-                         daemon=True, name="scan-scheduler").start()
+    # el hilo se arranca siempre; lee el intervalo de los ajustes en cada vuelta
+    threading.Thread(target=_scheduler_loop, args=(SCAN_INTERVAL_H,),
+                     daemon=True, name="scan-scheduler").start()
 
 
-def _scheduler_loop(hours):
-    """Rescaneo incremental periódico para detectar ficheros nuevos."""
+def _scheduler_loop(_hours):
+    """Rescaneo incremental periódico (el intervalo se lee de los ajustes)."""
     while True:
+        try:
+            hours = float(cfg.get("scan_interval_hours") or 0)
+        except (TypeError, ValueError):
+            hours = 0
+        if hours <= 0:
+            time.sleep(300)          # desactivado desde la web: se revisa a menudo
+            continue
         time.sleep(hours * 3600)
         while state["running"]:
             time.sleep(30)

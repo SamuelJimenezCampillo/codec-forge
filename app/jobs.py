@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import db, scanner
+from . import db, scanner, settings as cfg
 
 LIBRARY_ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
 OUTPUT_ROOT = os.environ.get("OUTPUT_ROOT", "/output").rstrip("/")
@@ -25,7 +25,15 @@ LIBRARY_RW = os.environ.get("LIBRARY_RW", "/library").rstrip("/")
 ORIGINALS_NAME = os.environ.get("ORIGINALS_DIR", "_Originales")
 # 1 = al sustituir, el original se mueve a _Originales (se puede deshacer).
 # 0 = el original se BORRA definitivamente al sustituir (no ocupa espacio).
+# compatibilidad: valor inicial; el que manda es el ajuste "keep_originals"
 KEEP_ORIGINALS = os.environ.get("KEEP_ORIGINALS", "0") == "1"
+
+
+def keep_originals():
+    try:
+        return bool(cfg.get("keep_originals"))
+    except Exception:  # noqa: BLE001
+        return KEEP_ORIGINALS
 HOST_PROC = os.environ.get("HOST_PROC", "/host/proc")
 JELLYFIN_PAUSE = os.environ.get("JELLYFIN_PAUSE", "1") == "1"
 JELLYFIN_PAUSE_AUDIO = os.environ.get("JELLYFIN_PAUSE_ON_AUDIO", "0") == "1"
@@ -744,33 +752,38 @@ def _audio_tracks(path):
 def _audio_plan(path, preset_full):
     """Argumentos de audio para HandBrakeCLI + nota para la cola.
 
-    Dos decisiones, ambas para no perder audio:
-    1. Qué idiomas: los del preset que existan en el fichero; si no hay ninguno,
-       los que tenga (o 'any' si están sin etiqueta). El filtro del preset, solo,
-       deja la salida muda sin avisar.
-    2. Qué pista de cada idioma: la MÁS LIGERA (entre las del máximo número de
-       canales de ese idioma, para no cambiar un 5.1 por un 2.0). HandBrake coge
-       por su cuenta la primera, que suele ser la más pesada.
+    Los idiomas preferidos y el comportamiento salen de los ajustes de la web
+    (Ajustes → Audio); si no hay ninguno configurado se usan los del perfil.
+    Para cada idioma se elige una pista concreta (la más ligera entre las del
+    máximo de canales) porque HandBrake coge la primera, que suele ser la más
+    pesada; se puede desactivar con "preferir la más ligera".
     """
     tracks = _audio_tracks(path)
     if not tracks:
         return [], ""
-    cfg = _preset_audio_cfg(preset_full)
-    preset_langs = cfg.get("audio_langs") or []
-    if not preset_langs:
-        return [], ""          # preset sin filtro de idioma: no tocamos nada
+    pcfg = _preset_audio_cfg(preset_full)
+    wanted = cfg.audio_langs() or (pcfg.get("audio_langs") or [])
+    if not wanted:
+        return [], ""          # sin idiomas configurados: no se toca el audio
 
     present = [t["lang"] for t in tracks if t["lang"] != "und"]
-    keep = [l for l in preset_langs if l in present]
+    keep = [l for l in wanted if l in present]
     if not keep:
+        mode = cfg.get("audio_fallback") or "all"
+        if mode == "none":
+            return [], " (sin pista en %s)" % ", ".join(wanted)
         keep = sorted(set(present)) or ["und"]
 
+    lightest = bool(cfg.get("audio_prefer_lightest"))
     chosen, first = [], []
     for lang in keep:
         cand = [t for t in tracks if t["lang"] == lang]
         if not cand:
             continue
         first.append(min(cand, key=lambda t: t["n"]))
+        if not lightest:
+            chosen.append(first[-1])
+            continue
         top = max(t["channels"] for t in cand)
         cand = [t for t in cand if t["channels"] == top]
         for t in cand:
@@ -789,25 +802,25 @@ def _audio_plan(path, preset_full):
     if idx == first_idx:
         # la elección coincide con la de HandBrake: dejamos que el preset mande
         note = ""
-        if not (set(keep) & set(preset_langs)):
-            note = " (audio en %s, fuera de la lista del preset)" % lang_arg
+        if not (set(keep) & set(wanted)):
+            note = " (audio en %s, fuera de los idiomas configurados)" % lang_arg
         return ["--audio-lang-list", lang_arg], note
 
     # elegimos pistas concretas: hay que repetir el encoder del preset, porque
     # --audio descarta sus ajustes de audio (y sin esto saldría mp3 160)
     args = ["--audio", ",".join(str(i) for i in idx)]
-    enc = (cfg.get("audio_encoder") or "").lower()
-    mask = [m.split(":", 1)[1] for m in (cfg.get("audio_copy_mask") or []) if ":" in m]
+    enc = (pcfg.get("audio_encoder") or "").lower()
+    mask = [m.split(":", 1)[1] for m in (pcfg.get("audio_copy_mask") or []) if ":" in m]
     if enc == "copy" and mask:
         args += ["-E", "copy", "--audio-copy-mask", ",".join(mask)]
-        if cfg.get("audio_fallback"):
-            args += ["--audio-fallback", cfg["audio_fallback"]]
+        if pcfg.get("audio_fallback"):
+            args += ["--audio-fallback", pcfg["audio_fallback"]]
     elif enc:
         args += ["-E", enc]
-    if cfg.get("audio_bitrate"):
-        args += ["-B", str(int(cfg["audio_bitrate"]))]
-    if cfg.get("audio_mixdown"):
-        args += ["--mixdown", cfg["audio_mixdown"]]
+    if pcfg.get("audio_bitrate"):
+        args += ["-B", str(int(pcfg["audio_bitrate"]))]
+    if pcfg.get("audio_mixdown"):
+        args += ["--mixdown", pcfg["audio_mixdown"]]
 
     desc = ", ".join(
         "%s: pista %d (%s %s%s)" % (
@@ -941,30 +954,32 @@ def verify_output(src, out, preset_full):
     """Comprobaciones baratas tras convertir: estructura, duración, pistas y decodificación."""
     checks = []
 
-    def add(label, ok, detail=""):
-        checks.append({"label": label, "ok": bool(ok), "detail": detail})
+    def add(label, ok, detail="", key=None):
+        # "key" permite traducir la etiqueta en la web sin tocar lo ya guardado
+        checks.append({"key": key, "label": label, "ok": bool(ok), "detail": detail})
 
     if not out or not os.path.exists(out):
-        add("Fichero generado", False, "no existe la salida")
+        add("Fichero generado", False, "no existe la salida", "file")
         return checks
-    add("Fichero generado", True, _fmt_bytes(os.path.getsize(out)))
+    add("Fichero generado", True, _fmt_bytes(os.path.getsize(out)), "file")
 
     try:
         dsrc = _probe(src)
         dout = _probe(out)
     except Exception as e:  # noqa: BLE001
-        add("ffprobe", False, str(e)[:160])
+        add("ffprobe", False, str(e)[:160], "probe")
         return checks
-    add("ffprobe", True, "cabecera legible")
+    add("ffprobe", True, "cabecera legible", "probe")
 
     vout, vsrc = _vstream(dout), _vstream(dsrc)
     add("Pista de vídeo", vout is not None,
-        f'{vout.get("codec_name")} {vout.get("width")}x{vout.get("height")}' if vout else "sin vídeo")
+        f'{vout.get("codec_name")} {vout.get("width")}x{vout.get("height")}' if vout else "sin vídeo",
+        "vstream")
 
     expected = _expected_codec(preset_full)
     if vout and expected:
         add(f"Codec esperado ({expected})", (vout.get("codec_name") or "") == expected,
-            vout.get("codec_name") or "?")
+            vout.get("codec_name") or "?", "codec")
 
     try:
         dur_src = float(dsrc.get("format", {}).get("duration") or 0)
@@ -974,28 +989,28 @@ def verify_output(src, out, preset_full):
     if dur_src and dur_out:
         diff = abs(dur_src - dur_out)
         add("Duración", diff <= max(3.0, dur_src * 0.01),
-            f"{_fmt_dur(dur_src)} → {_fmt_dur(dur_out)} (dif. {diff:.1f}s)")
+            f"{_fmt_dur(dur_src)} → {_fmt_dur(dur_out)} (dif. {diff:.1f}s)", "duration")
 
     a_src, a_out = _astreams(dsrc), _astreams(dout)
     if a_src:
         add("Audio", len(a_out) > 0,
-            f'{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original')
+            f'{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original', "audio")
     else:
-        add("Audio", True, "el original no tenía audio")
+        add("Audio", True, "el original no tenía audio", "audio")
 
     ok_dec, detail = _decodes_clean(out)
-    add("Decodifica sin errores", ok_dec, detail or "15 s decodificados limpios")
+    add("Decodifica sin errores", ok_dec, detail or "15 s decodificados limpios", "decode")
 
     ok_ts, det_ts = _timestamps_ok(out)
     if ok_ts is not None:
-        add("Marcas de tiempo", ok_ts, det_ts)
+        add("Marcas de tiempo", ok_ts, det_ts, "timestamps")
 
     src_size = os.path.getsize(src) if os.path.exists(src) else 0
     out_size = os.path.getsize(out)
     if src_size:
         saved = (1 - out_size / src_size) * 100
         add("Ahorro de espacio", out_size <= src_size * 1.05,
-            f"{_fmt_bytes(src_size)} → {_fmt_bytes(out_size)} ({saved:+.0f}%)")
+            f"{_fmt_bytes(src_size)} → {_fmt_bytes(out_size)} ({saved:+.0f}%)", "size")
 
     return checks
 
@@ -1658,7 +1673,7 @@ def status():
             "suspended": bool(_state.get("suspended")),
             "pause_manual": bool(_state.get("manual")),
             "jellyfin_api": bool(JELLYFIN_URL and JELLYFIN_KEY),
-            "keep_originals": bool(KEEP_ORIGINALS),
+            "keep_originals": keep_originals(),
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
@@ -1827,7 +1842,7 @@ def _prepare_replace(job_id):
         return None, "no encuentro el original en el montaje de escritura"
 
     backup = None
-    if KEEP_ORIGINALS:
+    if keep_originals():
         dest_dir = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
         backup = os.path.join(dest_dir, rel)
         n = 1
@@ -2031,7 +2046,7 @@ def undo_replace(job_id):
         conn.close()
         return False, "ese trabajo no está sustituido"
     job = dict(row)
-    if not KEEP_ORIGINALS:
+    if not keep_originals():
         conn.close()
         return False, "al sustituir se borró el original: no hay nada que restaurar"
     rel, src_rw = _swap_paths(job)

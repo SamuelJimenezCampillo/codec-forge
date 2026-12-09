@@ -26,7 +26,107 @@ const state = {
   view: "lib",
   jobs: [],
   system: {},
+  settings: {},
 };
+
+/* ---------------- idioma (es/en) ---------------- */
+const I18N = {
+  es: {
+    "title": "Codec Forge · Biblioteca",
+    "tab.library": "Biblioteca", "tab.pending": "Pendientes", "tab.queue": "Cola", "tab.settings": "Ajustes",
+    "search": "Buscar por nombre…",
+    "recursive": "Subcarpetas",
+    "recursive.title": "Lista también los ficheros de todas las subcarpetas; las carpetas siguen visibles para navegar",
+    "rescan": "Rescanear", "presets.button": "Perfiles",
+    "selectall": "Seleccionar los visibles",
+    "col.name": "Archivo", "col.codec": "Codec", "col.res": "Resolución", "col.bits": "Bits",
+    "col.hdr": "HDR", "col.audio": "Audio", "col.size": "Tamaño", "col.mtime": "Modificado", "col.ctime": "Creado",
+    "empty": "No hay ficheros de vídeo que coincidan.", "more": "Cargar más",
+    "pending.title": "Pendientes de convertir", "pending.target": "Formato:", "pending.profile": "Perfil:",
+    "pending.target.title": "Codec de destino de la conversión", "pending.profile.title": "Perfil de HandBrake que se usará",
+    "pending.enqueueAll": "Encolar todo",
+    "queue.title": "Cola de conversión", "queue.subtitle": "Los trabajos se ejecutan de uno en uno.",
+    "queue.selectall": "Seleccionar todo", "queue.selectall.title": "Marcar o desmarcar todos los trabajos de la lista",
+    "queue.test": "Probar aviso", "queue.clear": "Borrar terminados", "queue.empty": "No hay conversiones en la cola.",
+    "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
+    "settings.title": "Ajustes",
+    "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
+    "settings.save": "Guardar",
+    "presets.title": "Perfiles de HandBrake",
+    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original.",
+    "presets.import": "Importar presets.json…", "presets.download": "Descargar los actuales",
+    "presets.clear": "Quitar los importados",
+    "presets.drop": "Arrastra aquí el presets.json exportado de HandBrake",
+    "presets.dropHint": "o pulsa \"Importar presets.json…\". También vale soltarlo en cualquier sitio de la app.",
+    "close": "Cerrar",
+    "chk.file": "Fichero generado", "chk.probe": "ffprobe", "chk.vstream": "Pista de vídeo",
+    "chk.codec": "Codec esperado", "chk.duration": "Duración", "chk.audio": "Audio",
+    "chk.decode": "Decodifica sin errores", "chk.timestamps": "Marcas de tiempo", "chk.size": "Ahorro de espacio",
+  },
+  en: {
+    "title": "Codec Forge · Library",
+    "tab.library": "Library", "tab.pending": "Pending", "tab.queue": "Queue", "tab.settings": "Settings",
+    "search": "Search by name…",
+    "recursive": "Subfolders",
+    "recursive.title": "Also list files from every subfolder; folder cards stay visible for browsing",
+    "rescan": "Rescan", "presets.button": "Profiles",
+    "selectall": "Select visible files",
+    "col.name": "File", "col.codec": "Codec", "col.res": "Resolution", "col.bits": "Bits",
+    "col.hdr": "HDR", "col.audio": "Audio", "col.size": "Size", "col.mtime": "Modified", "col.ctime": "Created",
+    "empty": "No video files match.", "more": "Load more",
+    "pending.title": "Pending conversions", "pending.target": "Format:", "pending.profile": "Profile:",
+    "pending.target.title": "Target codec", "pending.profile.title": "HandBrake profile to use",
+    "pending.enqueueAll": "Enqueue all",
+    "queue.title": "Conversion queue", "queue.subtitle": "Jobs run one at a time.",
+    "queue.selectall": "Select all", "queue.selectall.title": "Check or uncheck every job in the list",
+    "queue.test": "Test notification", "queue.clear": "Clear finished", "queue.empty": "The queue is empty.",
+    "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
+    "settings.title": "Settings",
+    "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
+    "settings.save": "Save",
+    "presets.title": "HandBrake profiles",
+    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file.",
+    "presets.import": "Import presets.json…", "presets.download": "Download current file",
+    "presets.clear": "Remove imported",
+    "presets.drop": "Drop the presets.json exported from HandBrake here",
+    "presets.dropHint": "or press \"Import presets.json…\". You can also drop it anywhere in the app.",
+    "close": "Close",
+    "chk.file": "Output file", "chk.probe": "ffprobe", "chk.vstream": "Video track",
+    "chk.codec": "Expected codec", "chk.duration": "Duration", "chk.audio": "Audio",
+    "chk.decode": "Decodes cleanly", "chk.timestamps": "Timestamps", "chk.size": "Space saved",
+  },
+};
+
+let LANG = "es";
+const dict = () => I18N[LANG] || I18N.es;
+const t = (key, vars) => {
+  let s = dict()[key] ?? I18N.es[key] ?? key;
+  if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, v);
+  return s;
+};
+// texto corto en línea: L("español", "english")
+const L = (es, en) => (LANG === "en" ? en : es);
+
+function applyI18n(root = document) {
+  root.querySelectorAll("[data-i18n]").forEach((el) => {
+    // la pestaña Cola lleva el contador dentro: solo se sustituye el texto
+    if (el.id === "tab-queue") {
+      const pill = el.querySelector("#queuecount");
+      el.textContent = t("tab.queue") + " ";
+      if (pill) el.appendChild(pill);
+      return;
+    }
+    el.textContent = t(el.dataset.i18n);
+  });
+  root.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+    el.placeholder = t(el.dataset.i18nPlaceholder);
+  });
+  root.querySelectorAll("[data-i18n-title]").forEach((el) => {
+    el.title = t(el.dataset.i18nTitle);
+  });
+  document.documentElement.lang = LANG;
+  document.title = t("title");
+}
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -241,12 +341,16 @@ function renderRows(d, append) {
 
 function renderFooter(d) {
   const n = d.total;
-  const filt = state.codecs.size ? ` · filtrado: ${d.sel_count} archivos, ${fmtSize(d.sel_size)}` : "";
-  $("#summary").textContent =
-    `${n} archivo${n === 1 ? "" : "s"} en esta carpeta · ${d.total_count} en el subárbol (${fmtSize(d.total_size)})${filt}`;
+  const filt = state.codecs.size
+    ? L(` · filtrado: ${d.sel_count} archivos, ${fmtSize(d.sel_size)}`,
+        ` · filtered: ${d.sel_count} files, ${fmtSize(d.sel_size)}`)
+    : "";
+  $("#summary").textContent = L(
+    `${n} archivo${n === 1 ? "" : "s"} en esta carpeta · ${d.total_count} en el subárbol (${fmtSize(d.total_size)})${filt}`,
+    `${n} file${n === 1 ? "" : "s"} in this folder · ${d.total_count} in the subtree (${fmtSize(d.total_size)})${filt}`);
   $("#lastscan").textContent = d.last_scan
-    ? "Último escaneo: " + fmtDate(d.last_scan)
-    : "Sin escaneo todavía";
+    ? L("Último escaneo: ", "Last scan: ") + fmtDate(d.last_scan)
+    : L("Sin escaneo todavía", "Not scanned yet");
   $("#export").href = "/api/export?" + params({ offset: 0, limit: 0 });
   $$("#table thead th").forEach((th) => th.classList.toggle("sorted", th.dataset.sort === state.sort));
 }
@@ -286,11 +390,13 @@ function renderSelbar() {
   $("#convert").disabled = n === 0;
   $("#clearsel").disabled = n === 0;
   if (n === 0) {
-    $("#selcount").textContent = "Ningún fichero seleccionado";
+    $("#selcount").textContent = L("Ningún fichero seleccionado", "No files selected");
     return;
   }
   const total = [...state.selected].reduce((acc, p) => acc + (state.data?.files.find((f) => f.path === p)?.size || 0), 0);
-  $("#selcount").textContent = `${n} seleccionado${n === 1 ? "" : "s"}${total ? " · " + fmtSize(total) : ""}`;
+  $("#selcount").textContent = L(
+    `${n} seleccionado${n === 1 ? "" : "s"}${total ? " · " + fmtSize(total) : ""}`,
+    `${n} selected${total ? " · " + fmtSize(total) : ""}`);
 }
 
 $("#selectall").addEventListener("change", (e) => {
@@ -349,14 +455,15 @@ async function loadWorkers() {
   if (!sel) return;
   const prev = sel.value || state.worker;
   sel.innerHTML = state.workers.map((w) => {
-    const st = w.online ? "" : " (sin conexión)";
+    const st = w.online ? "" : L(" (sin conexión)", " (offline)");
     const cur = w.current ? ` · ${Math.round(w.current.progress || 0)}%` : "";
     const title = w.current
-      ? `Convirtiendo ${w.current.name} (${Math.round(w.current.progress || 0)} %)`
-      : (w.online ? "Sin trabajo ahora mismo" : "Sin conexión");
-    const label = w.name === "local" ? `Esta máquina${cur}` : `${esc(w.name)}${st}${cur}`;
+      ? L(`Convirtiendo ${w.current.name} (${Math.round(w.current.progress || 0)} %)`,
+          `Converting ${w.current.name} (${Math.round(w.current.progress || 0)} %)`)
+      : (w.online ? L("Sin trabajo ahora mismo", "Idle right now") : L("Sin conexión", "Offline"));
+    const label = w.name === "local" ? L(`Esta máquina${cur}`, `This machine${cur}`) : `${esc(w.name)}${st}${cur}`;
     return `<option value="${esc(w.name)}" title="${esc(title)}" ${w.name === prev ? "selected" : ""}>${label}</option>`;
-  }).join("") || '<option value="local">Esta máquina</option>';
+  }).join("") || `<option value="local">${L("Esta máquina", "This machine")}</option>`;
   state.worker = sel.value || "local";
   if (!sel.dataset.bound) {
     sel.addEventListener("change", () => { state.worker = sel.value; });
@@ -368,7 +475,7 @@ async function loadWorkers() {
 $("#convert").addEventListener("click", async () => {
   const paths = [...state.selected];
   if (!paths.length) return;
-  if (!state.preset) { toast("Elige un perfil de HandBrake", "bad"); return; }
+  if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
   $("#convert").disabled = true;
   try {
     const r = await fetch("/api/jobs", {
@@ -377,8 +484,8 @@ $("#convert").addEventListener("click", async () => {
       body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
     });
     const d = await r.json();
-    if (!r.ok) { toast(d.detail || "Error al encolar", "bad"); return; }
-    toast(`${d.created} conversión(es) añadidas a la cola`, "ok");
+    if (!r.ok) { toast(d.detail || L("Error al encolar", "Could not enqueue"), "bad"); return; }
+    toast(L(`${d.created} conversión(es) añadidas a la cola`, `${d.created} job(s) added to the queue`), "ok");
     state.selected.clear();
     $$("input.pick").forEach((cb) => { cb.checked = false; cb.closest("tr").classList.remove("sel"); });
     $("#selectall").checked = false;
@@ -391,7 +498,11 @@ $("#convert").addEventListener("click", async () => {
 });
 
 /* ---------------- cola ---------------- */
-const STATUS_LABEL = { queued: "en cola", running: "convirtiendo", done: "terminado", error: "error", canceled: "cancelado" };
+const STATUS_LABEL = {
+  es: { queued: "en cola", running: "convirtiendo", done: "terminado", error: "error", canceled: "cancelado" },
+  en: { queued: "queued", running: "converting", done: "done", error: "error", canceled: "canceled" },
+};
+const statusLabel = (st) => (STATUS_LABEL[LANG] || STATUS_LABEL.es)[st] || st;
 
 function syncQueueSticky() {
   const top = document.querySelector(".top");
@@ -465,9 +576,9 @@ function renderJobs() {
       isLocalJob
         ? (sys.suspended && String(sys.job_id) === String(j.id))
         : !!j.pause_requested);
-    const stLabel = pausedNow ? "pausado" : (STATUS_LABEL[j.status] || j.status);
+    const stLabel = pausedNow ? L("pausado", "paused") : statusLabel(j.status);
     const stClass = pausedNow ? "paused" : j.status;
-    const out = j.out_path ? `<div class="dim small">salida: <code>${esc(j.out_path)}</code></div>` : "";
+    const out = j.out_path ? `<div class="dim small">${L("salida", "output")}: <code>${esc(j.out_path)}</code></div>` : "";
     const msg = j.message ? `<div class="dim small">${esc(j.message)}</div>` : "";
     // tiempo de reloj y tiempo efectivo (descontando pausas)
     let tiempo = "";
@@ -475,12 +586,12 @@ function renderJobs() {
       const seg = Math.max(0, (j.finished || Date.now() / 1000) - j.started);
       const pausa = j.paused_sec || 0;
       const efectivo = Math.max(0, seg - pausa);
-      const veces = j.duration ? ` · ${(efectivo / j.duration).toFixed(2)}× la duración` : "";
-      const pausaTxt = pausa >= 60 ? ` · <b>${fmtDur(pausa)}</b> en pausa` : "";
-      tiempo = `<div class="dim small">⏱ reloj <b>${fmtDur(seg)}</b> · efectivo <b>${fmtDur(efectivo)}</b>${veces}${pausaTxt}</div>`;
+      const veces = j.duration ? L(` · ${(efectivo / j.duration).toFixed(2)}× la duración`, ` · ${(efectivo / j.duration).toFixed(2)}× the duration`) : "";
+      const pausaTxt = pausa >= 60 ? L(` · <b>${fmtDur(pausa)}</b> en pausa`, ` · <b>${fmtDur(pausa)}</b> paused`) : "";
+      tiempo = `<div class="dim small">⏱ ${L("reloj", "wall")} <b>${fmtDur(seg)}</b> · ${L("efectivo", "effective")} <b>${fmtDur(efectivo)}</b>${veces}${pausaTxt}</div>`;
     } else if (j.status === "running" && j.started) {
       const seg = Math.max(0, Date.now() / 1000 - j.started);
-      tiempo = `<div class="dim small">⏱ lleva <b>${fmtDur(seg)}</b>${pausedNow ? " (en pausa)" : ""}</div>`;
+      tiempo = `<div class="dim small">⏱ ${L("lleva", "running")} <b>${fmtDur(seg)}</b>${pausedNow ? L(" (en pausa)", " (paused)") : ""}</div>`;
     }
     const canCancel = j.status === "running" || j.status === "queued";
     let verifyHtml = "";
@@ -490,43 +601,43 @@ function renderJobs() {
       const passed = checks.filter((c) => c.ok).length;
       verifyHtml = `<div class="verify ${okAll ? "ok" : "warn"}">
         <button class="vbtn" data-act="checks" data-id="${j.id}">
-          ${okAll ? "✓ verificado" : "⚠ revisar"} ${checks.length ? `(${passed}/${checks.length})` : ""}
+          ${okAll ? L("✓ verificado", "✓ verified") : L("⚠ revisar", "⚠ check")} ${checks.length ? `(${passed}/${checks.length})` : ""}
         </button>
         ${j.ssim != null
           ? `<span class="tag ssim">SSIM ${Number(j.ssim).toFixed(4)}</span>`
-          : `<button class="btn tiny ghost" data-act="ssim" data-id="${j.id}">Analizar calidad</button>`}
+          : `<button class="btn tiny ghost" data-act="ssim" data-id="${j.id}">${L("Analizar calidad", "Check quality")}</button>`}
       </div>
       <div class="checks" id="checks-${j.id}"${state.checksOpen.has(j.id) ? "" : " hidden"}>
         ${checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
             <span class="cico">${c.ok ? "✓" : "✗"}</span>
-            <span class="clabel">${esc(c.label)}</span>
+            <span class="clabel">${esc(c.key ? t("chk." + c.key) : c.label)}</span>
             <small>${esc(c.detail || "")}</small></div>`).join("")}
       </div>`;
     }
     const buttons = [
-      canCancel ? `<button class="btn tiny ghost" data-act="cancel" data-id="${j.id}">Cancelar</button>` : "",
+      canCancel ? `<button class="btn tiny ghost" data-act="cancel" data-id="${j.id}">${L("Cancelar", "Cancel")}</button>` : "",
       (j.status === "running" && pausedNow)
-        ? `<button class="btn tiny" data-act="resume" data-id="${j.id}">Reanudar</button>`
+        ? `<button class="btn tiny" data-act="resume" data-id="${j.id}">${L("Reanudar", "Resume")}</button>`
         : "",
       (j.status === "running" && !pausedNow)
-        ? `<button class="btn tiny ghost" data-act="pause" data-id="${j.id}">Pausar</button>`
+        ? `<button class="btn tiny ghost" data-act="pause" data-id="${j.id}">${L("Pausar", "Pause")}</button>`
         : "",
-      (j.status === "error" || j.status === "canceled") ? `<button class="btn tiny ghost" data-act="retry" data-id="${j.id}">Reintentar</button>` : "",
+      (j.status === "error" || j.status === "canceled") ? `<button class="btn tiny ghost" data-act="retry" data-id="${j.id}">${L("Reintentar", "Retry")}</button>` : "",
       (j.status === "done" && j.verify_ok === 1)
         ? (j.replaced
           ? (sys.keep_originals
-            ? `<button class="btn tiny ghost" data-act="undo" data-id="${j.id}">Deshacer sustitución</button>`
+            ? `<button class="btn tiny ghost" data-act="undo" data-id="${j.id}">${L("Deshacer sustitución", "Undo replace")}</button>`
             : "")
-          : `<button class="btn tiny" data-act="replace" data-id="${j.id}"${rep ? " disabled" : ""}>Sustituir original</button>`)
+          : `<button class="btn tiny" data-act="replace" data-id="${j.id}"${rep ? " disabled" : ""}>${L("Sustituir original", "Replace original")}</button>`)
         : "",
-      !canCancel ? `<button class="btn tiny ghost" data-act="del" data-id="${j.id}">Quitar</button>` : "",
+      !canCancel ? `<button class="btn tiny ghost" data-act="del" data-id="${j.id}">${L("Quitar", "Remove")}</button>` : "",
       j.log ? `<button class="btn tiny ghost" data-act="log" data-id="${j.id}">Log</button>` : "",
     ].join(" ");
     return `<div class="job ${j.status}${isReplacing ? " replacing" : ""}">
       <div class="jobtop">
-        <label class="jpick" title="Seleccionar para acciones en lote"><input type="checkbox" class="jpickbox" data-id="${j.id}"${state.jobSel.has(j.id) ? " checked" : ""}></label>
+        <label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" class="jpickbox" data-id="${j.id}"${state.jobSel.has(j.id) ? " checked" : ""}></label>
         <div class="jobname" title="${esc(j.name)}">${esc(j.name)}</div>
-        <span class="st ${stClass}">${isReplacing ? "sustituyendo" : stLabel}</span>
+        <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
       <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")}${j.worker && j.worker !== "local" ? " · 🖥 " + esc(j.worker) : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
       <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
@@ -572,16 +683,16 @@ function renderJobs() {
       }
       if (act === "ssim") {
         b.disabled = true;
-        b.textContent = "Analizando…";
+        b.textContent = L("Analizando…", "Analysing…");
         const r = await fetch(`/api/jobs/${id}/ssim`, { method: "POST" });
         if (!r.ok) {
           const d = await r.json().catch(() => ({}));
-          toast(d.detail || "No se pudo analizar", "bad");
+          toast(d.detail || L("No se pudo analizar", "Could not analyse"), "bad");
           b.disabled = false;
-          b.textContent = "Analizar calidad";
+          b.textContent = L("Analizar calidad", "Check quality");
           return;
         }
-        toast("Analizando calidad (1-3 min)…");
+        toast(L("Analizando calidad (1-3 min)…", "Checking quality (1-3 min)…"));
         watchSsim(id);
         return;
       }
@@ -589,31 +700,31 @@ function renderJobs() {
         const job = state.jobs.find((x) => String(x.id) === String(id));
         const keep = !!(state.system && state.system.keep_originals);
         const aviso = keep
-          ? `Se moverá el original a _Originales y la conversión ocupará su lugar:`
-          : `Se BORRARÁ el original definitivamente (no se puede deshacer) y la conversión ocupará su lugar:`;
-        if (!confirm(`${aviso}\n\n${job ? job.name : ""}\n\n¿Sustituir?`)) return;
-        toast("Sustituyendo el original…");
+          ? L("Se moverá el original a _Originales y la conversión ocupará su lugar:", "The original will be moved to _Originales and the conversion will take its place:")
+          : L("Se BORRARÁ el original definitivamente (no se puede deshacer) y la conversión ocupará su lugar:", "The original will be PERMANENTLY DELETED (cannot be undone) and the conversion will take its place:");
+        if (!confirm(`${aviso}\n\n${job ? job.name : ""}\n\n${L("¿Sustituir?", "Replace?")}`)) return;
+        toast(L("Sustituyendo el original…", "Replacing the original…"));
         const r = await fetch(`/api/jobs/${id}/replace`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ confirm: true }),
         });
         if (!r.ok) {
           const d = await r.json().catch(() => ({}));
-          toast(d.detail || "No se pudo sustituir", "bad");
+          toast(d.detail || L("No se pudo sustituir", "Could not replace"), "bad");
           return;
         }
         await pollJobs();
         return;
       }
       if (act === "undo") {
-        if (!confirm("¿Deshacer la sustitución y recuperar el original?")) return;
+        if (!confirm(L("¿Deshacer la sustitución y recuperar el original?", "Undo the replacement and restore the original?"))) return;
         const r = await fetch(`/api/jobs/${id}/undo-replace`, { method: "POST" });
         if (!r.ok) {
           const d = await r.json().catch(() => ({}));
-          toast(d.detail || "No se pudo deshacer", "bad");
+          toast(d.detail || L("No se pudo deshacer", "Could not undo"), "bad");
           return;
         }
-        toast("Sustitución deshecha", "ok");
+        toast(L("Sustitución deshecha", "Replacement undone"), "ok");
         await pollJobs();
         await load();
         return;
@@ -622,11 +733,11 @@ function renderJobs() {
         const r = await fetch(`/api/jobs/${id}/${act}`, { method: "POST" });
         if (!r.ok) {
           const d = await r.json().catch(() => ({}));
-          toast(d.detail || (act === "pause" ? "No se pudo pausar" : "No se pudo reanudar"), "bad");
+          toast(d.detail || (act === "pause" ? L("No se pudo pausar", "Could not pause") : L("No se pudo reanudar", "Could not resume")), "bad");
           await pollJobs();
           return;
         }
-        toast(act === "pause" ? "Conversión pausada" : "Conversión reanudada", "ok");
+        toast(act === "pause" ? L("Conversión pausada", "Job paused") : L("Conversión reanudada", "Job resumed"), "ok");
         await pollJobs();
         return;
       }
@@ -660,12 +771,12 @@ function renderReplaceBar(rep) {
   $("#replacebar-fill").style.width = `${pct}%`;
   const idx = rep.index || 1, total = rep.total || 1;
   const name = rep.current_name ? ` · ${rep.current_name}` : "";
-  const bytes = rep.bytes ? ` · ${fmtSize(rep.copied || 0)} de ${fmtSize(rep.bytes)}` : "";
+  const bytes = rep.bytes ? L(` · ${fmtSize(rep.copied || 0)} de ${fmtSize(rep.bytes)}`, ` · ${fmtSize(rep.copied || 0)} of ${fmtSize(rep.bytes)}`) : "";
   const speed = rep.speed ? ` · ${fmtSize(rep.speed)}/s` : "";
-  const eta = rep.eta ? ` · quedan ${fmtDur(rep.eta)}` : "";
+  const eta = rep.eta ? L(` · quedan ${fmtDur(rep.eta)}`, ` · ${fmtDur(rep.eta)} left`) : "";
   const pctTxt = pct.toFixed(1).replace(".", ",");
   $("#replacebar-text").textContent =
-    `Sustituyendo original${total > 1 ? `es (${idx} de ${total})` : ""}${name} · ${pctTxt} %${bytes}${speed}${eta}`;
+    L(`Sustituyendo original${total > 1 ? `es (${idx} de ${total})` : ""}${name}`, `Replacing original${total > 1 ? `s (${idx} of ${total})` : ""}${name}`) + ` · ${pctTxt} %${bytes}${speed}${eta}`;
   updateQueueBars();
 }
 
@@ -674,21 +785,22 @@ function renderJobSelBar(rep) {
   const jobs = state.jobs.filter((j) => state.jobSel.has(j.id));
   if (!jobs.length) {
     bar.hidden = true;
-    $("#jobselcount").textContent = "0 seleccionados";
+    $("#jobselcount").textContent = L("0 seleccionados", "0 selected");
     updateQueueBars();
     return;
   }
   bar.hidden = false;
   const canRep = jobs.filter((j) => j.status === "done" && j.verify_ok === 1 && !j.replaced);
   const canDel = jobs.filter((j) => j.status !== "queued" && j.status !== "running");
-  $("#jobselcount").textContent =
-    `${jobs.length} seleccionado${jobs.length === 1 ? "" : "s"} · ${canRep.length} para sustituir · ${canDel.length} para quitar`;
+  $("#jobselcount").textContent = L(
+    `${jobs.length} seleccionado${jobs.length === 1 ? "" : "s"} · ${canRep.length} para sustituir · ${canDel.length} para quitar`,
+    `${jobs.length} selected · ${canRep.length} to replace · ${canDel.length} to remove`);
   const br = $("#bulkreplace");
   br.disabled = !canRep.length || !!rep;
-  br.textContent = canRep.length > 1 ? `Sustituir ${canRep.length} originales` : "Sustituir original";
+  br.textContent = canRep.length > 1 ? L(`Sustituir ${canRep.length} originales`, `Replace ${canRep.length} originals`) : L("Sustituir original", "Replace original");
   const bd = $("#bulkdel");
   bd.disabled = !canDel.length || !!rep;
-  bd.textContent = canDel.length > 1 ? `Quitar ${canDel.length} de la cola` : "Quitar de la cola";
+  bd.textContent = canDel.length > 1 ? L(`Quitar ${canDel.length} de la cola`, `Remove ${canDel.length} from queue`) : L("Quitar de la cola", "Remove from queue");
   updateQueueBars();
 }
 
@@ -717,32 +829,32 @@ $("#bulkreplace").addEventListener("click", async () => {
       body: JSON.stringify({ ids, confirm: false }),
     });
     const p = await pre.json().catch(() => ({}));
-    if (!pre.ok) { toast(p.detail || "No se pudo comprobar", "bad"); return; }
+    if (!pre.ok) { toast(p.detail || L("No se pudo comprobar", "Could not check"), "bad"); return; }
     const okList = p.ok || [];
     const errs = p.errors || [];
     if (!okList.length) {
-      toast(errs.length ? errs[0].error : "No hay nada que sustituir", "bad");
+      toast(errs.length ? errs[0].error : L("No hay nada que sustituir", "Nothing to replace"), "bad");
       return;
     }
     const aviso = p.keep_originals
-      ? "Se moverán los originales a _Originales (se puede deshacer):"
-      : "Se BORRARÁN estos originales definitivamente (no se puede deshacer):";
+      ? L("Se moverán los originales a _Originales (se puede deshacer):", "Originals will be moved to _Originales (can be undone):")
+      : L("Se BORRARÁN estos originales definitivamente (no se puede deshacer):", "These originals will be PERMANENTLY DELETED (cannot be undone):");
     const lineas = okList.slice(0, 100).map((o) => "· " + o.name);
-    if (okList.length > 100) lineas.push(`… y ${okList.length - 100} más`);
+    if (okList.length > 100) lineas.push(L(`… y ${okList.length - 100} más`, `… and ${okList.length - 100} more`));
     const omit = errs.length
-      ? `\n\nNo se tocarán (${errs.length}):\n` + errs.slice(0, 10).map((e) => "· " + e.error).join("\n")
+      ? L(`\n\nNo se tocarán (${errs.length}):\n`, `\n\nSkipped (${errs.length}):\n`) + errs.slice(0, 10).map((e) => "· " + e.error).join("\n")
       : "";
-    if (!confirm(`${aviso}\n\n${lineas.join("\n")}${omit}\n\n¿Sustituir ${okList.length} original${okList.length === 1 ? "" : "es"}?`)) return;
+    if (!confirm(`${aviso}\n\n${lineas.join("\n")}${omit}\n\n${L(`¿Sustituir ${okList.length} original${okList.length === 1 ? "" : "es"}?`, `Replace ${okList.length} original${okList.length === 1 ? "" : "s"}?`)}`)) return;
     // 2) ejecutar
     const r = await fetch("/api/jobs/bulk-replace", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids: okList.map((o) => o.id), confirm: true }),
     });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { toast(d.detail || "No se pudo sustituir", "bad"); return; }
+    if (!r.ok) { toast(d.detail || L("No se pudo sustituir", "Could not replace"), "bad"); return; }
     state.jobSel.clear();
     if (d.errors && d.errors.length) {
-      toast(`${d.errors.length} no se pueden sustituir: ${d.errors[0].error}`, "bad");
+      toast(L(`${d.errors.length} no se pueden sustituir: ${d.errors[0].error}`, `${d.errors.length} cannot be replaced: ${d.errors[0].error}`), "bad");
     }
     await pollJobs();
   } finally {
@@ -755,15 +867,16 @@ $("#bulkdel").addEventListener("click", async () => {
   const jobs = state.jobs.filter((j) =>
     state.jobSel.has(j.id) && j.status !== "queued" && j.status !== "running");
   if (!jobs.length) return;
-  if (!confirm(`¿Quitar ${jobs.length} trabajo${jobs.length === 1 ? "" : "s"} de la cola?\n\nNo borra ningún fichero de la biblioteca.`)) return;
+  if (!confirm(L(`¿Quitar ${jobs.length} trabajo${jobs.length === 1 ? "" : "s"} de la cola?\n\nNo borra ningún fichero de la biblioteca.`,
+                `Remove ${jobs.length} job${jobs.length === 1 ? "" : "s"} from the queue?\n\nNo files in the library are deleted.`))) return;
   const r = await fetch("/api/jobs/bulk-delete", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ids: jobs.map((j) => j.id) }),
   });
   const d = await r.json().catch(() => ({}));
   state.jobSel.clear();
-  toast(`${(d.deleted || []).length} quitado(s) de la cola` +
-    (d.skipped && d.skipped.length ? ` · ${d.skipped.length} omitidos` : ""), "ok");
+  toast(L(`${(d.deleted || []).length} quitado(s) de la cola` + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} omitidos` : ""),
+          `${(d.deleted || []).length} removed from the queue` + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} skipped` : "")), "ok");
   await pollJobs();
 });
 
@@ -780,7 +893,7 @@ async function pollJobs() {
     const running = state.jobs.some((j) => j.status === "running");
     if (prevRunning && !running) load();  // refresca la biblioteca al terminar
     if (hadRep && !rep) {
-      toast("Sustitución terminada", "ok");
+      toast(L("Sustitución terminada", "Replacement finished"), "ok");
       load();
     }
     clearTimeout(pollJobs._t);
@@ -797,8 +910,8 @@ $("#testnotify").addEventListener("click", async () => {
   try {
     const r = await fetch("/api/notify/test", { method: "POST" });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { toast(d.detail || "No se pudo enviar", "bad"); return; }
-    toast(`Enviado con @${d.bot || "?"}`, "ok");
+    if (!r.ok) { toast(d.detail || L("No se pudo enviar", "Could not send"), "bad"); return; }
+    toast(L(`Enviado con @${d.bot || "?"}`, `Sent with @${d.bot || "?"}`), "ok");
   } finally {
     $("#testnotify").disabled = false;
   }
@@ -825,18 +938,22 @@ function setView(v) {
   $("#view-lib").hidden = v !== "lib";
   $("#view-queue").hidden = v !== "queue";
   $("#view-pending").hidden = v !== "pending";
+  $("#view-settings").hidden = v !== "settings";
   $("#tab-lib").classList.toggle("on", v === "lib");
   $("#tab-queue").classList.toggle("on", v === "queue");
   $("#tab-pending").classList.toggle("on", v === "pending");
+  $("#tab-settings").classList.toggle("on", v === "settings");
   $("#search").style.display = v === "lib" ? "" : "none";
   if (v === "queue") pollJobs();
   if (v === "pending") { updateScopeLabels(); loadPending(); }
+  if (v === "settings") renderSettings();
   renderSelbar();
   syncUrl();
 }
 $("#tab-lib").addEventListener("click", () => setView("lib"));
 $("#tab-queue").addEventListener("click", () => setView("queue"));
 $("#tab-pending").addEventListener("click", () => setView("pending"));
+$("#tab-settings").addEventListener("click", () => setView("settings"));
 
 /* ---------------- pendientes ---------------- */
 const TARGET_LABEL = { av1: "AV1", hevc: "H.265" };
@@ -883,9 +1000,9 @@ function updateScopeLabels() {
   const t = TARGET_LABEL[state.pendingTarget || "av1"];
   const o = TARGET_LABEL[OTHER_TARGET[state.pendingTarget || "av1"]];
   $$("#scopes .sbtn").forEach((b) => {
-    if (b.dataset.scope === "pending") b.textContent = `H.264 y otros → ${t}`;
+    if (b.dataset.scope === "pending") b.textContent = L(`H.264 y otros → ${t}`, `H.264 and others → ${t}`);
     if (b.dataset.scope === "other") b.textContent = `${o} → ${t}`;
-    if (b.dataset.scope === "all") b.textContent = `Todo (sin ${t})`;
+    if (b.dataset.scope === "all") b.textContent = L(`Todo (sin ${t})`, `Everything (except ${t})`);
   });
 }
 
@@ -895,19 +1012,23 @@ function renderPending(d, other) {
   const scope = d.scope || "pending";
   const target = d.target || "av1";
   const tl = TARGET_LABEL[target], ol = TARGET_LABEL[OTHER_TARGET[target]];
-  const what = scope === "other" ? `${ol} a recomprimir a ${tl}`
-    : scope === "all" ? `todo lo que no es ya ${tl}` : `pendientes de convertir a ${tl}`;
+  const what = scope === "other"
+    ? L(`${ol} a recomprimir a ${tl}`, `${ol} to recompress to ${tl}`)
+    : scope === "all"
+      ? L(`todo lo que no es ya ${tl}`, `everything not already ${tl}`)
+      : L(`pendientes de convertir a ${tl}`, `pending conversion to ${tl}`);
   const ahorro = t.saving < 0
-    ? `≈${fmtSize(-t.saving)} MÁS de espacio (la salida crece)`
-    : `≈${fmtSize(t.saving)} de ahorro`;
-  $("#pendinginfo").textContent =
-    `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ≈${t.hours} h de conversión · ${ahorro}` +
-    (est.measured ? " (medido en tus conversiones)" : " (estimación inicial)") +
+    ? L(`≈${fmtSize(-t.saving)} MÁS de espacio (la salida crece)`, `≈${fmtSize(-t.saving)} MORE space (output grows)`)
+    : L(`≈${fmtSize(t.saving)} de ahorro`, `≈${fmtSize(t.saving)} saved`);
+  $("#pendinginfo").textContent = L(
+    `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ≈${t.hours} h de conversión · ${ahorro}`,
+    `${t.count} files in ${what} · ${fmtSize(t.size)} · ≈${t.hours} h of conversion · ${ahorro}`) +
+    (est.measured ? L(" (medido en tus conversiones)", " (measured from your conversions)") : L(" (initial estimate)", " (initial estimate)")) +
     (d.recompress
-      ? (t.saving < 0 ? " · aviso: este cambio no ahorra, AV1 es más eficiente que H.265"
-                      : " · recomprimir un codec ya moderno ahorra mucho menos")
+      ? (t.saving < 0 ? L(" · warning: this change saves nothing, AV1 is more efficient than H.265", " · warning: this saves nothing, AV1 is more efficient than H.265")
+                      : L(" · recompressing an already modern codec saves much less", " · recompressing an already modern codec saves much less"))
       : "") +
-    (state.pendingPreset ? ` · perfil: ${state.pendingPreset.split("/").pop()}` : "");
+    (state.pendingPreset ? L(` · perfil: ${state.pendingPreset.split("/").pop()}`, ` · profile: ${state.pendingPreset.split("/").pop()}`) : "");
   const cmp = $("#pendingcompare");
   if (cmp && scope !== "pending") {
     // fuera de "pendientes" el conjunto depende del destino (AV1→H.265 no es
@@ -919,10 +1040,10 @@ function renderPending(d, other) {
       if (!data || !data.total) continue;
       const lbl = TARGET_LABEL[data.target || "av1"];
       const sav = data.total.saving < 0 ? `+${fmtSize(-data.total.saving)}` : `−${fmtSize(data.total.saving)}`;
-      const txt = `${lbl}: ${data.total.count} archivos · ≈${data.total.hours} h · ${sav}`;
+      const txt = L(`${lbl}: ${data.total.count} archivos · ≈${data.total.hours} h · ${sav}`, `${lbl}: ${data.total.count} files · ≈${data.total.hours} h · ${sav}`);
       parts.push(isCur ? `<b>${txt}</b>` : txt);
     }
-    cmp.innerHTML = parts.length > 1 ? "Comparativa · " + parts.join(" &nbsp;|&nbsp; ") : "";
+    cmp.innerHTML = parts.length > 1 ? L("Comparativa · ", "Comparison · ") + parts.join(" &nbsp;|&nbsp; ") : "";
   }
 
   const rows = d.by_folder.map((f) => `
@@ -932,13 +1053,13 @@ function renderPending(d, other) {
       <td class="num">${fmtSize(f.size)}</td>
       <td class="num dim">≈${f.hours} h</td>
       <td class="num" style="color:${f.saving < 0 ? "var(--other)" : "var(--h265)"}">${f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving)}</td>
-      <td class="num"><button class="btn tiny ghost" data-bulk="${esc(f.name)}">Encolar</button></td>
+      <td class="num"><button class="btn tiny ghost" data-bulk="${esc(f.name)}">${L("Encolar", "Enqueue")}</button></td>
     </tr>`).join("");
 
   $("#pendingbox").innerHTML = `
     <table class="ptable">
-      <thead><tr><th>Carpeta</th><th>Archivos</th><th class="num">Tamaño</th><th class="num">Tiempo</th><th class="num">Ahorro</th><th></th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="6" class="dim">Nada pendiente por aquí.</td></tr>'}</tbody>
+      <thead><tr><th>${L("Carpeta", "Folder")}</th><th>${L("Archivos", "Files")}</th><th class="num">${L("Tamaño", "Size")}</th><th class="num">${L("Tiempo", "Time")}</th><th class="num">${L("Ahorro", "Saved")}</th><th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="6" class="dim">${L("Nada pendiente por aquí.", "Nothing pending here.")}</td></tr>`}</tbody>
     </table>
     <div class="codelist">${d.by_codec.map((c) =>
       `<span class="chip on" style="cursor:default"><span class="dot" style="background:${dotColor(c.codec)}"></span>
@@ -952,13 +1073,15 @@ async function bulkEnqueue(folder) {
   const label = folder === "(esta carpeta)" ? "esta carpeta" : folder;
   const scope = state.pendingScope || "pending";
   const preset = state.pendingPreset;
-  if (!preset) { toast("Elige un perfil de HandBrake en la barra de arriba", "bad"); return; }
+  if (!preset) { toast(L("Elige un perfil de HandBrake en la barra de arriba", "Pick a HandBrake profile above"), "bad"); return; }
   const target = state.pendingTarget || "av1";
   const recompress = scope === "other";
   const aviso = recompress
-    ? `\n\n⚠️ Son ${TARGET_LABEL[OTHER_TARGET[target]]}: recomprimir a ${TARGET_LABEL[target]} ahorra bastante menos y cuesta muchas horas de CPU.`
+    ? L(`\n\n⚠️ Son ${TARGET_LABEL[OTHER_TARGET[target]]}: recomprimir a ${TARGET_LABEL[target]} ahorra bastante menos y cuesta muchas horas de CPU.`,
+        `\n\n⚠️ These are ${TARGET_LABEL[OTHER_TARGET[target]]}: recompressing to ${TARGET_LABEL[target]} saves much less and costs many CPU hours.`)
     : "";
-  if (!confirm(`¿Encolar todos los pendientes de "${label}" con el perfil seleccionado?\n\nPerfil: ${preset}\nDestino: ${TARGET_LABEL[target]}${aviso}`)) return;
+  if (!confirm(L(`¿Encolar todos los pendientes de "${label}" con el perfil seleccionado?\n\nPerfil: ${preset}\nDestino: ${TARGET_LABEL[target]}${aviso}`,
+                `Enqueue everything pending in "${label}" with the selected profile?\n\nProfile: ${preset}\nTarget: ${TARGET_LABEL[target]}${aviso}`))) return;
   const body = {
     path: folder === "(esta carpeta)" ? state.path : (state.path ? state.path + "/" : "") + folder,
     codecs: [...state.codecs].join(","),
@@ -973,8 +1096,8 @@ async function bulkEnqueue(folder) {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   const d = await r.json();
-  if (!r.ok) { toast(d.detail || "No se pudo encolar", "bad"); return; }
-  toast(`${d.created} conversiones añadidas a la cola`, "ok");
+  if (!r.ok) { toast(d.detail || L("No se pudo encolar", "Could not enqueue"), "bad"); return; }
+  toast(L(`${d.created} conversiones añadidas a la cola`, `${d.created} jobs added to the queue`), "ok");
   setView("queue");
 }
 
@@ -1009,7 +1132,8 @@ async function pollScan() {
   if (s.running) {
     bar.hidden = false;
     $("#scanbar-fill").style.width = (s.percent || 0) + "%";
-    $("#scanbar-text").textContent = `Analizando ${s.done}/${s.total} · ${s.errors} errores · ${s.current || ""}`;
+    $("#scanbar-text").textContent = L(`Analizando ${s.done}/${s.total} · ${s.errors} errores · ${s.current || ""}`,
+      `Analysing ${s.done}/${s.total} · ${s.errors} errors · ${s.current || ""}`);
     $("#rescan").disabled = true;
     scanTimer = setTimeout(pollScan, 1200);
   } else {
@@ -1060,10 +1184,118 @@ $("#morebtn").addEventListener("click", () => {
   load(true);
 });
 
+/* ---------------- ajustes ---------------- */
+const AUDIO_FALLBACK = {
+  all: ["todas las pistas del fichero", "every track in the file"],
+  any: ["solo si no tienen idioma", "only when tracks have no language tag"],
+  none: ["nada (dejar la salida sin ese audio)", "nothing (skip the file's audio)"],
+};
+
+function renderSettings() {
+  const st = state.settings || {};
+  const presets = state.presets || [];
+  const groups = {};
+  for (const p of presets) (groups[presetGroup(p)] = groups[presetGroup(p)] || []).push(p);
+  let opts = `<option value="">${L("(el primero de Mis perfiles)", "(first of My presets)")}</option>`;
+  for (const [g, items] of Object.entries(groups)) {
+    opts += `<optgroup label="${esc(g)}">` + items.map((p) =>
+      `<option value="${esc(p.full)}" ${p.full === st.default_preset ? "selected" : ""}>${esc(p.name)}</option>`).join("") + "</optgroup>";
+  }
+  $("#settingsbox").innerHTML = `
+    <div class="setgroup">
+      <div class="settitle">${L("Interfaz", "Interface")}</div>
+      <div class="setrow">
+        <label for="setlang">${L("Idioma", "Language")}</label>
+        <select id="setlang">
+          <option value="es" ${st.lang !== "en" ? "selected" : ""}>Español</option>
+          <option value="en" ${st.lang === "en" ? "selected" : ""}>English</option>
+        </select>
+      </div>
+    </div>
+    <div class="setgroup">
+      <div class="settitle">${L("Audio", "Audio")}</div>
+      <div class="setrow">
+        <label for="setaudio">${L("Idiomas preferidos", "Preferred languages")}</label>
+        <div>
+          <input id="setaudio" type="text" value="${esc(st.audio_langs || "")}" placeholder="spa,eng">
+          <div class="dim small">${L("Códigos ISO 639-2 separados por comas, en orden de preferencia. Vacío = los del perfil de HandBrake.", "Comma-separated ISO 639-2 codes, in order of preference. Empty = use the HandBrake profile's list.")}</div>
+          <div class="dim small">spa · eng · deu · fra · ita · por · nld · jpn · kor · zho · rus · ara · hin · swe · pol</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="setfallback">${L("Si no hay pista en esos idiomas", "If none of those languages is present")}</label>
+        <select id="setfallback">
+          ${Object.entries(AUDIO_FALLBACK).map(([k, v]) =>
+            `<option value="${k}" ${st.audio_fallback === k ? "selected" : ""}>${L(v[0], v[1])}</option>`).join("")}
+        </select>
+      </div>
+      <div class="setrow">
+        <label for="setlightest">${L("Preferir la pista más ligera", "Prefer the lightest track")}</label>
+        <input id="setlightest" type="checkbox" ${st.audio_prefer_lightest ? "checked" : ""}>
+      </div>
+    </div>
+    <div class="setgroup">
+      <div class="settitle">${L("Conversión", "Conversion")}</div>
+      <div class="setrow">
+        <label for="setpreset">${L("Perfil por defecto", "Default profile")}</label>
+        <select id="setpreset">${opts}</select>
+      </div>
+      <div class="setrow">
+        <label for="setkeep">${L("Guardar copia del original al sustituir", "Keep a backup of the original when replacing")}</label>
+        <input id="setkeep" type="checkbox" ${st.keep_originals ? "checked" : ""}>
+      </div>
+    </div>
+    <div class="setgroup">
+      <div class="settitle">${L("Biblioteca", "Library")}</div>
+      <div class="setrow">
+        <label for="setscan">${L("Rescanear cada (horas)", "Rescan every (hours)")}</label>
+        <div>
+          <input id="setscan" type="number" min="0" max="168" value="${Number(st.scan_interval_hours ?? 6)}">
+          <div class="dim small">${L("0 = sin rescaneo automático.", "0 = no automatic rescan.")}</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+$("#settingssave").addEventListener("click", async () => {
+  const values = {
+    lang: $("#setlang").value,
+    audio_langs: $("#setaudio").value,
+    audio_fallback: $("#setfallback").value,
+    audio_prefer_lightest: $("#setlightest").checked,
+    default_preset: $("#setpreset").value,
+    keep_originals: $("#setkeep").checked,
+    scan_interval_hours: Number($("#setscan").value || 0),
+  };
+  const r = await fetch("/api/settings", {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ values }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(d.detail || L("No se pudo guardar", "Could not save"), "bad"); return; }
+  state.settings = d.settings || values;
+  const changed = LANG !== state.settings.lang;
+  LANG = state.settings.lang || "es";
+  if (!changed && $("#setlang").value !== LANG) LANG = $("#setlang").value;
+  applyI18n();
+  updateScopeLabels();
+  renderJobs();
+  renderSettings();
+  toast(L("Ajustes guardados", "Settings saved"), "ok");
+});
+
+async function loadSettings() {
+  try {
+    const d = await (await fetch("/api/settings")).json();
+    state.settings = d.settings || {};
+  } catch (e) { state.settings = {}; }
+  LANG = state.settings.lang === "en" ? "en" : "es";
+}
+
 /* ---------------- perfiles de HandBrake ---------------- */
 async function renderPresetsList() {
   const box = $("#presetslist");
-  box.innerHTML = '<p class="dim small">Cargando…</p>';
+  box.innerHTML = `<p class="dim small">${L("Cargando…", "Loading…")}</p>`;
   const d = await (await fetch("/api/presets")).json();
   const list = d.presets || [];
   const groups = {};
@@ -1075,10 +1307,10 @@ async function renderPresetsList() {
     <div class="plgroup">
       <div class="plgt">${esc(g)} <span class="dim small">(${items.length})</span></div>
       ${items.map((p) => `<div class="plitem">
-        <span>${esc(p.name)}${p.imported ? ' <small class="dim">(importado)</small>' : ""}</span>
+        <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
         <small class="dim">${esc(p.encoder || "")}${p.quality != null ? " · q" + p.quality : ""}</small>
       </div>`).join("")}
-    </div>`).join("") || '<p class="dim">No hay perfiles.</p>';
+    </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`;
 }
 
 function openPresets(on) {
@@ -1099,7 +1331,7 @@ async function importPresetFiles(files) {
   const all = [...(files || [])].filter(Boolean);
   const list = all.filter((f) => /\.json$/i.test(f.name || ""));
   if (!list.length) {
-    if (all.length) toast("Suelta un fichero presets.json", "bad");
+    if (all.length) toast(L("Suelta un fichero presets.json", "Drop a presets.json file"), "bad");
     return;
   }
   const dz = $("#presetsdrop");
@@ -1114,7 +1346,7 @@ async function importPresetFiles(files) {
         body: JSON.stringify({ data: text }),
       });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) { errs.push(`${f.name}: ${d.detail || "no se pudo importar"}`); continue; }
+      if (!r.ok) { errs.push(`${f.name}: ${d.detail || L("no se pudo importar", "could not import")}`); continue; }
       added += d.added || 0;
       updated += d.updated || 0;
       skipped += (d.skipped || []).length;
@@ -1126,9 +1358,10 @@ async function importPresetFiles(files) {
   }
   if (errs.length) toast(errs[0], "bad");
   if (added || updated) {
-    const partes = [`${added} nuevo(s)`, `${updated} actualizado(s)`];
-    if (skipped) partes.push(`${skipped} omitido(s)`);
-    toast(`Perfiles importados: ${partes.join(" · ")} · ${total} en total · están en Perfiles → Importados`, "ok");
+    const partes = L([`${added} nuevo(s)`, `${updated} actualizado(s)`], [`${added} new`, `${updated} updated`]);
+    if (skipped) partes.push(L(`${skipped} omitido(s)`, `${skipped} skipped`));
+    toast(L(`Perfiles importados: ${partes.join(" · ")} · ${total} en total · están en Perfiles → Importados`,
+            `Profiles imported: ${partes.join(" · ")} · ${total} total · they live under Profiles → Importados`), "ok");
   }
   await loadPresets();
   await renderPresetsList();
@@ -1163,11 +1396,11 @@ document.addEventListener("drop", async (e) => {
 });
 
 $("#presetsclear").addEventListener("click", async () => {
-  if (!confirm("¿Quitar todos los perfiles importados? Los de la GUI no se tocan.")) return;
+  if (!confirm(L("¿Quitar todos los perfiles importados? Los de la GUI no se tocan.", "Remove every imported profile? The GUI ones are untouched."))) return;
   await fetch("/api/presets/import/clear", { method: "POST" });
   await loadPresets();
   await renderPresetsList();
-  toast("Perfiles importados eliminados", "ok");
+  toast(L("Perfiles importados eliminados", "Imported profiles removed"), "ok");
 });
 
 /* ---------------- init ---------------- */
@@ -1180,6 +1413,8 @@ $("#presetsclear").addEventListener("click", async () => {
     const rb = $("#recursive");
     if (rb) rb.checked = true;
   }
+  await loadSettings();
+  applyI18n();
   await loadPresets();
   await loadWorkers();
   await load();

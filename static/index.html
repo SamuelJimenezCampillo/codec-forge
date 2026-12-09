@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Codec Forge · Biblioteca</title>
+<title data-i18n="title">Codec Forge · Biblioteca</title>
 <link rel="stylesheet" href="/static/style.css?v=__V__">
 </head>
 <body>
@@ -17,18 +17,19 @@
   </div>
   <div class="actions">
     <nav class="tabs">
-      <button class="tab on" id="tab-lib">Biblioteca</button>
-      <button class="tab" id="tab-pending">Pendientes</button>
-      <button class="tab" id="tab-queue">Cola <span class="pill" id="queuecount">0</span></button>
+      <button class="tab on" id="tab-lib" data-i18n="tab.library">Biblioteca</button>
+      <button class="tab" id="tab-pending" data-i18n="tab.pending">Pendientes</button>
+      <button class="tab" id="tab-queue" data-i18n="tab.queue">Cola <span class="pill" id="queuecount">0</span></button>
+      <button class="tab" id="tab-settings" data-i18n="tab.settings">Ajustes</button>
     </nav>
-    <input id="search" type="search" placeholder="Buscar por nombre…" autocomplete="off">
+    <input id="search" type="search" data-i18n-placeholder="search" placeholder="Buscar por nombre…" autocomplete="off">
     <label class="dim small" style="display:flex;align-items:center;gap:6px;cursor:pointer"
-           title="Lista también los ficheros de todas las subcarpetas; las carpetas siguen visibles para navegar">
-      <input type="checkbox" id="recursive"> Subcarpetas
+           data-i18n-title="recursive.title" title="Lista también los ficheros de todas las subcarpetas; las carpetas siguen visibles para navegar">
+      <input type="checkbox" id="recursive"> <span data-i18n="recursive">Subcarpetas</span>
     </label>
     <a id="export" class="btn ghost" href="/api/export">CSV</a>
-    <button id="presetsbtn" class="btn ghost">Perfiles</button>
-    <button id="rescan" class="btn">Rescanear</button>
+    <button id="presetsbtn" class="btn ghost" data-i18n="presets.button">Perfiles</button>
+    <button id="rescan" class="btn" data-i18n="rescan">Rescanear</button>
   </div>
 </header>
 
@@ -45,22 +46,22 @@
       <table id="table">
         <thead>
           <tr>
-            <th class="chk"><input type="checkbox" id="selectall" title="Seleccionar los visibles"></th>
-            <th data-sort="name" class="sortable">Archivo</th>
-            <th data-sort="vcodec" class="sortable">Codec</th>
-            <th data-sort="height" class="sortable">Resolución</th>
-            <th data-sort="bit_depth" class="sortable">Bits</th>
-            <th>HDR</th>
-            <th>Audio</th>
-            <th data-sort="size" class="sortable num">Tamaño</th>
-            <th data-sort="mtime" class="sortable">Modificado</th>
-            <th data-sort="ctime" class="sortable">Creado</th>
+            <th class="chk"><input type="checkbox" id="selectall" data-i18n-title="selectall" title="Seleccionar los visibles"></th>
+            <th data-sort="name" class="sortable" data-i18n="col.name">Archivo</th>
+            <th data-sort="vcodec" class="sortable" data-i18n="col.codec">Codec</th>
+            <th data-sort="height" class="sortable" data-i18n="col.res">Resolución</th>
+            <th data-sort="bit_depth" class="sortable" data-i18n="col.bits">Bits</th>
+            <th data-i18n="col.hdr">HDR</th>
+            <th data-i18n="col.audio">Audio</th>
+            <th data-sort="size" class="sortable num" data-i18n="col.size">Tamaño</th>
+            <th data-sort="mtime" class="sortable" data-i18n="col.mtime">Modificado</th>
+            <th data-sort="ctime" class="sortable" data-i18n="col.ctime">Creado</th>
           </tr>
         </thead>
         <tbody id="rows"></tbody>
       </table>
-      <div class="empty" id="empty" hidden>No hay ficheros de vídeo que coincidan.</div>
-      <div class="more" id="more" hidden><button class="btn ghost" id="morebtn">Cargar más</button></div>
+      <div class="empty" id="empty" hidden data-i18n="empty">No hay ficheros de vídeo que coincidan.</div>
+      <div class="more" id="more" hidden><button class="btn ghost" id="morebtn" data-i18n="more">Cargar más</button></div>
     </div>
   </main>
 </section>
@@ -68,19 +69,19 @@
 <section id="view-pending" hidden>
   <div class="queuehead">
     <div>
-      <h2>Pendientes de convertir</h2>
+      <h2 data-i18n="pending.title">Pendientes de convertir</h2>
       <p class="dim" id="pendinginfo">Calculando…</p>
       <p class="dim small" id="pendingcompare"></p>
     </div>
     <div class="actions">
-      <label class="dim small" for="targetsel">Formato:</label>
-      <select id="targetsel" title="Codec de destino de la conversión">
+      <label class="dim small" for="targetsel" data-i18n="pending.target">Formato:</label>
+      <select id="targetsel" data-i18n-title="pending.target.title" title="Codec de destino de la conversión">
         <option value="av1">AV1</option>
         <option value="hevc">H.265</option>
       </select>
-      <label class="dim small" for="pendingpreset">Perfil:</label>
-      <select id="pendingpreset" title="Perfil de HandBrake que se usará"></select>
-      <button class="btn" id="bulkall">Encolar todo</button>
+      <label class="dim small" for="pendingpreset" data-i18n="pending.profile">Perfil:</label>
+      <select id="pendingpreset" data-i18n-title="pending.profile.title" title="Perfil de HandBrake que se usará"></select>
+      <button class="btn" id="bulkall" data-i18n="pending.enqueueAll">Encolar todo</button>
     </div>
   </div>
   <div class="scopes" id="scopes">
@@ -94,16 +95,16 @@
 <section id="view-queue" hidden>
   <div class="queuehead">
     <div>
-      <h2>Cola de conversión</h2>
-      <p class="dim" id="queueinfo">Los trabajos se ejecutan de uno en uno.</p>
+      <h2 data-i18n="queue.title">Cola de conversión</h2>
+      <p class="dim" id="queueinfo" data-i18n="queue.subtitle">Los trabajos se ejecutan de uno en uno.</p>
     </div>
     <div class="actions">
       <label class="dim small" style="display:flex;align-items:center;gap:6px;cursor:pointer"
-             title="Marcar o desmarcar todos los trabajos de la lista">
-        <input type="checkbox" id="jobselectall"> Seleccionar todo
+             data-i18n-title="queue.selectall.title" title="Marcar o desmarcar todos los trabajos de la lista">
+        <input type="checkbox" id="jobselectall"> <span data-i18n="queue.selectall">Seleccionar todo</span>
       </label>
-      <button class="btn ghost" id="testnotify">Probar aviso</button>
-      <button class="btn ghost" id="clearfinished">Borrar terminados</button>
+      <button class="btn ghost" id="testnotify" data-i18n="queue.test">Probar aviso</button>
+      <button class="btn ghost" id="clearfinished" data-i18n="queue.clear">Borrar terminados</button>
     </div>
   </div>
   <div class="queuebars" id="queuebars" hidden>
@@ -119,17 +120,30 @@
     </div>
   </div>
   <div id="jobs" class="jobs"></div>
-  <div class="empty" id="jobsempty" hidden>No hay conversiones en la cola.</div>
+  <div class="empty" id="jobsempty" hidden data-i18n="queue.empty">No hay conversiones en la cola.</div>
+</section>
+
+<section id="view-settings" hidden>
+  <div class="queuehead">
+    <div>
+      <h2 data-i18n="settings.title">Ajustes</h2>
+      <p class="dim" id="settingsinfo" data-i18n="settings.subtitle">Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.</p>
+    </div>
+    <div class="actions">
+      <button class="btn" id="settingssave" data-i18n="settings.save">Guardar</button>
+    </div>
+  </div>
+  <div class="settings" id="settingsbox"></div>
 </section>
 
 <div class="selbar" id="selbar" hidden>
   <span id="selcount">0 seleccionados</span>
-  <label class="dim" for="preset">Perfil:</label>
+  <label class="dim" for="preset" data-i18n="lib.profile">Perfil:</label>
   <select id="preset"></select>
-  <label class="dim" for="worker">Máquina:</label>
+  <label class="dim" for="worker" data-i18n="lib.machine">Máquina:</label>
   <select id="worker"></select>
-  <button id="convert" class="btn">Convertir</button>
-  <button id="clearsel" class="btn ghost">Limpiar</button>
+  <button id="convert" class="btn" data-i18n="lib.convert">Convertir</button>
+  <button id="clearsel" class="btn ghost" data-i18n="lib.clear">Limpiar</button>
 </div>
 
 <footer class="bottom">
@@ -140,21 +154,19 @@
 <div class="modal" id="presetsmodal" hidden>
   <div class="modalbox">
     <div class="modalhead">
-      <b>Perfiles de HandBrake</b>
-      <button class="btn tiny ghost" id="presetsclose">Cerrar</button>
+      <b data-i18n="presets.title">Perfiles de HandBrake</b>
+      <button class="btn tiny ghost" id="presetsclose" data-i18n="close">Cerrar</button>
     </div>
-    <p class="dim small">Los perfiles propios se leen de <code>presets.json</code> (solo lectura).
-      Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se
-      añaden a la lista al convertir, sin tocar el fichero original.</p>
+    <p class="dim small" data-i18n="presets.help">Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original.</p>
     <div class="modalactions">
-      <label class="btn tiny" for="presetsfile">Importar presets.json…</label>
+      <label class="btn tiny" for="presetsfile" data-i18n="presets.import">Importar presets.json…</label>
       <input type="file" id="presetsfile" accept=".json,application/json" hidden multiple>
-      <a class="btn tiny ghost" id="presetsdownload" href="/api/presets/file" download="presets.json">Descargar los actuales</a>
-      <button class="btn tiny ghost" id="presetsclear">Quitar los importados</button>
+      <a class="btn tiny ghost" id="presetsdownload" href="/api/presets/file" download="presets.json" data-i18n="presets.download">Descargar los actuales</a>
+      <button class="btn tiny ghost" id="presetsclear" data-i18n="presets.clear">Quitar los importados</button>
     </div>
     <div class="dropzone" id="presetsdrop">
-      Arrastra aquí el <code>presets.json</code> exportado de HandBrake<br>
-      <small class="dim">o pulsa "Importar presets.json…". También vale soltarlo en cualquier sitio de la app.</small>
+      <span data-i18n="presets.drop">Arrastra aquí el presets.json exportado de HandBrake</span><br>
+      <small class="dim" data-i18n="presets.dropHint">o pulsa "Importar presets.json…". También vale soltarlo en cualquier sitio de la app.</small>
     </div>
     <div class="presetslist" id="presetslist"></div>
   </div>

@@ -25,6 +25,23 @@ Las conversiones se escriben en `OUTPUT_PATH` y, al sustituir un original, la
 conversión ocupa su sitio en la biblioteca. El `presets.json` de la GUI de
 HandBrake se monta **en solo lectura** en `/presets`.
 
+## Ajustes (en la web) e idiomas
+
+La pestaña **Ajustes** guarda en la base de datos todo lo que no viene del perfil
+de HandBrake, sin tocar el compose:
+
+- **Idioma de la interfaz**: español o inglés (la estructura admite más idiomas
+  añadiendo un diccionario en `static/app.js`).
+- **Audio**: idiomas preferidos en orden (`spa,eng,…`, códigos ISO 639-2 o vacío
+  para usar los del perfil), qué hacer si no hay pista en esos idiomas (todas las
+  del fichero / solo si no tienen etiqueta / nada) y si se prefiere la pista más
+  ligera.
+- **Perfil por defecto**, **guardar copia del original al sustituir** y **cada
+  cuántas horas rescanea** la biblioteca.
+
+Los ajustes se aplican al instante en los trabajos nuevos; los que ya están en
+cola conservan el comando con el que se crearon.
+
 ## Qué muestra
 
 - Navegación por carpetas (clic en las tarjetas), breadcrumb para volver.

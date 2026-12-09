@@ -271,3 +271,19 @@ body.browsing #folders .folder{cursor:progress}
   color:var(--dim);font-size:12.5px;line-height:1.6;transition:background .15s,border-color .15s}
 .dropzone.hover{border-color:var(--accent);background:#12283f;color:var(--txt)}
 .dropzone.busy{opacity:.55}
+
+/* ---------- ajustes ---------- */
+.settings{padding:8px 18px 80px;max-width:860px;display:flex;flex-direction:column;gap:14px}
+.setgroup{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.settitle{font-size:12px;font-weight:700;color:var(--accent);text-transform:uppercase;
+  letter-spacing:.4px;margin-bottom:8px}
+.setrow{display:flex;gap:14px;align-items:flex-start;padding:7px 0;border-top:1px solid #1b2430}
+.setrow:first-of-type{border-top:0}
+.setrow>label{flex:0 0 240px;font-size:13px;color:var(--txt);padding-top:6px}
+.setrow>div{flex:1;min-width:0}
+.settings input[type=text],.settings input[type=number],.settings select{
+  background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:8px;
+  padding:7px 10px;font-size:13px;min-width:200px;outline:none}
+.settings input[type=text]{width:min(340px,100%)}
+.settings input[type=number]{width:90px;min-width:0}
+@media(max-width:620px){.setrow{flex-direction:column;gap:6px}.setrow>label{flex:auto;padding-top:0}}
