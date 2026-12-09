@@ -1906,10 +1906,10 @@ def estimates(conn, target="av1", preset=None, worker=None):
 
     plain = [dict(r) for r in rows]
     speed_rows = [r for r in plain if worker and (r["worker"] or "local") == worker]
-    if len(speed_rows) < 2:
+    if not speed_rows:                      # con una sola muestra ya se estima
         speed_rows = plain
     ratio_rows = [r for r in plain if preset and (r["preset_full"] or "") == preset]
-    if len(ratio_rows) < 2:
+    if not ratio_rows:
         ratio_rows = plain
 
     def agg(rs):

@@ -528,6 +528,15 @@ function queuedEstimate(j) {
   return `${head} · ${parts.join(" · ")}`;
 }
 
+function queuedEstimateTip(j) {
+  if (!j.est_seconds && !j.est_size) {
+    return L("Todavía no hay conversiones medidas para este perfil y máquina.",
+             "No measured conversions for this profile and machine yet.");
+  }
+  return L(`Estimado con las conversiones medidas: velocidad en ${j.worker || "este servidor"} y ratio del perfil.`,
+           `Estimated from measured conversions: speed on ${j.worker || "this server"} and profile ratio.`);
+}
+
 function renderJobs() {
   syncQueueSticky();
   const box = $("#jobs");
@@ -659,7 +668,7 @@ function renderJobs() {
       </div>
       <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : L("este servidor", "this server")}${offWorkers.has(j.worker || "local") && j.status === "running" ? ` <b class="jfoff">${L("· sin conexión", "· offline")}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
       <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
-      <div class="jobmeta dim small">${j.status === "queued"
+      <div class="jobmeta dim small"${j.status === "queued" ? ` title="${esc(queuedEstimateTip(j))}"` : ""}>${j.status === "queued"
         ? queuedEstimate(j)
         : ""}${j.status === "running" && !isReplacing ? pct.toFixed(1) + " % " + fps + " " + eta : ""}${isReplacing
         ? `sustituyendo ${(rep.pct || 0).toFixed(1).replace(".", ",")} %` +
@@ -1083,10 +1092,22 @@ function renderPending(d, other) {
       : "") +
     (d.est_samples && d.est_speed
       ? (d.est_by_worker
-        ? L(` · ${d.est_speed} fps en ${d.est_worker}`, ` · ${d.est_speed} fps on ${d.est_worker}`)
-        : L(` · ${d.est_speed} fps (media de todas las máquinas, sin medidas en ${d.est_worker})`,
-            ` · ${d.est_speed} fps (average across all machines, none measured on ${d.est_worker})`))
-      : L(` · ${nodata}: aún no hay conversiones medidas con este perfil`, ` · ${nodata}: no conversions measured with this profile yet`));
+        ? L(` · ${d.est_speed} fps en ${d.est_worker}${d.est_samples === 1 ? " (1 muestra)" : ""}`,
+            ` · ${d.est_speed} fps on ${d.est_worker}${d.est_samples === 1 ? " (1 sample)" : ""}`)
+        : L(` · ${d.est_speed} fps de media${d.est_samples === 1 ? " (1 muestra)" : ` (${d.est_samples} muestras)`}`,
+            ` · ${d.est_speed} fps on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
+      : L(" · sin datos todavía", " · no data yet"));
+  // el detalle, al pasar el ratón: ahí cabe la explicación que no cabe en la línea
+  $("#pendinginfo").title = d.est_samples && d.est_speed
+    ? (d.est_by_worker
+      ? L(`Tiempo = duración ÷ ${d.est_speed} fps medidos en ${d.est_worker}. Peso = tamaño × ratio medido del perfil.`,
+          `Time = duration ÷ ${d.est_speed} fps measured on ${d.est_worker}. Size = size × measured profile ratio.`) +
+        (d.est_samples === 1 ? L(" Solo hay una conversión medida: la cifra puede variar bastante.",
+                                 " Only one conversion measured: the figure may vary a lot.") : "")
+      : L(`No hay medidas en ${d.est_worker}: se usa la media de ${d.est_samples} conversión(es) de otras máquinas.`,
+          `No measurements on ${d.est_worker}: using the average of ${d.est_samples} job(s) from other machines.`))
+    : L("En cuanto termine la primera conversión aparecerán el tiempo y el peso estimados: la velocidad se mide en la máquina elegida y el peso con el ratio del perfil.",
+        "As soon as the first conversion finishes, the estimated time and size will show up: speed is measured on the chosen machine, size with the profile ratio.");
   const cmp = $("#pendingcompare");
   if (cmp && scope !== "pending") {
     // fuera de "pendientes" el conjunto depende del destino (AV1→H.265 no es
