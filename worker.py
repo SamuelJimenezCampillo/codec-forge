@@ -259,14 +259,28 @@ def _hard_kill(pid):
         pass
 
 
+def library_ready():
+    try:
+        return bool(os.listdir("/media"))
+    except OSError:
+        return False
+
+
 def main():
     if not SERVER:
         sys.exit("falta WORKER_SERVER")
     log("agente '%s' (%s) conectado a %s" % (NAME, HOST, SERVER))
-    if not os.path.isdir("/media") or not os.listdir("/media"):
-        log("AVISO: /media está vacío: revisa que la biblioteca esté montada")
     threading.Thread(target=heartbeat_loop, daemon=True).start()
+    warned = 0.0
     while True:
+        # sin biblioteca montada no se pide trabajo: el comando fallaría y el
+        # trabajo quedaría marcado como error sin motivo
+        if not library_ready():
+            if time.time() - warned > 120:
+                warned = time.time()
+                log("biblioteca sin montar en /media; no pido trabajo")
+            time.sleep(POLL)
+            continue
         try:
             ans = post("/api/worker/claim",
                        {"worker": NAME, "host": HOST, "version": VERSION})
