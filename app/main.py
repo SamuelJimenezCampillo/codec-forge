@@ -604,7 +604,8 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
     conn = db.connect()
     try:
         rows = conn.execute(
-            f"SELECT path, dir, vcodec, size, duration FROM files WHERE {' AND '.join(where)}",
+            f"SELECT path, dir, vcodec, size, duration, width, height, fps"
+            f" FROM files WHERE {' AND '.join(where)}",
             params,
         ).fetchall()
         est = jobs.estimates(conn, target, preset, worker or None)
@@ -614,6 +615,7 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
     unknown = 0
     by_codec, by_folder = {}, {}
     tot_n = tot_size = tot_dur = 0
+    tot_pxdur = 0.0
     tot_saving = 0            # solo lo que se puede calcular
     for r in rows:
         codec = r["vcodec"] or "desconocido"
@@ -626,25 +628,29 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
             # negativo = la salida pesaría más que el original
             saving = int(size * (1 - ratio)) if ratio < 1 else -int(size * (ratio - 1))
             tot_saving += saving
+        pxdur = jobs._px_rate(r["width"], r["height"], r["fps"]) * dur
         tot_n += 1
         tot_size += size
         tot_dur += dur
+        tot_pxdur += pxdur
         c = by_codec.setdefault(codec, {"codec": codec, "count": 0, "size": 0,
-                                        "duration": 0, "saving": 0, "known": 0,
+                                        "duration": 0, "pxdur": 0.0, "saving": 0, "known": 0,
                                         "ratio": ratio})
         c["count"] += 1
         c["size"] += size
         c["duration"] += dur
+        c["pxdur"] += pxdur
         if saving is not None:
             c["saving"] += saving
             c["known"] += 1
         rest = r["path"][len(base) + 1:]
         top = rest.split("/", 1)[0] if "/" in rest else "(esta carpeta)"
         f = by_folder.setdefault(top, {"name": top, "count": 0, "size": 0,
-                                       "duration": 0, "saving": 0, "known": 0})
+                                       "duration": 0, "pxdur": 0.0, "saving": 0, "known": 0})
         f["count"] += 1
         f["size"] += size
         f["duration"] += dur
+        f["pxdur"] += pxdur
         if saving is not None:
             f["saving"] += saving
             f["known"] += 1
@@ -652,8 +658,10 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
 
     recompress = scope in ("other", "recompress") or (scope == "h265" and est["target"] == "av1")
 
+    thr = est.get("throughput")
+
     def enrich(d):
-        d["hours"] = round(d["duration"] / est["speed"] / 3600, 1) if est["speed"] else None
+        d["hours"] = round(d["pxdur"] / thr / 3600, 1) if thr else None
         # si falta alguna medida, el ahorro no es un total: no se falsea
         d["saving"] = d["saving"] if d["known"] == d["count"] else None
         d["unknown"] = d["count"] - d["known"]
@@ -668,11 +676,13 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         "est_by_preset": est["preset"],
         "est_by_worker": est["worker"],
         "est_speed": round(est["speed"], 2) if est["speed"] else None,
+        "est_fps": (round(est["throughput"] / (1920 * 1080), 1)
+                    if est.get("throughput") else None),
         "est_worker": worker or "local",
         "ratio": est["ratio"],
         "unknown": unknown,
         "total": enrich({"count": tot_n, "size": tot_size, "duration": tot_dur,
-                         "saving": tot_saving, "known": tot_n - unknown}),
+                         "pxdur": tot_pxdur, "saving": tot_saving, "known": tot_n - unknown}),
         "by_codec": [enrich(c) for c in sorted(by_codec.values(), key=lambda x: -x["size"])],
         "by_folder": [enrich(f) for f in sorted(by_folder.values(), key=lambda x: -x["size"])][:60],
         "estimate": est,

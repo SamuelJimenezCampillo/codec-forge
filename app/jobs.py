@@ -1723,8 +1723,10 @@ def list_jobs(limit=200):
             dur = (info.get("duration") or 0) or (j.get("duration") or 0)
             size = j.get("size") or info.get("size") or 0
             ratio = ratio_for(info.get("vcodec"), est["target"], est["ratio"]) if info else None
+            px = _px_rate(info.get("width"), info.get("height"), info.get("fps"))
             j["est_target"] = est["target"]
-            j["est_seconds"] = int(dur / est["speed"]) if (est["speed"] and dur) else None
+            j["est_seconds"] = (int(px * dur / est["throughput"])
+                                if (est.get("throughput") and dur) else None)
             j["est_size"] = int(size * ratio) if (ratio and size) else None
     except Exception:  # noqa: BLE001
         pass
@@ -1779,6 +1781,22 @@ def ensure_bench_clip():
             except OSError:
                 pass
     return path
+
+
+def _probe_stream(path):
+    """(ancho, alto, fps) del primer stream de vídeo; (None, None, None) si falla."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=width,height,r_frame_rate",
+                            "-of", "default=nw=1", path],
+                           capture_output=True, text=True, timeout=60)
+        vals = dict(ln.split("=", 1) for ln in r.stdout.strip().splitlines() if "=" in ln)
+        w, h = int(vals.get("width") or 0) or None, int(vals.get("height") or 0) or None
+        num, _, den = (vals.get("r_frame_rate") or "24/1").partition("/")
+        fps = float(num) / float(den or 1) if num else 24.0
+        return w, h, fps
+    except Exception:  # noqa: BLE001
+        return None, None, None
 
 
 def _probe_duration(path):
@@ -1836,7 +1854,8 @@ def bench_status():
 
 def _file_info(conn, path):
     try:
-        r = conn.execute("SELECT vcodec, duration, size FROM files WHERE path = ?", (path,)).fetchone()
+        r = conn.execute("SELECT vcodec, duration, size, width, height, fps FROM files WHERE path = ?",
+                         (path,)).fetchone()
         return dict(r) if r else {}
     except Exception:  # noqa: BLE001
         return {}
@@ -1999,18 +2018,24 @@ def _record_stat(conn, job):
     try:
         job = dict(job)          # sqlite3.Row no tiene .get()
         target = _encoder_codec(job["preset_full"] or "")
-        src = None
-        row = conn.execute("SELECT vcodec FROM files WHERE path = ?", (job["path"],)).fetchone()
+        src = w = h = f = None
+        row = conn.execute("SELECT vcodec, width, height, fps FROM files WHERE path = ?",
+                           (job["path"],)).fetchone()
         if row:
-            src = row["vcodec"]
+            src, w, h, f = row["vcodec"], row["width"], row["height"], row["fps"]
+        else:
+            # el vídeo de prueba no está en la biblioteca: se mira al vuelo
+            w, h, f = _probe_stream(job["path"])
         seconds = (job["finished"] - job["started"]) if job.get("started") and job.get("finished") else None
         conn.execute(
             "INSERT OR REPLACE INTO stats"
-            " (job_id, preset_full, preset_name, src, target, in_size, out_size, duration, seconds, finished, worker)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " (job_id, preset_full, preset_name, src, target, in_size, out_size, duration, seconds,"
+            " finished, worker, width, height, fps)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job["id"], job["preset_full"] or "", (job["preset_full"] or "").split("/")[-1],
              src, target, job.get("size"), job.get("out_size"), job.get("duration"),
-             seconds, job.get("finished") or time.time(), job.get("worker") or "local"),
+             seconds, job.get("finished") or time.time(), job.get("worker") or "local",
+             w, h, f),
         )
         conn.commit()
     except Exception:  # noqa: BLE001
@@ -2036,6 +2061,21 @@ def backfill_stats(conn=None):
             conn.close()
 
 
+# píxeles por segundo de referencia: 1080p a 24 fps
+REF_PX = 1920.0 * 1080.0 * 24.0
+
+
+def _px_rate(w, h, fps):
+    """Píxeles por segundo de una fuente (1080p24 si no se sabe)."""
+    try:
+        w, h = float(w or 0), float(h or 0)
+    except (TypeError, ValueError):
+        return REF_PX
+    if not (w and h):
+        return REF_PX
+    return w * h * float(fps or 24)
+
+
 def estimates(conn, target="av1", preset=None, worker=None):
     """Velocidad y ratio de tamaño medidos.
 
@@ -2046,21 +2086,22 @@ def estimates(conn, target="av1", preset=None, worker=None):
     target = "hevc" if str(target).lower() in ("hevc", "h265") else "av1"
     try:
         rows = conn.execute(
-            "SELECT preset_full, worker, in_size, out_size, duration, seconds"
+            "SELECT preset_full, worker, in_size, out_size, duration, seconds, width, height, fps"
             " FROM stats WHERE target = ?", (target,)).fetchall()
     except Exception:  # noqa: BLE001
         rows = []
 
     def agg(rs):
-        d = w = si = so = 0
+        px = si = so = seg = 0.0
         for r in rs:
             if r["in_size"] and r["out_size"]:
                 si += r["in_size"]
                 so += r["out_size"]
             if r["duration"] and r["seconds"] and r["seconds"] > 0:
-                d += r["duration"]
-                w += r["seconds"]
-        return (float(d) / float(w) if d and w else None,
+                px += _px_rate(r["width"], r["height"], r["fps"]) * r["duration"]
+                seg += r["seconds"]
+        # píxeles por segundo que esta máquina/perfil es capaz de convertir
+        return (px / seg if seg else None,
                 float(so) / float(si) if si and so else None, len(rs))
 
     plain = [dict(r) for r in rows]
@@ -2071,33 +2112,23 @@ def estimates(conn, target="av1", preset=None, worker=None):
     if not ratio_rows:
         ratio_rows = plain
 
-    def agg(rs):
-        d = w = si = so = 0
-        for r in rs:
-            if r["in_size"] and r["out_size"]:
-                si += r["in_size"]
-                so += r["out_size"]
-            if r["duration"] and r["seconds"] and r["seconds"] > 0:
-                d += r["duration"]
-                w += r["seconds"]
-        return (float(d) / float(w) if d and w else None,
-                float(so) / float(si) if si and so else None, len(rs))
-
-    speed, _r1, n_speed = agg(speed_rows)
+    throughput, _r1, n_speed = agg(speed_rows)
     _sp, ratio, n_ratio = agg(ratio_rows)
 
     # sin muestras no se inventa nada: speed/ratio quedan en None y la UI
     # escribe «sin datos» en lugar de dar una cifra falsa
     return {
         "target": target,
-        "speed": speed,
+        # velocidad equivalente a 1080p24 (compatibilidad con la UI)
+        "speed": (throughput / REF_PX) if throughput else None,
+        "throughput": throughput,          # píxeles por segundo
         "ratio": ratio,
-        "measured": bool(speed and ratio),
+        "measured": bool(throughput and ratio),
         "samples": len(plain),
-        "speed_samples": n_speed if speed else 0,
+        "speed_samples": n_speed if throughput else 0,
         "ratio_samples": n_ratio if ratio else 0,
         "preset": bool(preset) and ratio is not None and ratio_rows is not plain,
-        "worker": bool(worker) and speed is not None and speed_rows is not plain,
+        "worker": bool(worker) and throughput is not None and speed_rows is not plain,
     }
 
 # ---------------------------------------------------------------- sustituir

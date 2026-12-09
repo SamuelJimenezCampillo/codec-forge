@@ -232,7 +232,10 @@ Cada fila muestra archivos, GB, horas estimadas y GB de ahorro.
 ### Estimaciones
 
 Salen de tus conversiones reales: la **velocidad** se mide por máquina y el
-**ratio de tamaño** por perfil. Con una sola conversión medida ya se estima (la
+**ratio de tamaño** por perfil. La velocidad se mide en **píxeles por segundo**,
+no en duración: un 4K tiene 4 veces más píxeles que un 1080p, así que tarda
+unas 4 veces más con el mismo perfil (y un 720p, la mitad). Por eso las
+estimaciones de la cola ya tienen en cuenta la resolución de cada fichero. Con una sola conversión medida ya se estima (la
 línea lo marca como «1 muestra»); si todavía no hay ninguna, en vez de una
 cifra inventada pone **«sin datos»**, y al pasar el ratón por el texto (en la
 línea y en las celdas de Tiempo y Ahorro) se explica el motivo.

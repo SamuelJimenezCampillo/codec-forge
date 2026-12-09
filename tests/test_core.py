@@ -102,6 +102,35 @@ class TestEstimaciones(Base):
         self.assertGreater(rapido["speed"], lento["speed"])
         self.assertTrue(rapido["worker"])
 
+    def test_un_4k_tarda_mas_que_un_1080p(self):
+        """La velocidad se mide por píxeles: 4K = 4 veces los píxeles de 1080p."""
+        ahora = time.time()
+        for i, (w, h, dur) in enumerate([(1920, 1080, 3600), (3840, 2160, 3600)], start=1):
+            nombre = f"{w}p.mkv"
+            self.conn.execute(
+                "INSERT INTO files (path,name,dir,size,duration,vcodec,width,height,fps,mtime,ctime)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (f"{LIB}/Peliculas/{nombre}", nombre, f"{LIB}/Peliculas", 10_000, dur, "h264",
+                 w, h, 24.0, ahora, ahora))
+            self.conn.execute(
+                "INSERT INTO jobs (path,rel,name,size,duration,preset_full,status,created,worker)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (f"{LIB}/Peliculas/{nombre}", f"Peliculas/{nombre}", nombre, 10_000, dur,
+                 PRESET, "queued", ahora, "local"))
+        # una muestra a 1080p: 4× tiempo real (píxeles/s = 1920*1080*24*4)
+        self.conn.execute(
+            "INSERT INTO stats (job_id,preset_full,preset_name,src,target,in_size,out_size,"
+            "duration,seconds,finished,worker,width,height,fps)"
+            " VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (PRESET, "AV1 Prueba", "h264", "av1", 1000, 500, 3600, 900, time.time(), "local",
+             1920, 1080, 24.0))
+        self.conn.commit()
+        jobs_ = {j["name"]: j for j in jobs.list_jobs()}
+        hd, uhd = jobs_["1920p.mkv"], jobs_["3840p.mkv"]
+        self.assertIsNotNone(hd["est_seconds"])
+        self.assertAlmostEqual(uhd["est_seconds"] / hd["est_seconds"], 4.0, delta=0.05)
+        self.assertAlmostEqual(hd["est_seconds"], 900, delta=1)
+
     def test_ratio_por_codec_de_origen(self):
         self.assertEqual(jobs.ratio_for("h264", "av1", 0.5), 0.5)
         self.assertEqual(jobs.ratio_for("h265", "av1", 0.5), 0.70)

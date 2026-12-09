@@ -1145,8 +1145,8 @@ function renderPending(d, other) {
   // el detalle, al pasar el ratón: ahí cabe la explicación que no cabe en la línea
   const tip = d.est_samples && d.est_speed
     ? (d.est_by_worker
-      ? L(`Tiempo = duración ÷ ${d.est_speed} fps medidos en ${d.est_worker}. Peso = tamaño × ratio medido del perfil.`,
-          `Time = duration ÷ ${d.est_speed} fps measured on ${d.est_worker}. Size = size × measured profile ratio.`) +
+      ? L(`Velocidad medida en ${d.est_worker}: ${d.est_fps} fps a 1080p. El tiempo se calcula por píxeles, así que un 4K tarda ~4 veces más que un 1080p de la misma duración. Peso = tamaño × ratio medido del perfil.`,
+          `Speed measured on ${d.est_worker}: ${d.est_fps} fps at 1080p. Time is computed from pixels, so a 4K frame takes ~4× longer than 1080p at the same duration. Size = size × measured profile ratio.`) +
         (d.est_samples === 1 ? L(" Solo hay una conversión medida: la cifra puede variar bastante.",
                                  " Only one conversion measured: the figure may vary a lot.") : "")
       : L(`No hay medidas en ${d.est_worker}: se usa la media de ${d.est_samples} conversión(es) de otras máquinas.`,
@@ -1154,12 +1154,13 @@ function renderPending(d, other) {
     : L("En cuanto termine la primera conversión aparecerán el tiempo y el peso estimados: la velocidad se mide en la máquina elegida y el peso con el ratio del perfil.",
         "As soon as the first conversion finishes, the estimated time and size will show up: speed is measured on the chosen machine, size with the profile ratio.");
   const pi = $("#pendinginfo");
+  const vel = d.est_fps ? `${d.est_fps} fps` : `${d.est_speed}×`;
   const estTxt = (d.est_samples && d.est_speed)
     ? (d.est_by_worker
-      ? L(` · ${d.est_speed} fps en ${d.est_worker}${d.est_samples === 1 ? " (1 muestra)" : ""}`,
-          ` · ${d.est_speed} fps on ${d.est_worker}${d.est_samples === 1 ? " (1 sample)" : ""}`)
-      : L(` · ${d.est_speed} fps de media${d.est_samples === 1 ? " (1 muestra)" : ` (${d.est_samples} muestras)`}`,
-          ` · ${d.est_speed} fps on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
+      ? L(` · ${vel} a 1080p en ${d.est_worker}${d.est_samples === 1 ? " (1 muestra)" : ""}`,
+          ` · ${vel} at 1080p on ${d.est_worker}${d.est_samples === 1 ? " (1 sample)" : ""}`)
+      : L(` · ${vel} a 1080p de media${d.est_samples === 1 ? " (1 muestra)" : ` (${d.est_samples} muestras)`}`,
+          ` · ${vel} at 1080p on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
     : L(" · sin datos todavía", " · no data yet");
   pi.dataset.tip = tip;              // toda la línea responde al ratón
   pi.title = tip;
