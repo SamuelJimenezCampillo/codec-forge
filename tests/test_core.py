@@ -166,32 +166,36 @@ class TestCola(Base):
 
 
 class TestBenchmark(Base):
-    def test_prueba_no_entra_en_la_cola_ni_toca_la_biblioteca(self):
+    def test_prueba_por_resolucion_sin_entrar_en_la_cola(self):
         clip = os.path.join(os.environ["OUTPUT_ROOT"], "clip-de-prueba.mp4")
         with open(clip, "wb") as fh:
             fh.write(b"0" * 1024)
-        orig_clip, orig_probe = jobs.ensure_bench_clip, jobs._probe_duration
-        jobs.ensure_bench_clip = lambda: clip
+        orig = (jobs.ensure_bench_clip, jobs._probe_duration, jobs.bench_urls)
+        jobs.ensure_bench_clip = lambda url, urls=None: clip
         jobs._probe_duration = lambda _p: 52.2
+        jobs.bench_urls = lambda: ["http://x/a-720p.mp4", "http://x/b-1080p.mp4", "auto"]
         try:
-            jid = jobs.start_benchmark("pcsamuel", PRESET)
+            ids = jobs.start_benchmark("pcsamuel", PRESET)
         finally:
-            jobs.ensure_bench_clip, jobs._probe_duration = orig_clip, orig_probe
-        self.assertTrue(jid)
-        fila = self.conn.execute("SELECT kind, worker, status, duration FROM jobs WHERE id = ?", (jid,)).fetchone()
-        self.assertEqual(fila["kind"], "bench")
-        self.assertEqual(fila["duration"], 52.2)
+            jobs.ensure_bench_clip, jobs._probe_duration, jobs.bench_urls = orig
+        self.assertEqual(len(ids), 3)          # una prueba por resolución
+        filas = self.conn.execute("SELECT kind, name, status FROM jobs WHERE kind='bench'").fetchall()
+        self.assertEqual(len(filas), 3)
+        nombres = " ".join(f["name"] for f in filas)
+        for etiqueta in ("720p", "1080p", "4K"):
+            self.assertIn(etiqueta, nombres)
         # no aparece en la cola de la web
-        self.assertNotIn(jid, [j["id"] for j in jobs.list_jobs()])
-        # una segunda prueba sustituye a la anterior
-        jobs.ensure_bench_clip = lambda: clip
+        self.assertFalse(set(ids) & {j["id"] for j in jobs.list_jobs()})
+        # una nueva tanda sustituye a la anterior
+        jobs.ensure_bench_clip = lambda url, urls=None: clip
         jobs._probe_duration = lambda _p: 52.2
+        jobs.bench_urls = lambda: ["http://x/a-720p.mp4"]
         try:
-            jid2 = jobs.start_benchmark("local", PRESET)
+            ids2 = jobs.start_benchmark("local", PRESET)
         finally:
-            jobs.ensure_bench_clip, jobs._probe_duration = orig_clip, orig_probe
+            jobs.ensure_bench_clip, jobs._probe_duration, jobs.bench_urls = orig
+        self.assertEqual(len(ids2), 1)
         self.assertEqual(self.conn.execute("SELECT count(*) FROM jobs WHERE kind='bench'").fetchone()[0], 1)
-        self.assertNotEqual(jid, jid2)
 
 
 class TestRetencion(Base):

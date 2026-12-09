@@ -609,15 +609,25 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
             params,
         ).fetchall()
         est = jobs.estimates(conn, target, preset, worker or None)
+        thr_cache = {}
+
+        def thr_for(px):
+            key = round(px / 1e6)
+            if key not in thr_cache:
+                thr_cache[key] = jobs.estimates(conn, target, preset, worker or None, px)["throughput"]
+            return thr_cache[key]
+
+        items = [(r, jobs._px_rate(r["width"], r["height"], r["fps"]),
+                  thr_for(jobs._px_rate(r["width"], r["height"], r["fps"]))) for r in rows]
     finally:
         conn.close()
 
-    unknown = 0
     by_codec, by_folder = {}, {}
     tot_n = tot_size = tot_dur = 0
-    tot_pxdur = 0.0
+    tot_sec = 0.0
+    tot_sec_known = True
     tot_saving = 0            # solo lo que se puede calcular
-    for r in rows:
+    for r, px, thr in items:
         codec = r["vcodec"] or "desconocido"
         size = r["size"] or 0
         dur = r["duration"] or 0
@@ -628,29 +638,39 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
             # negativo = la salida pesaría más que el original
             saving = int(size * (1 - ratio)) if ratio < 1 else -int(size * (ratio - 1))
             tot_saving += saving
-        pxdur = jobs._px_rate(r["width"], r["height"], r["fps"]) * dur
+        sec = (px * dur / thr) if (thr and dur) else None
+        if sec is None:
+            tot_sec_known = False
+        else:
+            tot_sec += sec
         tot_n += 1
         tot_size += size
         tot_dur += dur
-        tot_pxdur += pxdur
         c = by_codec.setdefault(codec, {"codec": codec, "count": 0, "size": 0,
-                                        "duration": 0, "pxdur": 0.0, "saving": 0, "known": 0,
-                                        "ratio": ratio})
+                                        "duration": 0, "sec": 0.0, "sec_known": True,
+                                        "saving": 0, "known": 0, "ratio": ratio})
         c["count"] += 1
         c["size"] += size
         c["duration"] += dur
-        c["pxdur"] += pxdur
+        if sec is None:
+            c["sec_known"] = False
+        else:
+            c["sec"] += sec
         if saving is not None:
             c["saving"] += saving
             c["known"] += 1
         rest = r["path"][len(base) + 1:]
         top = rest.split("/", 1)[0] if "/" in rest else "(esta carpeta)"
         f = by_folder.setdefault(top, {"name": top, "count": 0, "size": 0,
-                                       "duration": 0, "pxdur": 0.0, "saving": 0, "known": 0})
+                                       "duration": 0, "sec": 0.0, "sec_known": True,
+                                       "saving": 0, "known": 0})
         f["count"] += 1
         f["size"] += size
         f["duration"] += dur
-        f["pxdur"] += pxdur
+        if sec is None:
+            f["sec_known"] = False
+        else:
+            f["sec"] += sec
         if saving is not None:
             f["saving"] += saving
             f["known"] += 1
@@ -658,10 +678,8 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
 
     recompress = scope in ("other", "recompress") or (scope == "h265" and est["target"] == "av1")
 
-    thr = est.get("throughput")
-
     def enrich(d):
-        d["hours"] = round(d["pxdur"] / thr / 3600, 1) if thr else None
+        d["hours"] = round(d["sec"] / 3600, 1) if d.get("sec_known") and d.get("sec") else None
         # si falta alguna medida, el ahorro no es un total: no se falsea
         d["saving"] = d["saving"] if d["known"] == d["count"] else None
         d["unknown"] = d["count"] - d["known"]
@@ -682,7 +700,8 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         "ratio": est["ratio"],
         "unknown": unknown,
         "total": enrich({"count": tot_n, "size": tot_size, "duration": tot_dur,
-                         "pxdur": tot_pxdur, "saving": tot_saving, "known": tot_n - unknown}),
+                         "sec": tot_sec, "sec_known": tot_sec_known,
+                         "saving": tot_saving, "known": tot_n - unknown}),
         "by_codec": [enrich(c) for c in sorted(by_codec.values(), key=lambda x: -x["size"])],
         "by_folder": [enrich(f) for f in sorted(by_folder.values(), key=lambda x: -x["size"])][:60],
         "estimate": est,
@@ -698,21 +717,17 @@ class BenchIn(BaseModel):
 @app.post("/api/benchmark")
 def benchmark(req: BenchIn):
     try:
-        job_id = jobs.start_benchmark(req.worker, req.preset)
+        ids = jobs.start_benchmark(req.worker, req.preset)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"no se pudo preparar el vídeo de prueba: {e}") from e
-    return {"job_id": job_id}
+    return {"job_ids": ids}
 
 
 @app.get("/api/benchmark/status")
 def benchmark_status():
-    j = jobs.bench_status()
-    if not j:
-        return {"status": "none"}
-    return {k: j.get(k) for k in ("id", "status", "worker", "progress", "message",
-                                  "speed", "ratio", "in_size", "out_size")}
+    return {"items": jobs.bench_status()}
 
 
 @app.get("/api/jellyfin")

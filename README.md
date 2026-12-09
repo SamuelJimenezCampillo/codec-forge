@@ -243,50 +243,25 @@ línea y en las celdas de Tiempo y Ahorro) se explica el motivo.
 Cada trabajo en cola que aún no ha empezado muestra su tiempo y peso estimados
 en la tarjeta de la cola, con el mismo criterio.
 
-### Prueba de velocidad con un vídeo de ejemplo
+### Prueba de velocidad a 720p, 1080p y 4K
 
 Para no esperar a que termine una conversión larga, en **Ajustes → Estimaciones**
-hay un botón que mide una máquina al momento: descarga una sola vez el tráiler de
-**Sintel** (Blender Foundation, CC BY 3.0; 52 s, 1080p, H.264, ~15 MB) y lo
-convierte con el perfil elegido en esa máquina.
+hay un botón que mide una máquina al momento: convierte el tráiler de **Sintel**
+(Blender Foundation, CC BY 3.0; 52 s) **en las tres resoluciones** y deja una
+muestra de cada una.
 
-- El vídeo se puede cambiar: **Ajustes → Estimaciones → Vídeo de prueba (URL)**,
-  con el tráiler de Sintel rellenado por defecto (si lo dejas vacío vuelve al de
-  por defecto; solo acepta `http(s)://` directos a un fichero mp4/mkv). El nombre
-  del fichero depende de la URL, así que al cambiarla se descarga el nuevo y se
-  borra el anterior.
-- El vídeo se guarda en `.benchmark/` dentro de la carpeta de salida (los agentes
-  lo ven en la misma ruta) y **nunca** entra en la biblioteca.
-- La salida se borra al terminar; solo queda la muestra medida (velocidad y
-  ratio), que ya se usa en Pendientes y en la cola.
-- Ocupa la máquina: si está convirtiendo, la prueba espera su turno. Medir con
-  otro encode en marcha daría números falsos.
+- **Vídeos**: un campo con una URL por línea (720p, 1080p, 4K), con Sintel ya
+  puesto. `auto` genera el 4K escalando el 1080p con ffmpeg (una sola vez), así
+  no hay que descargar cientos de megas. Solo se aceptan `http(s)` directos.
+- Cada vídeo se descarga (o genera) **una vez** y se queda en `.benchmark/`
+  dentro de la carpeta de salida (los agentes lo ven en la misma ruta; en total
+  ~70 MB). Cambiar una URL descarga la nueva y borra la anterior.
+- La salida de cada prueba se borra al terminar; solo queda la muestra medida.
+- Las estimaciones usan las medidas de la resolución más parecida al fichero
+  (720p, 1080p o 4K), no una media única.
+- Ocupa la máquina: si está convirtiendo, las pruebas esperan su turno. Medir
+  con otro encode en marcha daría números falsos.
 - Los trabajos de prueba no aparecen en la cola ni en el historial.
-
-## Acceso con contraseña (opcional)
-
-En **Ajustes → Acceso** se puede marcar «Pedir usuario y contraseña». Hasta que
-haya usuario y contraseña guardados no se pide nada, aunque la casilla esté
-marcada, así que no hay forma de dejarse fuera por error.
-
-- La contraseña se guarda como hash PBKDF2 (200 000 iteraciones) en la base de
-  datos y **nunca** se devuelve al navegador.
-- La sesión es una cookie firmada con un secreto aleatorio del propio servidor,
-  válida 30 días; «Cerrar sesión» la borra.
-- Los **agentes de conversión** (`/api/worker/*`) quedan exentos: son máquinas de
-  la red local sin navegador. Si expones la app a internet, ponla detrás de un
-  proxy con HTTPS y no abras ese prefijo.
-- Si cambias el usuario, la contraseña guardada deja de valer y hay que poner
-  una nueva (se desactiva el acceso hasta entonces).
-
-## Pruebas
-
-    ./tests/run.sh
-
-Usan una base de datos y un `presets.json` temporales: no tocan la biblioteca ni
-los ajustes reales. Cubren estimaciones (sin datos, una muestra, por máquina,
-ratio por codec), encolado (duplicados, rutas fuera de la biblioteca, perfil
-desconocido), retención (solo sustituidos) y el acceso (hash y cookie firmada).
 
 ## Pausa automática si Jellyfin transcodifica
 

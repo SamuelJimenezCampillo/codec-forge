@@ -25,8 +25,11 @@ DEFAULTS = {
     # escaneo
     "scan_workers": int(os.environ.get("SCAN_WORKERS", "6") or 6),
     "scan_on_start": os.environ.get("SCAN_ON_START", "1") == "1",
-    # vídeo con el que se mide una máquina (Estimaciones → Probar ahora)
-    "bench_url": "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4",
+    # vídeos con los que se mide una máquina (uno por línea: 720p, 1080p, 4K).
+    # "auto" = se genera a partir del de 1080p escalándolo con ffmpeg.
+    "bench_urls": ("https://download.blender.org/durian/trailer/sintel_trailer-720p.mp4\n"
+                   "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4\n"
+                   "auto"),
     # calidad
     "ssim_auto": False,
     "ssim_min": 0.95,
@@ -79,6 +82,14 @@ def _clean(values):
                 continue
         else:
             val = str(val if val is not None else "").strip()
+            if key == "bench_urls":
+                val = [ln.strip() for ln in str(val).splitlines() if ln.strip()][:3]
+                buenas = []
+                for ln in val:
+                    if ln.lower() == "auto" or ln.lower().startswith(("http://", "https://")):
+                        buenas.append(ln)
+                out[key] = "\n".join(buenas) if buenas else DEFAULTS["bench_urls"]
+                continue
             if key == "bench_url":
                 val = str(val).strip()
                 if not val:            # vacío = la de por defecto

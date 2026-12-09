@@ -1458,9 +1458,9 @@ function renderSettings() {
               `<option value="${esc(p.full)}" ${p.full === (st.default_preset || (presets[0] || {}).full) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
             <button class="btn tiny" id="setbenchgo">${L("Probar ahora", "Test now")}</button>
           </div>
-          <div class="dim small" style="margin:8px 0 4px">${L("Vídeo de prueba (URL directa a un mp4/mkv; se descarga una sola vez)", "Test video (direct link to an mp4/mkv; downloaded once)")}</div>
-          <input id="setbenchurl" type="text" value="${esc(st.bench_url || "")}" placeholder="https://…">
-          <div class="dim small" id="setbenchinfo">${L("Convierte 52 s de vídeo 1080p H.264 (Sintel, Creative Commons) para medir velocidad y tamaño reales. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts 52 s of 1080p H.264 footage (Sintel, Creative Commons) to measure real speed and size. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
+          <div class="dim small" style="margin:8px 0 4px">${L("Vídeos de prueba: una URL por línea (720p, 1080p, 4K). «auto» genera el 4K escalando el 1080p.", "Test videos: one URL per line (720p, 1080p, 4K). «auto» generates the 4K by upscaling the 1080p one.")}</div>
+          <textarea id="setbenchs" rows="3" spellcheck="false">${esc(st.bench_urls || "")}</textarea>
+          <div class="dim small" id="setbenchinfo">${L("Convierte 52 s de Sintel (Creative Commons) en cada resolución para medir velocidad y tamaño reales. Se descargan una sola vez. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts 52 s of Sintel (Creative Commons) at each resolution to measure real speed and size. Downloaded once. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
         </div>
       </div>
     </div>
@@ -1505,7 +1505,8 @@ async function runBenchmark() {
   const preset = $("#setbenchpreset").value;
   const worker = $("#setbenchworker").value;
   if (!preset) { toast(L("Elige un perfil", "Pick a profile"), "bad"); return; }
-  info.textContent = L("Preparando el vídeo de prueba…", "Preparing the test clip…");
+  info.textContent = L("Preparando los vídeos de prueba (el 4K se genera una vez)…",
+                       "Preparing the test videos (the 4K one is generated once)…");
   const r = await fetch("/api/benchmark", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ worker, preset }),
@@ -1513,32 +1514,31 @@ async function runBenchmark() {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { info.textContent = d.detail || L("No se pudo empezar", "Could not start"); return; }
   clearTimeout(benchTimer);
-  const t0 = Date.now();
+  const local = worker === "local";
   const tick = async () => {
     const st = await (await fetch("/api/benchmark/status")).json();
-    if (st.status === "queued") {
-      info.textContent = L("En cola en " + (st.worker === "local" ? "este servidor" : st.worker) + "…",
-                           "Queued on " + (st.worker === "local" ? "this server" : st.worker) + "…");
-    } else if (st.status === "running") {
-      info.textContent = L(`Convirtiendo… ${Math.round(st.progress || 0)} %`,
-                           `Converting… ${Math.round(st.progress || 0)} %`);
-    } else if (st.status === "done") {
-      const seg = Math.round((Date.now() - t0) / 1000);
-      const partes = [];
-      if (st.speed) partes.push(L(`tarda ${Math.round(52 / st.speed)} s en 52 s de vídeo (${st.speed.toFixed(2)}× tiempo real)`,
-                                   `takes ${Math.round(52 / st.speed)} s for 52 s of video (${st.speed.toFixed(2)}× real time)`));
-      if (st.ratio) partes.push(L(`la salida pesa el ${Math.round(st.ratio * 100)} % del original`,
-                                  `output is ${Math.round(st.ratio * 100)}% of the original`));
-      info.textContent = L(`Listo en ${seg} s · ${partes.join(" · ")}. Ya cuenta para las estimaciones.`,
-                           `Done in ${seg} s · ${partes.join(" · ")}. It now counts for the estimates.`);
-      return;
-    } else if (st.status === "error") {
-      info.textContent = L("La prueba falló: ", "The test failed: ") + (st.message || "");
-      return;
-    } else {
-      info.textContent = L("Empezando…", "Starting…");
-    }
-    benchTimer = setTimeout(tick, 2000);
+    const items = st.items || [];
+    if (!items.length) { info.textContent = L("Empezando…", "Starting…"); benchTimer = setTimeout(tick, 2000); return; }
+    const lineas = items.map((it) => {
+      const res = (it.name.match(/(720p|1080p|4K)/) || [, it.name])[1];
+      if (it.status === "queued") return `${res}: ${L("en cola", "queued")}`;
+      if (it.status === "running") return `${res}: ${Math.round(it.progress || 0)} %`;
+      if (it.status === "error") return `${res}: ${L("falló", "failed")}`;
+      if (it.status === "done") {
+        const partes = [];
+        if (it.fps) partes.push(`≈${it.fps} fps`);
+        if (it.ratio) partes.push(L(`${Math.round(it.ratio * 100)} % del original`, `${Math.round(it.ratio * 100)}% of original`));
+        return `${res}: ${partes.join(" · ") || "ok"}`;
+      }
+      return `${res}: ${it.status}`;
+    });
+    const hechos = items.filter((x) => x.status === "done" || x.status === "error").length;
+    info.textContent = (hechos === items.length)
+      ? L(`Listo. ${lineas.join(" · ")}. Ya cuentan para las estimaciones.`,
+          `Done. ${lineas.join(" · ")}. They now count for the estimates.`)
+      : L(`${local ? "este servidor" : worker} · ${lineas.join(" · ")}`,
+          `${local ? "this server" : worker} · ${lineas.join(" · ")}`);
+    if (hechos < items.length) benchTimer = setTimeout(tick, 2500);
   };
   tick();
 }
@@ -1570,7 +1570,7 @@ $("#settingssave").addEventListener("click", async () => {
     scan_on_start: $("#setonstart").checked,
     notify_done: $("#setndone").checked,
     notify_error: $("#setnerror").checked,
-    bench_url: $("#setbenchurl").value.trim(),
+    bench_urls: $("#setbenchs").value,
     auth_enabled: $("#setauthen").checked,
     auth_user: $("#setauthuser").value.trim(),
     notify_replace: $("#setnreplace").checked,

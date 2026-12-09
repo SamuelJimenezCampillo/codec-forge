@@ -1713,17 +1713,16 @@ def list_jobs(limit=200):
         for j in rows:
             if j.get("status") != "queued":
                 continue
-            key = (j.get("preset_full") or "", j.get("worker") or LOCAL_WORKER)
+            info = _file_info(conn, j["path"])
+            px = _px_rate(info.get("width"), info.get("height"), info.get("fps"))
+            key = (j.get("preset_full") or "", j.get("worker") or LOCAL_WORKER, round(px / 1e6))
             if key not in cache:
                 target = _encoder_codec(key[0]) or "av1"
-                est = estimates(conn, target, key[0], key[1])
-                cache[key] = est
+                cache[key] = estimates(conn, target, key[0], key[1], px)
             est = cache[key]
-            info = _file_info(conn, j["path"])
             dur = (info.get("duration") or 0) or (j.get("duration") or 0)
             size = j.get("size") or info.get("size") or 0
             ratio = ratio_for(info.get("vcodec"), est["target"], est["ratio"]) if info else None
-            px = _px_rate(info.get("width"), info.get("height"), info.get("fps"))
             j["est_target"] = est["target"]
             j["est_seconds"] = (int(px * dur / est["throughput"])
                                 if (est.get("throughput") and dur) else None)
@@ -1736,51 +1735,135 @@ def list_jobs(limit=200):
 
 
 BENCH_DIR = os.path.join(OUTPUT_ROOT, ".benchmark")
-# por defecto: Sintel (Blender Foundation), CC BY 3.0 — 52 s, 1080p, H.264, ~15 MB
-BENCH_DEFAULT_URL = "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4"
+# por defecto: Sintel (Blender Foundation), CC BY 3.0 — 52 s, H.264
+BENCH_DEFAULT_URLS = [
+    "https://download.blender.org/durian/trailer/sintel_trailer-720p.mp4",
+    "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4",
+    "auto",
+]
+BENCH_LABELS = ["720p", "1080p", "4K"]
 
 
-def bench_url():
-    """URL del vídeo de prueba (ajustable en Ajustes; vacío = la de por defecto)."""
+def bench_urls():
+    """Lista de vídeos de prueba (máximo 3: 720p, 1080p, 4K). Vacío = por defecto."""
     try:
-        url = (cfg.get("bench_url") or "").strip()
+        raw = cfg.get("bench_urls") or ""
     except Exception:  # noqa: BLE001
-        url = ""
-    return url or BENCH_DEFAULT_URL
+        raw = ""
+    urls = [ln.strip() for ln in str(raw).splitlines() if ln.strip()][:3]
+    return urls or list(BENCH_DEFAULT_URLS)
 
 
-def bench_clip_path(url=None):
-    """Ruta estable por URL: si cambias el vídeo, no se reutiliza el anterior."""
-    url = url or bench_url()
+def bench_label(idx):
+    return BENCH_LABELS[idx] if idx < len(BENCH_LABELS) else f"#{idx + 1}"
+
+
+def bench_clip_path(url):
+    """Ruta estable por fuente: si cambias el vídeo, no se reutiliza el anterior."""
+    if str(url).lower() == "auto":
+        return os.path.join(BENCH_DIR, "auto-2160p-h264.mp4")
     name = os.path.basename(urllib.parse.urlparse(url).path) or "clip.mp4"
     name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[-60:]
     tag = hashlib.sha1(url.encode("utf-8")).hexdigest()[:8]
     return os.path.join(BENCH_DIR, f"{tag}-{name}")
 
 
-def ensure_bench_clip():
-    """Descarga el vídeo de prueba una sola vez (en /output, que ven los agentes)."""
-    url = bench_url()
+def _download(url, path):
+    tmp = path + ".part"
+    req = urllib.request.Request(url, headers={"User-Agent": "CodecForge"})
+    with urllib.request.urlopen(req, timeout=300) as r, open(tmp, "wb") as fh:
+        shutil.copyfileobj(r, fh)
+    os.replace(tmp, path)
+
+
+def _upscale(src, dst, width=3840, height=2160):
+    """Genera el clip 4K a partir del de 1080p (una sola vez)."""
+    tmp = dst + ".part.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", src,
+                    "-vf", f"scale={width}:{height}:flags=lanczos",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                    "-c:a", "copy", "-movflags", "+faststart", tmp],
+                   check=True, timeout=1800)
+    os.replace(tmp, dst)
+
+
+def ensure_bench_clip(url, urls=None):
+    """Deja el vídeo de prueba en disco (descarga o genera) y devuelve su ruta."""
     path = bench_clip_path(url)
+    minimo = 5_000_000 if str(url).lower() == "auto" else 1_000_000
     try:
-        if os.path.getsize(path) > 1_000_000:
+        if os.path.getsize(path) > minimo:
             return path
     except OSError:
         pass
     os.makedirs(BENCH_DIR, exist_ok=True)
-    tmp = path + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": "CodecForge"})
-    with urllib.request.urlopen(req, timeout=180) as r, open(tmp, "wb") as fh:
-        shutil.copyfileobj(r, fh)
-    os.replace(tmp, path)
-    # los clips de otras URLs ya no hacen falta
-    for f in os.listdir(BENCH_DIR):
-        if f != os.path.basename(path) and not f.endswith(".part"):
-            try:
-                os.remove(os.path.join(BENCH_DIR, f))
-            except OSError:
-                pass
+    if str(url).lower() == "auto":
+        # se genera a partir del primer vídeo real de la lista (preferimos 1080p)
+        urls = urls or bench_urls()
+        src_url = next((u for u in urls if str(u).lower() != "auto"),
+                       BENCH_DEFAULT_URLS[1])
+        src = ensure_bench_clip(src_url, urls)
+        _upscale(src, path)
+    else:
+        _download(url, path)
     return path
+
+
+def start_benchmark(worker, preset):
+    """Encola una conversión corta por resolución (720p, 1080p, 4K)."""
+    presets = {p["full"]: p for p in load_presets()}
+    if preset not in presets:
+        raise ValueError("perfil desconocido")
+    urls = bench_urls()
+    worker = worker or LOCAL_WORKER
+    conn = db.connect()
+    ids = []
+    try:
+        conn.execute("DELETE FROM jobs WHERE kind = 'bench'")
+        for idx, url in enumerate(urls):
+            path = ensure_bench_clip(url, urls)
+            cur = conn.execute(
+                "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full, status,"
+                " created, worker, kind, progress) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (path, f".benchmark/prueba-{bench_label(idx)}",
+                 f"Prueba de velocidad {bench_label(idx)} (Sintel, CC BY)",
+                 os.path.getsize(path), _probe_duration(path),
+                 presets[preset]["name"], preset, "queued", time.time(), worker, "bench", 0.0))
+            ids.append(cur.lastrowid)
+        conn.commit()
+    finally:
+        conn.close()
+    if worker == LOCAL_WORKER:
+        start_worker()
+    return ids
+
+
+def bench_status():
+    """Estado (y resultado) de las pruebas de velocidad en curso o últimas."""
+    conn = db.connect()
+    try:
+        rows = conn.execute("SELECT * FROM jobs WHERE kind = 'bench' ORDER BY id").fetchall()
+        out = []
+        for r in rows:
+            j = dict(r)
+            st = conn.execute("SELECT * FROM stats WHERE job_id = ?", (j["id"],)).fetchone()
+            item = {"id": j["id"], "name": j["name"], "status": j["status"],
+                    "worker": j.get("worker"), "progress": j.get("progress")}
+            if st and st["seconds"]:
+                item["speed"] = round(st["duration"] / st["seconds"], 2) if st["duration"] else None
+                item["ratio"] = round(st["out_size"] / st["in_size"], 3) if (st["out_size"] and st["in_size"]) else None
+                item["width"], item["height"] = st["width"], st["height"]
+                item["out_size"], item["in_size"] = st["out_size"], st["in_size"]
+                if st["duration"] and st["seconds"] and st["width"] and st["height"]:
+                    fps = (st["fps"] or 24)
+                    # fotogramas por segundo que se convierten a ESA resolución
+                    item["fps"] = round(st["duration"] * fps / st["seconds"], 1)
+                    item["fps1080"] = round(item["fps"] * (st["width"] * st["height"]) / (1920 * 1080), 1)
+                    item["resolution"] = f'{st["width"]}x{st["height"]}' 
+            out.append(item)
+    finally:
+        conn.close()
+    return out
 
 
 def _probe_stream(path):
@@ -1791,7 +1874,8 @@ def _probe_stream(path):
                             "-of", "default=nw=1", path],
                            capture_output=True, text=True, timeout=60)
         vals = dict(ln.split("=", 1) for ln in r.stdout.strip().splitlines() if "=" in ln)
-        w, h = int(vals.get("width") or 0) or None, int(vals.get("height") or 0) or None
+        w = int(vals.get("width") or 0) or None
+        h = int(vals.get("height") or 0) or None
         num, _, den = (vals.get("r_frame_rate") or "24/1").partition("/")
         fps = float(num) / float(den or 1) if num else 24.0
         return w, h, fps
@@ -1807,49 +1891,6 @@ def _probe_duration(path):
         return float(r.stdout.strip())
     except Exception:  # noqa: BLE001
         return None
-
-
-def start_benchmark(worker, preset):
-    """Encola una conversión corta del clip de prueba para medir esa máquina."""
-    presets = {p["full"]: p for p in load_presets()}
-    if preset not in presets:
-        raise ValueError("perfil desconocido")
-    path = ensure_bench_clip()
-    conn = db.connect()
-    try:
-        conn.execute("DELETE FROM jobs WHERE kind = 'bench'")
-        cur = conn.execute(
-            "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full, status,"
-            " created, worker, kind, progress) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (path, ".benchmark/prueba", "Prueba de velocidad (Sintel 1080p, 52 s)",
-             os.path.getsize(path), _probe_duration(path), presets[preset]["name"], preset,
-             "queued", time.time(), worker or LOCAL_WORKER, "bench", 0.0))
-        conn.commit()
-        job_id = cur.lastrowid
-    finally:
-        conn.close()
-    if (worker or LOCAL_WORKER) == LOCAL_WORKER:
-        start_worker()
-    return job_id
-
-
-def bench_status():
-    """Estado (y resultado) de la última prueba de velocidad."""
-    conn = db.connect()
-    try:
-        row = conn.execute("SELECT * FROM jobs WHERE kind = 'bench' ORDER BY id DESC LIMIT 1").fetchone()
-        if not row:
-            return None
-        out = dict(row)
-        st = conn.execute("SELECT * FROM stats WHERE job_id = ?", (row["id"],)).fetchone()
-        if st and st["seconds"]:
-            out["speed"] = round(st["duration"] / st["seconds"], 2) if st["duration"] else None
-            out["ratio"] = round(st["out_size"] / st["in_size"], 3) if (st["out_size"] and st["in_size"]) else None
-            out["out_size"] = st["out_size"]
-            out["in_size"] = st["in_size"]
-    finally:
-        conn.close()
-    return out
 
 
 def _file_info(conn, path):
@@ -2076,7 +2117,7 @@ def _px_rate(w, h, fps):
     return w * h * float(fps or 24)
 
 
-def estimates(conn, target="av1", preset=None, worker=None):
+def estimates(conn, target="av1", preset=None, worker=None, px=None):
     """Velocidad y ratio de tamaño medidos.
 
     La velocidad depende sobre todo de la máquina: se usan las muestras de ese
@@ -2108,6 +2149,13 @@ def estimates(conn, target="av1", preset=None, worker=None):
     speed_rows = [r for r in plain if worker and (r["worker"] or "local") == worker]
     if not speed_rows:                      # con una sola muestra ya se estima
         speed_rows = plain
+    if px:
+        # si hay medidas de una resolución parecida, esas manda (el rendimiento
+        # en píxeles/segundo no es idéntico a 720p, 1080p y 4K)
+        cerca = [r for r in speed_rows
+                 if 0.65 <= (_px_rate(r["width"], r["height"], r["fps"]) / float(px)) <= 1.5]
+        if cerca:
+            speed_rows = cerca
     ratio_rows = [r for r in plain if preset and (r["preset_full"] or "") == preset]
     if not ratio_rows:
         ratio_rows = plain
