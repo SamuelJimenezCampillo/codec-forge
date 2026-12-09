@@ -246,22 +246,22 @@ en la tarjeta de la cola, con el mismo criterio.
 ### Prueba de velocidad a 720p, 1080p y 4K
 
 Para no esperar a que termine una conversión larga, en **Ajustes → Estimaciones**
-hay un botón que mide una máquina al momento: convierte el tráiler de **Sintel**
-(Blender Foundation, CC BY 3.0; 52 s) **en las tres resoluciones** y deja una
-muestra de cada una.
+hay un botón que mide una máquina al momento: convierte el mismo clip **en las
+tres resoluciones** y deja una muestra de cada una.
 
-- **Vídeos**: un campo con una URL por línea (720p, 1080p, 4K), con Sintel ya
-  puesto. `auto` genera el 4K escalando el 1080p con ffmpeg (una sola vez), así
-  no hay que descargar cientos de megas. Solo se aceptan `http(s)` directos.
-- Cada vídeo se descarga (o genera) **una vez** y se queda en `.benchmark/`
-  dentro de la carpeta de salida (los agentes lo ven en la misma ruta; en total
-  ~70 MB). Cambiar una URL descarga la nueva y borra la anterior.
+- **Vídeos**: una URL por línea (720p, 1080p, 4K), con valores por defecto ya
+  puestos: Sintel (Blender, CC BY 3.0) para 720p y 1080p, y Big Buck Bunny 4K
+  (también CC BY) para 4K. Solo se aceptan `http(s)` directos.
+- De cada vídeo se descarga **solo un trozo de 30 s** usando `ffmpeg -c copy`
+  (sin recodificar, así que no gasta CPU): son ~5, 10 y 35 MB en total y tarda
+  unos 25 s la primera vez. Se guardan en `.benchmark/` dentro de la carpeta de
+  salida y no se vuelven a descargar.
+- El clip de 4K es 4K a 60 fps, así que las estimaciones para 4K a 24 fps salen
+  un poco conservadoras (más tiempo del real).
 - La salida de cada prueba se borra al terminar; solo queda la muestra medida.
 - Las estimaciones usan las medidas de la resolución más parecida al fichero
   (720p, 1080p o 4K), no una media única.
-- Ocupa la máquina: si está convirtiendo, las pruebas esperan su turno. Medir
-  con otro encode en marcha daría números falsos.
-- Los trabajos de prueba no aparecen en la cola ni en el historial.
+- Ocupa la máquina: si está convirtiendo, las pruebas esperan su turno.
 
 ## Pausa automática si Jellyfin transcodifica
 

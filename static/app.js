@@ -1458,7 +1458,7 @@ function renderSettings() {
               `<option value="${esc(p.full)}" ${p.full === (st.default_preset || (presets[0] || {}).full) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
             <button class="btn tiny" id="setbenchgo">${L("Probar ahora", "Test now")}</button>
           </div>
-          <div class="dim small" style="margin:8px 0 4px">${L("Vídeos de prueba: una URL por línea (720p, 1080p, 4K). «auto» genera el 4K escalando el 1080p.", "Test videos: one URL per line (720p, 1080p, 4K). «auto» generates the 4K by upscaling the 1080p one.")}</div>
+          <div class="dim small" style="margin:8px 0 4px">${L("Vídeos de prueba: una URL por línea (720p, 1080p, 4K). Se descarga solo un trozo de 30 s la primera vez.", "Test videos: one URL per line (720p, 1080p, 4K). Only a 30 s chunk is downloaded the first time.")}</div>
           <textarea id="setbenchs" rows="3" spellcheck="false">${esc(st.bench_urls || "")}</textarea>
           <div class="dim small" id="setbenchinfo">${L("Convierte 52 s de Sintel (Creative Commons) en cada resolución para medir velocidad y tamaño reales. Se descargan una sola vez. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts 52 s of Sintel (Creative Commons) at each resolution to measure real speed and size. Downloaded once. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
         </div>
@@ -1505,8 +1505,8 @@ async function runBenchmark() {
   const preset = $("#setbenchpreset").value;
   const worker = $("#setbenchworker").value;
   if (!preset) { toast(L("Elige un perfil", "Pick a profile"), "bad"); return; }
-  info.textContent = L("Preparando los vídeos de prueba (el 4K se genera una vez)…",
-                       "Preparing the test videos (the 4K one is generated once)…");
+  info.textContent = L("Descargando los vídeos de prueba (solo la primera vez)…",
+                       "Downloading the test videos (first time only)…");
   const r = await fetch("/api/benchmark", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ worker, preset }),

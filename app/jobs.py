@@ -1760,8 +1760,6 @@ def bench_label(idx):
 
 def bench_clip_path(url):
     """Ruta estable por fuente: si cambias el vídeo, no se reutiliza el anterior."""
-    if str(url).lower() == "auto":
-        return os.path.join(BENCH_DIR, "auto-2160p-h264.mp4")
     name = os.path.basename(urllib.parse.urlparse(url).path) or "clip.mp4"
     name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[-60:]
     tag = hashlib.sha1(url.encode("utf-8")).hexdigest()[:8]
@@ -1776,36 +1774,31 @@ def _download(url, path):
     os.replace(tmp, path)
 
 
-def _upscale(src, dst, width=3840, height=2160):
-    """Genera el clip 4K a partir del de 1080p (una sola vez)."""
-    tmp = dst + ".part.mp4"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", src,
-                    "-vf", f"scale={width}:{height}:flags=lanczos",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                    "-c:a", "copy", "-movflags", "+faststart", tmp],
-                   check=True, timeout=1800)
-    os.replace(tmp, dst)
+BENCH_SECONDS = 30
+
+
+def _fetch_cut(url, path, seconds=BENCH_SECONDS):
+    """Baja solo los primeros segundos con -c copy (sin recodificar): un 4K de
+    10 minutos se queda en ~10 MB en vez de 670."""
+    tmp = path + ".part.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-ss", "0", "-t", str(seconds),
+                    "-i", url, "-c", "copy", "-y", tmp], check=True, timeout=900)
+    os.replace(tmp, path)
 
 
 def ensure_bench_clip(url, urls=None):
-    """Deja el vídeo de prueba en disco (descarga o genera) y devuelve su ruta."""
+    """Deja el vídeo de prueba en disco y devuelve su ruta (se baja una vez)."""
     path = bench_clip_path(url)
-    minimo = 5_000_000 if str(url).lower() == "auto" else 1_000_000
     try:
-        if os.path.getsize(path) > minimo:
+        if os.path.getsize(path) > 1_000_000:
             return path
     except OSError:
         pass
     os.makedirs(BENCH_DIR, exist_ok=True)
-    if str(url).lower() == "auto":
-        # se genera a partir del primer vídeo real de la lista (preferimos 1080p)
-        urls = urls or bench_urls()
-        src_url = next((u for u in urls if str(u).lower() != "auto"),
-                       BENCH_DEFAULT_URLS[1])
-        src = ensure_bench_clip(src_url, urls)
-        _upscale(src, path)
-    else:
-        _download(url, path)
+    try:
+        _fetch_cut(url, path)
+    except Exception:  # noqa: BLE001
+        _download(url, path)          # servidores que no admiten cortes
     return path
 
 
