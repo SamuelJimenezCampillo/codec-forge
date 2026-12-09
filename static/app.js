@@ -668,7 +668,7 @@ function renderJobs() {
       </div>
       <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : L("este servidor", "this server")}${offWorkers.has(j.worker || "local") && j.status === "running" ? ` <b class="jfoff">${L("· sin conexión", "· offline")}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
       <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
-      <div class="jobmeta dim small"${j.status === "queued" ? ` title="${esc(queuedEstimateTip(j))}"` : ""}>${j.status === "queued"
+      <div class="jobmeta dim small"${j.status === "queued" ? ` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"` : ""}>${j.status === "queued"
         ? queuedEstimate(j)
         : ""}${j.status === "running" && !isReplacing ? pct.toFixed(1) + " % " + fps + " " + eta : ""}${isReplacing
         ? `sustituyendo ${(rep.pct || 0).toFixed(1).replace(".", ",")} %` +
@@ -1098,7 +1098,7 @@ function renderPending(d, other) {
             ` · ${d.est_speed} fps on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
       : L(" · sin datos todavía", " · no data yet"));
   // el detalle, al pasar el ratón: ahí cabe la explicación que no cabe en la línea
-  $("#pendinginfo").title = d.est_samples && d.est_speed
+  const tip = d.est_samples && d.est_speed
     ? (d.est_by_worker
       ? L(`Tiempo = duración ÷ ${d.est_speed} fps medidos en ${d.est_worker}. Peso = tamaño × ratio medido del perfil.`,
           `Time = duration ÷ ${d.est_speed} fps measured on ${d.est_worker}. Size = size × measured profile ratio.`) +
@@ -1108,6 +1108,9 @@ function renderPending(d, other) {
           `No measurements on ${d.est_worker}: using the average of ${d.est_samples} job(s) from other machines.`))
     : L("En cuanto termine la primera conversión aparecerán el tiempo y el peso estimados: la velocidad se mide en la máquina elegida y el peso con el ratio del perfil.",
         "As soon as the first conversion finishes, the estimated time and size will show up: speed is measured on the chosen machine, size with the profile ratio.");
+  const pi = $("#pendinginfo");
+  pi.title = tip;
+  pi.dataset.tip = tip;
   const cmp = $("#pendingcompare");
   if (cmp && scope !== "pending") {
     // fuera de "pendientes" el conjunto depende del destino (AV1→H.265 no es
@@ -1130,16 +1133,17 @@ function renderPending(d, other) {
   const rows = d.by_folder.map((f) => `
     <tr>
       <td><span class="fname">${esc(f.name)}</span></td>
-      <td class="dim">${f.count}</td>
+      <td class="num dim">${f.count}</td>
       <td class="num">${fmtSize(f.size)}</td>
       <td class="num dim">${f.hours == null ? nodata : `≈${f.hours} h`}</td>
       <td class="num" style="color:${f.saving == null ? "var(--dim)" : (f.saving < 0 ? "var(--other)" : "var(--h265)")}">${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}</td>
-      <td class="num"><button class="btn tiny ghost" data-bulk="${esc(f.name)}">${L("Encolar", "Enqueue")}</button></td>
+      <td class="end"><button class="btn tiny ghost" data-bulk="${esc(f.name)}">${L("Encolar", "Enqueue")}</button></td>
     </tr>`).join("");
 
   $("#pendingbox").innerHTML = `
     <table class="ptable">
-      <thead><tr><th>${L("Carpeta", "Folder")}</th><th>${L("Archivos", "Files")}</th><th class="num">${L("Tamaño", "Size")}</th><th class="num">${L("Tiempo", "Time")}</th><th class="num">${L("Ahorro", "Saved")}</th><th></th></tr></thead>
+      <colgroup><col><col style="width:90px"><col style="width:130px"><col style="width:120px"><col style="width:130px"><col style="width:100px"></colgroup>
+      <thead><tr><th>${L("Carpeta", "Folder")}</th><th class="num">${L("Archivos", "Files")}</th><th class="num">${L("Tamaño", "Size")}</th><th class="num">${L("Tiempo", "Time")}</th><th class="num">${L("Ahorro", "Saved")}</th><th class="end"></th></tr></thead>
       <tbody>${rows || `<tr><td colspan="6" class="dim">${L("Nada pendiente por aquí.", "Nothing pending here.")}</td></tr>`}</tbody>
     </table>
     <div class="codelist">${d.by_codec.map((c) =>
