@@ -89,7 +89,11 @@ def _clean(values):
                 for ln in val:
                     if ln.lower().startswith(("http://", "https://")):
                         buenas.append(ln)
-                out[key] = "\n".join(buenas) if buenas else DEFAULTS["bench_urls"]
+                if not val:                        # vacío = las de por defecto
+                    out[key] = DEFAULTS["bench_urls"]
+                elif buenas:
+                    out[key] = "\n".join(buenas)
+                # si escribes algo que no es una URL, se queda lo anterior
                 continue
             if key == "bench_url":
                 val = str(val).strip()

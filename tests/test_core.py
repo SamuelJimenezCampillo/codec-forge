@@ -28,6 +28,39 @@ class TestSettings(Base):
         settings.update({"inventado": "x"})
         self.assertNotIn("inventado", settings.get_all())
 
+    def test_valores_no_numericos_no_rompen(self):
+        settings.update({"retention_days": 7})
+        settings.update({"retention_days": "no es un número"})
+        self.assertEqual(settings.get("retention_days"), 7)
+        settings.update({"ssim_min": 0.9})
+        settings.update({"ssim_min": "malo"})
+        self.assertEqual(settings.get("ssim_min"), 0.9)
+
+    def test_banda_de_similitud_se_recorta(self):
+        settings.update({"ssim_min": 4})
+        self.assertEqual(settings.get("ssim_min"), 1.0)
+        settings.update({"ssim_min": -2})
+        self.assertEqual(settings.get("ssim_min"), 0.0)
+
+    def test_urls_de_prueba_solo_http(self):
+        settings.update({"bench_urls": "https://a/v.mp4\nftp://b/v.mp4\n  \nhttps://c/v.mp4"})
+        self.assertEqual(settings.get("bench_urls"), "https://a/v.mp4\nhttps://c/v.mp4")
+        settings.update({"bench_urls": "ninguna válida"})       # no borra las buenas
+        self.assertEqual(settings.get("bench_urls"), "https://a/v.mp4\nhttps://c/v.mp4")
+
+    def test_idiomas_de_audio(self):
+        settings.update({"audio_langs": " spa, ENG ; jpn "})
+        self.assertEqual(settings.audio_langs(), ["spa", "eng", "jpn"])
+        settings.update({"audio_langs": ""})
+        self.assertEqual(settings.audio_langs(), [])
+
+    def test_json_corrupto_no_rompe(self):
+        conn = db.connect()
+        db.set_meta(conn, settings.KEY, "no es json")
+        conn.commit()
+        conn.close()
+        self.assertEqual(settings.get("lang"), "es")
+
 
 class TestAuth(Base):
     def setUp(self):
