@@ -1816,19 +1816,24 @@ def start_benchmark(worker, preset):
         raise ValueError("perfil desconocido")
     urls = bench_urls()
     worker = worker or LOCAL_WORKER
+    # descargas y generación ANTES de tocar la base de datos: el 4K puede tardar
+    # minutos y con una transacción abierta bloqueaba a los agentes
+    prepared = []
+    for idx, url in enumerate(urls):
+        path = ensure_bench_clip(url, urls)
+        prepared.append((idx, path, os.path.getsize(path), _probe_duration(path)))
     conn = db.connect()
     ids = []
     try:
         conn.execute("DELETE FROM jobs WHERE kind = 'bench'")
-        for idx, url in enumerate(urls):
-            path = ensure_bench_clip(url, urls)
+        for idx, path, size, dur in prepared:
             cur = conn.execute(
                 "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full, status,"
                 " created, worker, kind, progress) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (path, f".benchmark/prueba-{bench_label(idx)}",
                  f"Prueba de velocidad {bench_label(idx)} (Sintel, CC BY)",
-                 os.path.getsize(path), _probe_duration(path),
-                 presets[preset]["name"], preset, "queued", time.time(), worker, "bench", 0.0))
+                 size, dur, presets[preset]["name"], preset, "queued",
+                 time.time(), worker, "bench", 0.0))
             ids.append(cur.lastrowid)
         conn.commit()
     finally:
