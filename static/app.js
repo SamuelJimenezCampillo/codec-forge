@@ -197,6 +197,13 @@ document.addEventListener("mouseover", (e) => {
 });
 document.addEventListener("scroll", hideFloatTip, true);
 window.addEventListener("blur", hideFloatTip);
+let _pinned = false;
+document.addEventListener("click", (e) => {
+  const t = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
+  if (t && !_pinned) { showFloatTip(t); _pinned = true; return; }
+  if (t && _pinned) { _pinned = false; hideFloatTip(); return; }
+  _pinned = false; hideFloatTip();
+});
 
 function toast(msg, kind = "") {
   const t = $("#toast");
@@ -1083,13 +1090,22 @@ function fillPendingPresets() {
 }
 
 function updateScopeLabels() {
-  const t = TARGET_LABEL[state.pendingTarget || "av1"];
-  const o = TARGET_LABEL[OTHER_TARGET[state.pendingTarget || "av1"]];
-  $$("#scopes .sbtn").forEach((b) => {
-    if (b.dataset.scope === "pending") b.textContent = L(`H.264 y otros → ${t}`, `H.264 and others → ${t}`);
-    if (b.dataset.scope === "other") b.textContent = `${o} → ${t}`;
-    if (b.dataset.scope === "all") b.textContent = L(`Todo (sin ${t})`, `Everything (except ${t})`);
-  });
+  const box = $("#scopes");
+  if (!box) return;
+  const target = state.pendingTarget || "av1";
+  const tl = TARGET_LABEL[target];
+  const opts = [{ scope: "pending", label: L(`H.264 y otros → ${tl}`, `H.264 and others → ${tl}`) },
+                { scope: "all", label: L(`Todo (sin ${tl})`, `Everything (except ${tl})`) }];
+  // «AV1 → H.265» no se ofrece: recomprimir AV1 a H.265 engorda el fichero
+  if (target === "av1") opts.splice(1, 0, { scope: "other", label: `${TARGET_LABEL[OTHER_TARGET[target]]} → ${tl}` });
+  if (!opts.some((o) => o.scope === state.pendingScope)) state.pendingScope = "pending";
+  box.innerHTML = opts.map((o) =>
+    `<button class="sbtn${o.scope === state.pendingScope ? " on" : ""}" data-scope="${o.scope}">${esc(o.label)}</button>`).join("");
+  box.querySelectorAll(".sbtn").forEach((b) => b.addEventListener("click", () => {
+    state.pendingScope = b.dataset.scope;
+    box.querySelectorAll(".sbtn").forEach((x) => x.classList.toggle("on", x === b));
+    loadPending();
+  }));
 }
 
 function renderPending(d, other) {
@@ -1144,7 +1160,7 @@ function renderPending(d, other) {
     : L("· sin datos todavía", "· no data yet");
   const sp = document.createElement("span");
   sp.className = "tipper";
-  sp.textContent = estTxt;
+  sp.textContent = `${estTxt} ⓘ`;
   sp.dataset.tip = tip;
   pi.appendChild(sp);
   const cmp = $("#pendingcompare");
@@ -1166,9 +1182,30 @@ function renderPending(d, other) {
     cmp.innerHTML = parts.length > 1 ? L("Comparativa · ", "Comparison · ") + parts.join(" &nbsp;|&nbsp; ") : "";
   }
 
-  const rows = d.by_folder.map((f) => `
+  const rel = d.path || "";
+  const segs = rel ? rel.split("/") : [];
+  let crumb = `<a class="pcrumb" data-goto="">${L("Todo", "All")}</a>`;
+  let acc = "";
+  segs.forEach((sg) => {
+    acc = acc ? `${acc}/${sg}` : sg;
+    crumb += ` <span class="psep">›</span> <a class="pcrumb" data-goto="${esc(acc)}">${esc(sg)}</a>`;
+  });
+  if (segs.length) crumb = `<a class="pcrumb up" data-goto="${esc(segs.slice(0, -1).join("/"))}">${L("‹ subir", "‹ up")}</a> · ` + crumb;
+  const crumbBox = $("#pendingcrumbs");
+  if (crumbBox) {
+    crumbBox.innerHTML = crumb;
+    crumbBox.querySelectorAll("[data-goto]").forEach((el) =>
+      el.addEventListener("click", () => gotoPending(el.dataset.goto)));
+  }
+
+  // en una carpeta sin subcarpetas no hay filas que enseñar: se resume en una
+  const folders = d.by_folder.length ? d.by_folder
+    : (t.count ? [{ name: L("(esta carpeta)", "(this folder)"), count: t.count, size: t.size,
+                    hours: t.hours, saving: t.saving, self: true }] : []);
+  const rows = folders.map((f) => `
     <tr>
-      <td><span class="fname">${esc(f.name)}</span></td>
+      <td>${f.self ? `<span class="fname dim">${esc(f.name)}</span>`
+        : `<a class="fname pfile" data-goto="${esc(rel ? rel + "/" + f.name : f.name)}" title="${L("Abrir", "Open")}">${esc(f.name)}</a>`}</td>
       <td class="num dim">${f.count}</td>
       <td class="num">${fmtSize(f.size)}</td>
       <td class="num dim">${f.hours == null ? nodata : `≈${f.hours} h`}</td>
@@ -1185,49 +1222,16 @@ function renderPending(d, other) {
       `<span class="chip on" style="cursor:default"><span class="dot" style="background:${dotColor(c.codec)}"></span>
         ${esc(codecLabel(c.codec, d.labels))} <b>${c.count}</b> <small>${fmtSize(c.size)}</small></span>`).join("")}</div>`;
 
+  $("#pendingbox").querySelectorAll("[data-goto]").forEach((el) =>
+    el.addEventListener("click", () => gotoPending(el.dataset.goto)));
 }
 
-async function bulkEnqueue(folder) {
-  const label = folder === "(esta carpeta)" ? "esta carpeta" : folder;
-  const scope = state.pendingScope || "pending";
-  const preset = state.pendingPreset;
-  if (!preset) { toast(L("Elige un perfil de HandBrake en la barra de arriba", "Pick a HandBrake profile above"), "bad"); return; }
-  const target = state.pendingTarget || "av1";
-  const recompress = scope === "other";
-  const aviso = recompress
-    ? L(`\n\n⚠️ Son ${TARGET_LABEL[OTHER_TARGET[target]]}: recomprimir a ${TARGET_LABEL[target]} ahorra bastante menos y cuesta muchas horas de CPU.`,
-        `\n\n⚠️ These are ${TARGET_LABEL[OTHER_TARGET[target]]}: recompressing to ${TARGET_LABEL[target]} saves much less and costs many CPU hours.`)
-    : "";
-  if (!confirm(L(`¿Encolar todos los pendientes de "${label}" con el perfil seleccionado?\n\nPerfil: ${preset}\nDestino: ${TARGET_LABEL[target]}${aviso}`,
-                `Enqueue everything pending in "${label}" with the selected profile?\n\nProfile: ${preset}\nTarget: ${TARGET_LABEL[target]}${aviso}`))) return;
-  const body = {
-    path: folder === "(esta carpeta)" ? state.path : (state.path ? state.path + "/" : "") + folder,
-    codecs: [...state.codecs].join(","),
-    q: state.q,
-    preset,
-    worker: state.pendingWorker || state.worker,
-    limit: 2000,
-    scope,
-    target,
-  };
-  const r = await fetch("/api/jobs/bulk", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
-  const d = await r.json();
-  if (!r.ok) { toast(d.detail || L("No se pudo encolar", "Could not enqueue"), "bad"); return; }
-  let msg2 = L(`${d.created} conversiones añadidas a la cola`, `${d.created} jobs added to the queue`);
-  if (d.skipped && d.skipped.length) msg2 += L(` · ${d.skipped.length} omitidas por no compensar`, ` · ${d.skipped.length} skipped (saving too small)`);
-  toast(msg2, "ok");
-  setView("queue");
-}
-
-$("#bulkall").addEventListener("click", () => bulkEnqueue("(esta carpeta)"));
-
-$$("#scopes .sbtn").forEach((b) => b.addEventListener("click", () => {
-  state.pendingScope = b.dataset.scope;
-  $$("#scopes .sbtn").forEach((x) => x.classList.toggle("on", x === b));
+function gotoPending(path) {
+  state.path = path || "";
+  syncUrl();
   loadPending();
-}));
+  if (state.view !== "pending") setView("pending");
+}
 
 $("#targetsel").addEventListener("change", (e) => {
   state.pendingTarget = e.target.value;
