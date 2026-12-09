@@ -165,46 +165,6 @@ const codecLabel = (c, labels) => (labels && labels[c]) || (c ? c.toUpperCase() 
 const dotColor = (c) =>
   c === "av1" ? "var(--av1)" : c === "h265" ? "var(--h265)" : c === "h264" ? "var(--h264)" : "var(--other)";
 
-let _tipEl = null, _tipSrc = null;
-
-function hideFloatTip() {
-  if (_tipEl) { _tipEl.remove(); _tipEl = null; }
-  _tipSrc = null;
-}
-
-function showFloatTip(el) {
-  const text = el && el.dataset && el.dataset.tip;
-  if (!text || _tipSrc === el) return;
-  hideFloatTip();
-  _tipSrc = el;
-  _tipEl = document.createElement("div");
-  _tipEl.className = "floattip";
-  _tipEl.textContent = text;
-  document.body.appendChild(_tipEl);
-  const r = el.getBoundingClientRect();
-  const w = _tipEl.offsetWidth || 0, h = _tipEl.offsetHeight || 0;
-  const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - w - 8));
-  let top = r.bottom + 8;
-  if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 8);
-  _tipEl.style.left = `${left}px`;
-  _tipEl.style.top = `${top}px`;
-}
-
-document.addEventListener("mouseover", (e) => {
-  const t = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
-  if (t) showFloatTip(t);
-  else hideFloatTip();
-});
-document.addEventListener("scroll", hideFloatTip, true);
-window.addEventListener("blur", hideFloatTip);
-let _pinned = false;
-document.addEventListener("click", (e) => {
-  const t = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
-  if (t && !_pinned) { showFloatTip(t); _pinned = true; return; }
-  if (t && _pinned) { _pinned = false; hideFloatTip(); return; }
-  _pinned = false; hideFloatTip();
-});
-
 function toast(msg, kind = "") {
   const t = $("#toast");
   t.textContent = msg;
@@ -1215,14 +1175,18 @@ function renderPending(d, other) {
   const folders = d.by_folder.length ? d.by_folder
     : (t.count ? [{ name: L("(esta carpeta)", "(this folder)"), count: t.count, size: t.size,
                     hours: t.hours, saving: t.saving, self: true }] : []);
+  const tipNoTime = L("Todavía no hay conversiones medidas: no se puede estimar cuánto tardará.",
+                      "No measured conversions yet: the duration can't be estimated.");
+  const tipNoSaving = L("Todavía no hay conversiones medidas: no se puede estimar cuánto espacio se ahorrará.",
+                        "No measured conversions yet: the saving can't be estimated.");
   const rows = folders.map((f) => `
     <tr>
       <td>${f.self ? `<span class="fname dim">${esc(f.name)}</span>`
         : `<a class="fname pfile" data-goto="${esc(rel ? rel + "/" + f.name : f.name)}" title="${L("Abrir", "Open")}">${esc(f.name)}</a>`}</td>
       <td class="num dim">${f.count}</td>
       <td class="num">${fmtSize(f.size)}</td>
-      <td class="num dim">${f.hours == null ? nodata : `≈${f.hours} h`}</td>
-      <td class="num" style="color:${f.saving == null ? "var(--dim)" : (f.saving < 0 ? "var(--other)" : "var(--h265)")}">${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}</td>
+      <td class="num dim"${f.hours == null ? ` data-tip="${esc(tipNoTime)}"` : ""}>${f.hours == null ? nodata : `≈${f.hours} h`}</td>
+      <td class="num"${f.saving == null ? ` data-tip="${esc(tipNoSaving)}" style="color:var(--dim)"` : ` style="color:${f.saving < 0 ? "var(--other)" : "var(--h265)"}"`}>${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}</td>
     </tr>`).join("");
 
   $("#pendingbox").innerHTML = `
