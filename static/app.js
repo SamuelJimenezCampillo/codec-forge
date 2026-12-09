@@ -165,6 +165,39 @@ const codecLabel = (c, labels) => (labels && labels[c]) || (c ? c.toUpperCase() 
 const dotColor = (c) =>
   c === "av1" ? "var(--av1)" : c === "h265" ? "var(--h265)" : c === "h264" ? "var(--h264)" : "var(--other)";
 
+let _tipEl = null, _tipSrc = null;
+
+function hideFloatTip() {
+  if (_tipEl) { _tipEl.remove(); _tipEl = null; }
+  _tipSrc = null;
+}
+
+function showFloatTip(el) {
+  const text = el && el.dataset && el.dataset.tip;
+  if (!text || _tipSrc === el) return;
+  hideFloatTip();
+  _tipSrc = el;
+  _tipEl = document.createElement("div");
+  _tipEl.className = "floattip";
+  _tipEl.textContent = text;
+  document.body.appendChild(_tipEl);
+  const r = el.getBoundingClientRect();
+  const w = _tipEl.offsetWidth || 0, h = _tipEl.offsetHeight || 0;
+  const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - w - 8));
+  let top = r.bottom + 8;
+  if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 8);
+  _tipEl.style.left = `${left}px`;
+  _tipEl.style.top = `${top}px`;
+}
+
+document.addEventListener("mouseover", (e) => {
+  const t = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
+  if (t) showFloatTip(t);
+  else hideFloatTip();
+});
+document.addEventListener("scroll", hideFloatTip, true);
+window.addEventListener("blur", hideFloatTip);
+
 function toast(msg, kind = "") {
   const t = $("#toast");
   t.textContent = msg;
@@ -1089,14 +1122,7 @@ function renderPending(d, other) {
     (state.pendingPreset ? L(` · perfil: ${state.pendingPreset.split("/").pop()}`, ` · profile: ${state.pendingPreset.split("/").pop()}`) : "") +
     (d.below_threshold > 0
       ? L(` · ${d.below_threshold} no compensan (ahorro < ${d.min_saving_pct} %)`, ` · ${d.below_threshold} not worth it (saving < ${d.min_saving_pct} %)`)
-      : "") +
-    (d.est_samples && d.est_speed
-      ? (d.est_by_worker
-        ? L(` · ${d.est_speed} fps en ${d.est_worker}${d.est_samples === 1 ? " (1 muestra)" : ""}`,
-            ` · ${d.est_speed} fps on ${d.est_worker}${d.est_samples === 1 ? " (1 sample)" : ""}`)
-        : L(` · ${d.est_speed} fps de media${d.est_samples === 1 ? " (1 muestra)" : ` (${d.est_samples} muestras)`}`,
-            ` · ${d.est_speed} fps on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
-      : L(" · sin datos todavía", " · no data yet"));
+      : "") + " ";
   // el detalle, al pasar el ratón: ahí cabe la explicación que no cabe en la línea
   const tip = d.est_samples && d.est_speed
     ? (d.est_by_worker
@@ -1109,8 +1135,18 @@ function renderPending(d, other) {
     : L("En cuanto termine la primera conversión aparecerán el tiempo y el peso estimados: la velocidad se mide en la máquina elegida y el peso con el ratio del perfil.",
         "As soon as the first conversion finishes, the estimated time and size will show up: speed is measured on the chosen machine, size with the profile ratio.");
   const pi = $("#pendinginfo");
-  pi.title = tip;
-  pi.dataset.tip = tip;
+  const estTxt = (d.est_samples && d.est_speed)
+    ? (d.est_by_worker
+      ? L(`· ${d.est_speed} fps en ${d.est_worker}${d.est_samples === 1 ? " (1 muestra)" : ""}`,
+          `· ${d.est_speed} fps on ${d.est_worker}${d.est_samples === 1 ? " (1 sample)" : ""}`)
+      : L(`· ${d.est_speed} fps de media${d.est_samples === 1 ? " (1 muestra)" : ` (${d.est_samples} muestras)`}`,
+          `· ${d.est_speed} fps on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
+    : L("· sin datos todavía", "· no data yet");
+  const sp = document.createElement("span");
+  sp.className = "tipper";
+  sp.textContent = estTxt;
+  sp.dataset.tip = tip;
+  pi.appendChild(sp);
   const cmp = $("#pendingcompare");
   if (cmp && scope !== "pending") {
     // fuera de "pendientes" el conjunto depende del destino (AV1→H.265 no es
@@ -1137,21 +1173,18 @@ function renderPending(d, other) {
       <td class="num">${fmtSize(f.size)}</td>
       <td class="num dim">${f.hours == null ? nodata : `≈${f.hours} h`}</td>
       <td class="num" style="color:${f.saving == null ? "var(--dim)" : (f.saving < 0 ? "var(--other)" : "var(--h265)")}">${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}</td>
-      <td class="end"><button class="btn tiny ghost" data-bulk="${esc(f.name)}">${L("Encolar", "Enqueue")}</button></td>
     </tr>`).join("");
 
   $("#pendingbox").innerHTML = `
     <table class="ptable">
-      <colgroup><col><col style="width:90px"><col style="width:130px"><col style="width:120px"><col style="width:130px"><col style="width:100px"></colgroup>
-      <thead><tr><th>${L("Carpeta", "Folder")}</th><th class="num">${L("Archivos", "Files")}</th><th class="num">${L("Tamaño", "Size")}</th><th class="num">${L("Tiempo", "Time")}</th><th class="num">${L("Ahorro", "Saved")}</th><th class="end"></th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="6" class="dim">${L("Nada pendiente por aquí.", "Nothing pending here.")}</td></tr>`}</tbody>
+      <colgroup><col><col style="width:90px"><col style="width:130px"><col style="width:120px"><col style="width:130px"></colgroup>
+      <thead><tr><th>${L("Carpeta", "Folder")}</th><th class="num">${L("Archivos", "Files")}</th><th class="num">${L("Tamaño", "Size")}</th><th class="num">${L("Tiempo", "Time")}</th><th class="num">${L("Ahorro", "Saved")}</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="5" class="dim">${L("Nada pendiente por aquí.", "Nothing pending here.")}</td></tr>`}</tbody>
     </table>
     <div class="codelist">${d.by_codec.map((c) =>
       `<span class="chip on" style="cursor:default"><span class="dot" style="background:${dotColor(c.codec)}"></span>
         ${esc(codecLabel(c.codec, d.labels))} <b>${c.count}</b> <small>${fmtSize(c.size)}</small></span>`).join("")}</div>`;
 
-  $("#pendingbox").querySelectorAll("[data-bulk]").forEach((b) =>
-    b.addEventListener("click", () => bulkEnqueue(b.dataset.bulk)));
 }
 
 async function bulkEnqueue(folder) {
