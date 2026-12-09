@@ -1158,6 +1158,8 @@ function renderPending(d, other) {
       : L(`· ${d.est_speed} fps de media${d.est_samples === 1 ? " (1 muestra)" : ` (${d.est_samples} muestras)`}`,
           `· ${d.est_speed} fps on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
     : L("· sin datos todavía", "· no data yet");
+  pi.dataset.tip = tip;              // toda la línea responde al ratón
+  pi.title = tip;
   const sp = document.createElement("span");
   sp.className = "tipper";
   sp.textContent = `${estTxt} ⓘ`;
@@ -1168,6 +1170,8 @@ function renderPending(d, other) {
     // fuera de "pendientes" el conjunto depende del destino (AV1→H.265 no es
     // H.265→AV1, y "todo" excluye el codec de destino): compararlos engaña
     cmp.innerHTML = "";
+    delete cmp.dataset.tip;
+    cmp.title = "";
   } else if (cmp) {
     const parts = [];
     for (const [data, isCur] of [[d, true], [other, false]]) {
@@ -1180,6 +1184,15 @@ function renderPending(d, other) {
       parts.push(isCur ? `<b>${txt}</b>` : txt);
     }
     cmp.innerHTML = parts.length > 1 ? L("Comparativa · ", "Comparison · ") + parts.join(" &nbsp;|&nbsp; ") : "";
+    if (parts.length <= 1) {
+      delete cmp.dataset.tip;
+      cmp.title = "";
+    } else {
+      const ctip = L("Compara convertir todo lo pendiente a AV1 o a H.265: archivos, horas estimadas y espacio que se ahorraría. Si pone «sin datos» es que todavía no hay conversiones medidas para calcularlo.",
+                     "Compares converting everything pending to AV1 or H.265: files, estimated hours and space saved. «no data» means there are no measured conversions yet.");
+      cmp.dataset.tip = ctip;
+      cmp.title = ctip;
+    }
   }
 
   const rel = d.path || "";
