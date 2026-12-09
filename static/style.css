@@ -330,7 +330,7 @@ body.browsing #folders .folder{cursor:progress}
 /* en la tabla la burbuja sale hacia arriba: las filas de abajo quedan pegadas
    al borde inferior y por debajo se salía de la pantalla */
 .ptable td[data-tip]:hover::after{
-  top:auto;bottom:100%;margin:0 0 6px;
+  top:auto;bottom:100%;margin:0 0 6px;left:auto;right:0;
 }
 /* columna de la derecha: la burbuja crece hacia la izquierda para no salirse */
 .ptable td.tip-r[data-tip]:hover::after{left:auto;right:0}
