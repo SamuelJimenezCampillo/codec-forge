@@ -342,3 +342,5 @@ body.browsing #folders .folder{cursor:progress}
 .settings textarea{background:var(--panel2);color:var(--txt);border:1px solid var(--line);
   border-radius:8px;padding:8px 10px;font:12.5px/1.5 ui-monospace,monospace;
   width:min(520px,100%);resize:vertical}
+
+.jdown{color:var(--accent);font-weight:600}

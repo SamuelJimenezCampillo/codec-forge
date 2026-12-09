@@ -670,6 +670,33 @@ def _parse_eta(text):
 
 
 # ---------------------------------------------------------------- worker
+def _watchdog_loop(interval=120, limit=600):
+    """Avisa cuando una máquina lleva demasiado tiempo sin dar señales."""
+    alerted = {}
+    while True:
+        time.sleep(interval)
+        try:
+            conn = db.connect()
+            now = time.time()
+            for r in conn.execute("SELECT name, last_seen FROM workers").fetchall():
+                nombre, seen = r["name"], r["last_seen"] or 0
+                fuera = now - seen
+                if fuera > limit and not alerted.get(nombre):
+                    running = conn.execute(
+                        "SELECT COUNT(*) FROM jobs WHERE status='running' AND worker = ?",
+                        (nombre,)).fetchone()[0]
+                    extra = (f" y tiene {running} trabajo(s) en marcha" if running else "")
+                    notify_event("error", _T(
+                        f"⚠️ <b>{nombre} sin conexión</b>\nLleva {int(fuera / 60)} min sin dar señales{extra}.",
+                        f"⚠️ <b>{nombre} offline</b>\nNo signals for {int(fuera / 60)} min{extra}."))
+                    alerted[nombre] = True
+                elif fuera <= interval * 2:
+                    alerted.pop(nombre, None)
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _maintenance_loop(interval=6 * 3600):
     """Tareas de mantenimiento: purga por retención y muestras que falten."""
     while True:
@@ -691,6 +718,8 @@ def start_worker():
     t.start()
     threading.Thread(target=_maintenance_loop, daemon=True,
                      name="codec-forge-maintenance").start()
+    threading.Thread(target=_watchdog_loop, daemon=True,
+                     name="codec-forge-watchdog").start()
 
 
 def _recover():
@@ -1722,6 +1751,11 @@ def list_jobs(limit=200):
                 target = _encoder_codec(key[0]) or "av1"
                 cache[key] = estimates(conn, target, key[0], key[1], px)
             est = cache[key]
+            cap_w, cap_h = _preset_size(j.get("preset_full") or "")
+            if info.get("width") and (cap_w or cap_h):
+                j["out_w"] = int(min(float(info["width"]), float(cap_w or info["width"])))
+                j["out_h"] = int(min(float(info["height"] or 0), float(cap_h or info["height"] or 0)))
+                j["src_w"], j["src_h"] = info.get("width"), info.get("height")
             dur = (info.get("duration") or 0) or (j.get("duration") or 0)
             size = j.get("size") or info.get("size") or 0
             ratio = ratio_for(info.get("vcodec"), est["target"], est["ratio"]) if info else None

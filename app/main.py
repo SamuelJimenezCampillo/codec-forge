@@ -622,6 +622,8 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
     finally:
         conn.close()
 
+    cap_w, cap_h = jobs._preset_size(preset)
+    downscaled = 0
     by_codec, by_folder = {}, {}
     tot_n = tot_size = tot_dur = 0
     tot_sec = 0.0
@@ -638,6 +640,8 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
             # negativo = la salida pesaría más que el original
             saving = int(size * (1 - ratio)) if ratio < 1 else -int(size * (ratio - 1))
             tot_saving += saving
+        if cap_h and r["height"] and r["height"] > cap_h:
+            downscaled += 1
         sec = (px * dur / thr) if (thr and dur) else None
         if sec is None:
             tot_sec_known = False
@@ -699,6 +703,8 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         "est_worker": worker or "local",
         "ratio": est["ratio"],
         "unknown": unknown,
+        "downscaled": downscaled,
+        "cap": f"{int(cap_w)}x{int(cap_h)}" if (cap_w and cap_h) else None,
         "total": enrich({"count": tot_n, "size": tot_size, "duration": tot_dur,
                          "sec": tot_sec, "sec_known": tot_sec_known,
                          "saving": tot_saving, "known": tot_n - unknown}),
