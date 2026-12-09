@@ -46,7 +46,13 @@ de HandBrake, sin tocar el compose:
 - **Biblioteca**: cada cuántas horas rescanear, hilos de `ffprobe` y escanear al
   arrancar.
 - **Avisos e histórico**: qué eventos mandan mensaje (terminado / error /
-  sustitución) y días de retención de trabajos terminados (0 = siempre).
+  sustitución) y días de retención (0 = siempre). La retención borra **solo**
+  las filas cuyo original se sustituyó; los trabajos sin sustituir (errores,
+  cancelados, conversiones sueltas) se conservan siempre.
+- Las medidas de tamaño y velocidad de cada conversión se guardan en la tabla
+  `stats`, aparte del historial y **por perfil**, así que borrar trabajos no
+  degrada las estimaciones: en Pendientes se usan las del perfil elegido y, si
+  aún tiene menos de dos muestras, las de todo el codec de destino.
 - **Apariencia**: tema oscuro o claro.
 
 Los ajustes se aplican al instante en los trabajos nuevos; los que ya están en

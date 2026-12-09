@@ -1458,6 +1458,11 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
                 message=("completado y verificado" if ok else "completado, revisar") + note,
                 log="\n".join(log_lines[-25:]))
+        # muestra para las estimaciones (no depende de que el historial se borre)
+        try:
+            _record_stat(conn, dict(job, out_size=size, finished=time.time()))
+        except Exception:  # noqa: BLE001
+            pass
         notify_event("done", _done_message(job, size, ok, checks))
         try:
             if cfg.get("ssim_auto") and final:
@@ -1600,7 +1605,7 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     target = presets[preset].get("codec")
     base_ratio = None
     if min_save > 0 and target:
-        base_ratio = estimates(conn, target)["ratio"]
+        base_ratio = estimates(conn, target, preset)["ratio"]
     for p in paths:
         if not p.startswith(LIBRARY_ROOT + "/"):
             continue
@@ -1728,9 +1733,11 @@ def prune_finished():
     cut = time.time() - days * 86400
     conn = db.connect()
     try:
+        # solo los que sustituyeron el original: el resto (errores, cancelados y
+        # conversiones sin sustituir) se conservan siempre
         cur = conn.execute(
-            "DELETE FROM jobs WHERE status IN ('done','error','canceled')"
-            " AND COALESCE(finished, created, 0) < ?", (cut,))
+            "DELETE FROM jobs WHERE replaced IS NOT NULL AND replaced != ''"
+            " AND COALESCE(replaced_at, finished, created, 0) < ?", (cut,))
         conn.commit()
         return cur.rowcount
     finally:
@@ -1793,44 +1800,84 @@ DEFAULT_ESTIMATE = {
 }
 
 
-def estimates(conn, target="av1"):
-    """Velocidad (s de vídeo por s de reloj) y ratio de tamaño medidos para el
-    codec de destino (av1/hevc) de tus conversiones anteriores."""
-    target = "hevc" if str(target).lower() in ("hevc", "h265") else "av1"
-    speed = ratio = None
-    d = w = si = so = 0
-    codec_of = {}
+def _record_stat(conn, job):
+    """Guarda una muestra de una conversión terminada (sobrevive al historial)."""
     try:
-        rows = conn.execute(
-            "SELECT preset_full, size, out_size, duration, started, finished FROM jobs"
-            " WHERE status = 'done' AND out_size IS NOT NULL"
-        ).fetchall()
-        for r in rows:
-            pf = r["preset_full"] or ""
-            if pf not in codec_of:
-                codec_of[pf] = _expected_codec(pf)
-            if codec_of[pf] != target:
-                continue
-            if r["size"] and r["out_size"]:
-                si += r["size"]
-                so += r["out_size"]
-            if r["duration"] and r["started"] and r["finished"] and r["finished"] > r["started"]:
-                d += r["duration"]
-                w += r["finished"] - r["started"]
-        if d and w:
-            speed = float(d) / float(w)
-        if si and so:
-            ratio = float(so) / float(si)
+        job = dict(job)          # sqlite3.Row no tiene .get()
+        target = _encoder_codec(job["preset_full"] or "")
+        src = None
+        row = conn.execute("SELECT vcodec FROM files WHERE path = ?", (job["path"],)).fetchone()
+        if row:
+            src = row["vcodec"]
+        seconds = (job["finished"] - job["started"]) if job.get("started") and job.get("finished") else None
+        conn.execute(
+            "INSERT OR REPLACE INTO stats"
+            " (job_id, preset_full, preset_name, src, target, in_size, out_size, duration, seconds, finished)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (job["id"], job["preset_full"] or "", (job["preset_full"] or "").split("/")[-1],
+             src, target, job.get("size"), job.get("out_size"), job.get("duration"),
+             seconds, job.get("finished") or time.time()),
+        )
+        conn.commit()
     except Exception:  # noqa: BLE001
         pass
+
+
+def backfill_stats(conn=None):
+    """Rellena `stats` con los trabajos terminados que aún no estén dentro."""
+    own = conn is None
+    conn = conn or db.connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, path, preset_full, size, out_size, duration, started, finished FROM jobs"
+            " WHERE status = 'done' AND out_size IS NOT NULL"
+            " AND id NOT IN (SELECT job_id FROM stats)").fetchall()
+        for r in rows:
+            _record_stat(conn, r)
+        return len(rows)
+    except Exception:  # noqa: BLE001
+        return 0
+    finally:
+        if own:
+            conn.close()
+
+
+def estimates(conn, target="av1", preset=None):
+    """Velocidad y ratio de tamaño medidos. Si se pasa un perfil, usa sus
+    muestras; si aún no tiene suficientes, cae a las de todo el destino."""
+    target = "hevc" if str(target).lower() in ("hevc", "h265") else "av1"
+    try:
+        rows = conn.execute(
+            "SELECT preset_full, in_size, out_size, duration, seconds FROM stats WHERE target = ?",
+            (target,)).fetchall()
+    except Exception:  # noqa: BLE001
+        rows = []
+    mine = [r for r in rows if (r["preset_full"] or "") == (preset or "")] if preset else []
+    use = mine if len(mine) >= 2 else rows
+
+    speed = ratio = None
+    d = w = si = so = 0
+    for r in use:
+        if r["in_size"] and r["out_size"]:
+            si += r["in_size"]
+            so += r["out_size"]
+        if r["duration"] and r["seconds"] and r["seconds"] > 0:
+            d += r["duration"]
+            w += r["seconds"]
+    if d and w:
+        speed = float(d) / float(w)
+    if si and so:
+        ratio = float(so) / float(si)
+
     dflt = DEFAULT_ESTIMATE[target]
     return {
         "target": target,
         "speed": speed or dflt["speed"],
         "ratio": ratio if ratio is not None else dflt["ratio"],
         "measured": bool(speed and ratio),
+        "samples": len(use),
+        "preset": bool(preset) and len(mine) >= 2,
     }
-
 
 # ---------------------------------------------------------------- sustituir
 CHUNK_BYTES = 8 * 1024 * 1024

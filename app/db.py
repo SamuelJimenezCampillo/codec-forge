@@ -61,6 +61,21 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 
+-- Muestras de conversiones terminadas: sobreviven al borrado del historial y
+-- permiten estimar por perfil y por codec de destino.
+CREATE TABLE IF NOT EXISTS stats (
+    job_id      INTEGER PRIMARY KEY,
+    preset_full TEXT,
+    preset_name TEXT,
+    src         TEXT,
+    target      TEXT,
+    in_size     INTEGER,
+    out_size    INTEGER,
+    duration    REAL,
+    seconds     REAL,
+    finished    REAL
+);
+
 CREATE TABLE IF NOT EXISTS workers (
     name       TEXT PRIMARY KEY,
     host       TEXT,

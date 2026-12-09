@@ -965,6 +965,7 @@ function pendingQuery(target) {
   return new URLSearchParams({
     path: state.path, codecs: [...state.codecs].join(","), q: state.q,
     scope: state.pendingScope || "pending", target,
+    preset: state.pendingPreset || "",
   }).toString();
 }
 
@@ -1033,7 +1034,12 @@ function renderPending(d, other) {
     (state.pendingPreset ? L(` · perfil: ${state.pendingPreset.split("/").pop()}`, ` · profile: ${state.pendingPreset.split("/").pop()}`) : "") +
     (d.below_threshold > 0
       ? L(` · ${d.below_threshold} no compensan (ahorro < ${d.min_saving_pct} %)`, ` · ${d.below_threshold} not worth it (saving < ${d.min_saving_pct} %)`)
-      : "");
+      : "") +
+    (d.est_samples
+      ? (d.est_by_preset
+        ? L(` · estimación con ${d.est_samples} conversiones de este perfil`, ` · estimate from ${d.est_samples} jobs of this profile`)
+        : L(` · estimación con ${d.est_samples} conversiones de ${TARGET_LABEL[d.target] || d.target}`, ` · estimate from ${d.est_samples} ${TARGET_LABEL[d.target] || d.target} jobs`))
+      : L(" · estimación inicial", " · initial estimate"));
   const cmp = $("#pendingcompare");
   if (cmp && scope !== "pending") {
     // fuera de "pendientes" el conjunto depende del destino (AV1→H.265 no es
@@ -1321,10 +1327,10 @@ function renderSettings() {
       ${check("setnerror", st.notify_error, L("Avisar de errores", "Notify errors"))}
       ${check("setnreplace", st.notify_replace, L("Avisar de sustituciones", "Notify replacements"))}
       <div class="setrow">
-        <label for="setretention">${L("Borrar trabajos terminados tras (días)", "Delete finished jobs after (days)")}</label>
+        <label for="setretention">${L("Borrar del historial los trabajos sustituidos tras (días)", "Delete replaced jobs from history after (days)")}</label>
         <div>
           <input id="setretention" type="number" min="0" max="3650" value="${Number(st.retention_days ?? 0)}">
-          <div class="dim small">${L("0 = guardarlos siempre.", "0 = keep them forever.")}</div>
+          <div class="dim small">${L("Solo se borran las filas cuyo original se sustituyó. Los trabajos sin sustituir (errores, cancelados, conversiones sueltas) se conservan siempre. Las medidas de calidad y tamaño se guardan aparte y no se borran. 0 = no borrar nunca.", "Only rows whose original was replaced are deleted. Jobs without replacement (errors, cancelled, one-off conversions) are always kept. Quality and size samples are stored separately and never deleted. 0 = never delete.")}</div>
         </div>
       </div>
     </div>`;

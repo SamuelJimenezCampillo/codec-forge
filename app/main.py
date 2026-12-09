@@ -98,6 +98,10 @@ def _codec_clause(sel):
 def _init():
     db.init()
     try:
+        jobs.backfill_stats()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         jobs.prune_finished()
     except Exception:  # noqa: BLE001
         pass
@@ -510,7 +514,7 @@ def job_bulk(req: BulkRequest):
 
 @app.get("/api/pending")
 def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending",
-            include_done: bool = False, target: str = "av1"):
+            include_done: bool = False, target: str = "av1", preset: str = ""):
     rel = _rel_path(path)
     base = _abs(rel)
     sel = [c for c in (codecs or "").split(",") if c]
@@ -534,7 +538,7 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
             f"SELECT path, dir, vcodec, size, duration FROM files WHERE {' AND '.join(where)}",
             params,
         ).fetchall()
-        est = jobs.estimates(conn, target)
+        est = jobs.estimates(conn, target, preset)
     finally:
         conn.close()
 
@@ -586,6 +590,8 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         "recompress": recompress,
         "min_saving_pct": min_save,
         "below_threshold": below,
+        "est_samples": est["samples"],
+        "est_by_preset": est["preset"],
         "ratio": est["ratio"],
         "total": enrich({"count": tot_n, "size": tot_size, "duration": tot_dur,
                          "saving": tot_saving}),
