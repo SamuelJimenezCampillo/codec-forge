@@ -339,16 +339,23 @@ PAIR_RATIO = {
 
 
 def ratio_for(codec, target, base):
-    """Ratio tamaño salida/original según el codec de origen."""
+    """Ratio tamaño salida/original según el codec de origen.
+
+    Sin una medida de referencia (`base`) devuelve None: no se inventa un
+    número, la interfaz escribe «sin datos».
+    """
+    if base is None:
+        return None
     codec = codec or "desconocido"
     if codec in ("h264", "desconocido"):
         return base
-    return PAIR_RATIO.get((codec, target), base + 0.15)
+    return PAIR_RATIO.get((codec, target))
 
 
 def estimated_saving(codec, target, base):
-    """% de ahorro esperado (negativo si la salida crecería)."""
-    return round((1 - ratio_for(codec, target, base)) * 100, 1)
+    """% de ahorro esperado (negativo si la salida crecería), o None."""
+    ratio = ratio_for(codec, target, base)
+    return None if ratio is None else round((1 - ratio) * 100, 1)
 
 
 def _encoder_codec(enc):
@@ -1617,7 +1624,7 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
         row = conn.execute("SELECT name, size, duration, vcodec FROM files WHERE path = ?", (p,)).fetchone()
         if min_save > 0 and target and row is not None:
             saved = estimated_saving(row["vcodec"], target, base_ratio)
-            if saved < min_save:
+            if saved is not None and saved < min_save:
                 skipped.append({"path": p, "name": row["name"], "saving": saved})
                 continue
         name = row["name"] if row else os.path.basename(p)
@@ -1639,12 +1646,41 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
 
 def list_jobs(limit=200):
     conn = db.connect()
-    rows = conn.execute(
+    rows = [dict(r) for r in conn.execute(
         "SELECT * FROM jobs ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1"
         " ELSE 2 END, id DESC LIMIT ?", (limit,)
-    ).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    ).fetchall()]
+    cache = {}
+    try:
+        for j in rows:
+            if j.get("status") != "queued":
+                continue
+            key = (j.get("preset_full") or "", j.get("worker") or LOCAL_WORKER)
+            if key not in cache:
+                target = _encoder_codec(key[0]) or "av1"
+                est = estimates(conn, target, key[0], key[1])
+                cache[key] = est
+            est = cache[key]
+            info = _file_info(conn, j["path"])
+            dur = (info.get("duration") or 0) or (j.get("duration") or 0)
+            size = j.get("size") or info.get("size") or 0
+            ratio = ratio_for(info.get("vcodec"), est["target"], est["ratio"]) if info else None
+            j["est_target"] = est["target"]
+            j["est_seconds"] = int(dur / est["speed"]) if (est["speed"] and dur) else None
+            j["est_size"] = int(size * ratio) if (ratio and size) else None
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        conn.close()
+    return rows
+
+
+def _file_info(conn, path):
+    try:
+        r = conn.execute("SELECT vcodec, duration, size FROM files WHERE path = ?", (path,)).fetchone()
+        return dict(r) if r else {}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _kill_later(pid, seconds=8):
@@ -1794,10 +1830,9 @@ def status():
 
 
 # Sin datos medidos: AV1 comprime más que H.265 y es más lento de codificar
-DEFAULT_ESTIMATE = {
-    "av1": {"ratio": 0.55, "speed": 0.12},
-    "hevc": {"ratio": 0.65, "speed": 0.30},
-}
+# Ya no hay estimaciones por defecto: sin muestras medidas se devuelve None y
+# la interfaz escribe «sin datos» (antes se enseñaban cifras inventadas).
+DEFAULT_ESTIMATE = {"av1": {}, "hevc": {}}
 
 
 def _record_stat(conn, job):
@@ -1892,17 +1927,18 @@ def estimates(conn, target="av1", preset=None, worker=None):
     speed, _r1, n_speed = agg(speed_rows)
     _sp, ratio, n_ratio = agg(ratio_rows)
 
-    dflt = DEFAULT_ESTIMATE[target]
+    # sin muestras no se inventa nada: speed/ratio quedan en None y la UI
+    # escribe «sin datos» en lugar de dar una cifra falsa
     return {
         "target": target,
-        "speed": speed or dflt["speed"],
-        "ratio": ratio if ratio is not None else dflt["ratio"],
+        "speed": speed,
+        "ratio": ratio,
         "measured": bool(speed and ratio),
         "samples": len(plain),
-        "speed_samples": n_speed,
-        "ratio_samples": n_ratio,
-        "preset": bool(preset) and ratio_rows is not plain,
-        "worker": bool(worker) and speed_rows is not plain,
+        "speed_samples": n_speed if speed else 0,
+        "ratio_samples": n_ratio if ratio else 0,
+        "preset": bool(preset) and ratio is not None and ratio_rows is not plain,
+        "worker": bool(worker) and speed is not None and speed_rows is not plain,
     }
 
 # ---------------------------------------------------------------- sustituir

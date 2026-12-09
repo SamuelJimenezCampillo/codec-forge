@@ -49,6 +49,9 @@ de HandBrake, sin tocar el compose:
   sustitución) y días de retención (0 = siempre). La retención borra **solo**
   las filas cuyo original se sustituyó; los trabajos sin sustituir (errores,
   cancelados, conversiones sueltas) se conservan siempre.
+- **Sin datos no hay estimación**: si aún no hay conversiones medidas no se
+  enseñan cifras (nada de «≈580 GB» inventados); en Pendientes y en la cola sale
+  «sin datos» hasta que la primera conversión termina y deja su muestra.
 - Las medidas de tamaño y velocidad de cada conversión se guardan en la tabla
   `stats`, aparte del historial y **por perfil y por máquina**, así que borrar
   trabajos no degrada las estimaciones. La velocidad depende de dónde se

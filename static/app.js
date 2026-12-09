@@ -519,6 +519,15 @@ function syncQueueSticky() {
 }
 window.addEventListener("resize", syncQueueSticky);
 
+function queuedEstimate(j) {
+  const parts = [];
+  if (j.est_seconds) parts.push(`≈${fmtDur(j.est_seconds)}`);
+  if (j.est_size) parts.push(`≈${fmtSize(j.est_size)}`);
+  const head = L("en espera", "waiting");
+  if (!parts.length) return L("en espera · estimación: sin datos", "waiting · estimate: no data");
+  return `${head} · ${parts.join(" · ")}`;
+}
+
 function renderJobs() {
   syncQueueSticky();
   const box = $("#jobs");
@@ -650,7 +659,9 @@ function renderJobs() {
       </div>
       <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : L("este servidor", "this server")}${offWorkers.has(j.worker || "local") && j.status === "running" ? ` <b class="jfoff">${L("· sin conexión", "· offline")}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
       <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
-      <div class="jobmeta dim small">${j.status === "running" && !isReplacing ? pct.toFixed(1) + " % " + fps + " " + eta : ""}${isReplacing
+      <div class="jobmeta dim small">${j.status === "queued"
+        ? queuedEstimate(j)
+        : ""}${j.status === "running" && !isReplacing ? pct.toFixed(1) + " % " + fps + " " + eta : ""}${isReplacing
         ? `sustituyendo ${(rep.pct || 0).toFixed(1).replace(".", ",")} %` +
           (rep.speed ? ` · ${fmtSize(rep.speed)}/s` : "") +
           (rep.eta ? ` · quedan ${fmtDur(rep.eta)}` : "")
@@ -1050,26 +1061,32 @@ function renderPending(d, other) {
     : scope === "all"
       ? L(`todo lo que no es ya ${tl}`, `everything not already ${tl}`)
       : L(`pendientes de convertir a ${tl}`, `pending conversion to ${tl}`);
-  const ahorro = t.saving < 0
-    ? L(`≈${fmtSize(-t.saving)} MÁS de espacio (la salida crece)`, `≈${fmtSize(-t.saving)} MORE space (output grows)`)
-    : L(`≈${fmtSize(t.saving)} de ahorro`, `≈${fmtSize(t.saving)} saved`);
+  const nodata = L("sin datos", "no data");
+  const ahorro = t.saving == null
+    ? L("ahorro: sin datos", "saved: no data")
+    : (t.saving < 0
+      ? L(`≈${fmtSize(-t.saving)} MÁS de espacio (la salida crece)`, `≈${fmtSize(-t.saving)} MORE space (output grows)`)
+      : L(`≈${fmtSize(t.saving)} de ahorro`, `≈${fmtSize(t.saving)} saved`));
+  const tiempo = t.hours == null
+    ? L("tiempo: sin datos", "time: no data")
+    : L(`≈${t.hours} h de conversión`, `≈${t.hours} h of conversion`);
   $("#pendinginfo").textContent = L(
-    `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ≈${t.hours} h de conversión · ${ahorro}`,
-    `${t.count} files in ${what} · ${fmtSize(t.size)} · ≈${t.hours} h of conversion · ${ahorro}`) +
-    (d.recompress
-      ? (t.saving < 0 ? L(" · warning: this change saves nothing, AV1 is more efficient than H.265", " · warning: this saves nothing, AV1 is more efficient than H.265")
-                      : L(" · recompressing an already modern codec saves much less", " · recompressing an already modern codec saves much less"))
+    `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`,
+    `${t.count} files in ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`) +
+    (d.recompress && t.saving != null
+      ? (t.saving < 0 ? L(" · aviso: este cambio no ahorra nada, AV1 es más eficiente que H.265", " · warning: this saves nothing, AV1 is more efficient than H.265")
+                      : L(" · recomprimir un codec ya moderno ahorra mucho menos", " · recompressing an already modern codec saves much less"))
       : "") +
     (state.pendingPreset ? L(` · perfil: ${state.pendingPreset.split("/").pop()}`, ` · profile: ${state.pendingPreset.split("/").pop()}`) : "") +
     (d.below_threshold > 0
       ? L(` · ${d.below_threshold} no compensan (ahorro < ${d.min_saving_pct} %)`, ` · ${d.below_threshold} not worth it (saving < ${d.min_saving_pct} %)`)
       : "") +
-    (d.est_samples
+    (d.est_samples && d.est_speed
       ? (d.est_by_worker
         ? L(` · ${d.est_speed} fps en ${d.est_worker}`, ` · ${d.est_speed} fps on ${d.est_worker}`)
         : L(` · ${d.est_speed} fps (media de todas las máquinas, sin medidas en ${d.est_worker})`,
             ` · ${d.est_speed} fps (average across all machines, none measured on ${d.est_worker})`))
-      : L(" · estimación inicial", " · initial estimate"));
+      : L(` · ${nodata}: aún no hay conversiones medidas con este perfil`, ` · ${nodata}: no conversions measured with this profile yet`));
   const cmp = $("#pendingcompare");
   if (cmp && scope !== "pending") {
     // fuera de "pendientes" el conjunto depende del destino (AV1→H.265 no es
@@ -1080,8 +1097,10 @@ function renderPending(d, other) {
     for (const [data, isCur] of [[d, true], [other, false]]) {
       if (!data || !data.total) continue;
       const lbl = TARGET_LABEL[data.target || "av1"];
-      const sav = data.total.saving < 0 ? `+${fmtSize(-data.total.saving)}` : `−${fmtSize(data.total.saving)}`;
-      const txt = L(`${lbl}: ${data.total.count} archivos · ≈${data.total.hours} h · ${sav}`, `${lbl}: ${data.total.count} files · ≈${data.total.hours} h · ${sav}`);
+      const sav = data.total.saving == null ? nodata
+        : (data.total.saving < 0 ? `+${fmtSize(-data.total.saving)}` : `−${fmtSize(data.total.saving)}`);
+      const h = data.total.hours == null ? nodata : `${data.total.hours} h`;
+      const txt = L(`${lbl}: ${data.total.count} archivos · ${h} · ${sav}`, `${lbl}: ${data.total.count} files · ${h} · ${sav}`);
       parts.push(isCur ? `<b>${txt}</b>` : txt);
     }
     cmp.innerHTML = parts.length > 1 ? L("Comparativa · ", "Comparison · ") + parts.join(" &nbsp;|&nbsp; ") : "";
@@ -1092,8 +1111,8 @@ function renderPending(d, other) {
       <td><span class="fname">${esc(f.name)}</span></td>
       <td class="dim">${f.count}</td>
       <td class="num">${fmtSize(f.size)}</td>
-      <td class="num dim">≈${f.hours} h</td>
-      <td class="num" style="color:${f.saving < 0 ? "var(--other)" : "var(--h265)"}">${f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving)}</td>
+      <td class="num dim">${f.hours == null ? nodata : `≈${f.hours} h`}</td>
+      <td class="num" style="color:${f.saving == null ? "var(--dim)" : (f.saving < 0 ? "var(--other)" : "var(--h265)")}">${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}</td>
       <td class="num"><button class="btn tiny ghost" data-bulk="${esc(f.name)}">${L("Encolar", "Enqueue")}</button></td>
     </tr>`).join("");
 
@@ -1301,7 +1320,7 @@ function renderSettings() {
         <label for="setminsave">${L("Ahorro mínimo para convertir (%)", "Minimum saving to convert (%)")}</label>
         <div>
           <input id="setminsave" type="number" min="0" max="95" value="${Number(st.min_saving_pct ?? 0)}">
-          <div class="dim small">${L("0 = convertir siempre. Los ficheros por debajo de este ahorro no se encolan y se avisa en Pendientes.", "0 = always convert. Files below this saving are not queued and a warning is shown in Pending.")}</div>
+          <div class="dim small">${L("0 = convertir siempre. Los ficheros por debajo de este ahorro no se encolan y se avisa en Pendientes. Necesita conversiones medidas: sin datos no se descarta nada.", "0 = always convert. Files below this saving are not queued and a warning is shown in Pending. Needs measured conversions: without data nothing is skipped.")}</div>
         </div>
       </div>
     </div>

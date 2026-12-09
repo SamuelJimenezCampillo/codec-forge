@@ -553,41 +553,54 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         min_save = float(settings.get("min_saving_pct") or 0)
     except (TypeError, ValueError):
         min_save = 0
-    below = 0
+    below = unknown = 0
     by_codec, by_folder = {}, {}
-    tot_n = tot_size = tot_dur = tot_saving = 0
+    tot_n = tot_size = tot_dur = 0
+    tot_saving = 0            # solo lo que se puede calcular
     for r in rows:
         codec = r["vcodec"] or "desconocido"
         size = r["size"] or 0
         dur = r["duration"] or 0
         ratio = jobs.ratio_for(codec, est["target"], est["ratio"])
-        # negativo = la salida pesaría más que el original
-        saving = int(size * (1 - ratio)) if ratio < 1 else -int(size * (ratio - 1))
-        if min_save > 0 and (100 * saving / size if size else 0) < min_save:
-            below += 1
+        if ratio is None:
+            saving = None
+        else:
+            # negativo = la salida pesaría más que el original
+            saving = int(size * (1 - ratio)) if ratio < 1 else -int(size * (ratio - 1))
+            tot_saving += saving
+            if min_save > 0 and (100 * saving / size if size else 0) < min_save:
+                below += 1
         tot_n += 1
         tot_size += size
         tot_dur += dur
-        tot_saving += saving
         c = by_codec.setdefault(codec, {"codec": codec, "count": 0, "size": 0,
-                                        "duration": 0, "saving": 0, "ratio": ratio})
+                                        "duration": 0, "saving": 0, "known": 0,
+                                        "ratio": ratio})
         c["count"] += 1
         c["size"] += size
         c["duration"] += dur
-        c["saving"] += saving
+        if saving is not None:
+            c["saving"] += saving
+            c["known"] += 1
         rest = r["path"][len(base) + 1:]
         top = rest.split("/", 1)[0] if "/" in rest else "(esta carpeta)"
         f = by_folder.setdefault(top, {"name": top, "count": 0, "size": 0,
-                                       "duration": 0, "saving": 0})
+                                       "duration": 0, "saving": 0, "known": 0})
         f["count"] += 1
         f["size"] += size
         f["duration"] += dur
-        f["saving"] += saving
+        if saving is not None:
+            f["saving"] += saving
+            f["known"] += 1
+    unknown = tot_n - sum(c["known"] for c in by_codec.values())
 
     recompress = scope in ("other", "recompress") or (scope == "h265" and est["target"] == "av1")
 
     def enrich(d):
-        d["hours"] = round(d["duration"] / max(est["speed"], 1e-6) / 3600, 1)
+        d["hours"] = round(d["duration"] / est["speed"] / 3600, 1) if est["speed"] else None
+        # si falta alguna medida, el ahorro no es un total: no se falsea
+        d["saving"] = d["saving"] if d["known"] == d["count"] else None
+        d["unknown"] = d["count"] - d["known"]
         return d
 
     return {
@@ -600,11 +613,12 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         "est_samples": est["samples"],
         "est_by_preset": est["preset"],
         "est_by_worker": est["worker"],
-        "est_speed": round(est["speed"], 2),
+        "est_speed": round(est["speed"], 2) if est["speed"] else None,
         "est_worker": worker or "local",
         "ratio": est["ratio"],
+        "unknown": unknown,
         "total": enrich({"count": tot_n, "size": tot_size, "duration": tot_dur,
-                         "saving": tot_saving}),
+                         "saving": tot_saving, "known": tot_n - unknown}),
         "by_codec": [enrich(c) for c in sorted(by_codec.values(), key=lambda x: -x["size"])],
         "by_folder": [enrich(f) for f in sorted(by_folder.values(), key=lambda x: -x["size"])][:60],
         "estimate": est,
