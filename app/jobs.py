@@ -29,22 +29,41 @@ ORIGINALS_NAME = os.environ.get("ORIGINALS_DIR", "_Originales")
 KEEP_ORIGINALS = os.environ.get("KEEP_ORIGINALS", "0") == "1"
 
 
+def jf_url():
+    return (cfg.get("jellyfin_url") or "").rstrip("/")
+
+
+def jf_key():
+    return (cfg.get("jellyfin_key") or "").strip()
+
+
+def jf_pause():
+    return bool(cfg.get("jellyfin_pause"))
+
+
+def jf_pause_audio():
+    return bool(cfg.get("jellyfin_pause_audio"))
+
+
+def jf_action():
+    return cfg.get("jellyfin_action") or "suspend"
+
+
 def keep_originals():
     try:
         return bool(cfg.get("keep_originals"))
     except Exception:  # noqa: BLE001
         return KEEP_ORIGINALS
 HOST_PROC = os.environ.get("HOST_PROC", "/host/proc")
-JELLYFIN_PAUSE = os.environ.get("JELLYFIN_PAUSE", "1") == "1"
-JELLYFIN_PAUSE_AUDIO = os.environ.get("JELLYFIN_PAUSE_ON_AUDIO", "0") == "1"
+# los valores efectivos viven en los ajustes (settings.py); estas variables de
+# entorno solo se usan como valor inicial
 # suspend = congela HandBrakeCLI con SIGSTOP (conserva el progreso)
 # requeue = devuelve el trabajo a la cola (pierde lo avanzado)
-JELLYFIN_STOP = os.environ.get("JELLYFIN_STOP_ON_PLAYBACK", "suspend")
+
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 BASE_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "").rstrip("/")
-JELLYFIN_KEY = os.environ.get("JELLYFIN_API_KEY", "").strip()
+
 
 _state = {"pid": None, "job_id": None, "stop": False, "suspended": False}
 _lock = threading.Lock()
@@ -82,15 +101,16 @@ def _proc_age(pid):
 
 def jellyfin_sessions():
     """Sesiones activas de Jellyfin vía API. None si no hay API configurada o falla."""
-    if not (JELLYFIN_URL and JELLYFIN_KEY):
+    url, key = jf_url(), jf_key()
+    if not (url and key):
         return None
     data = None
     for headers in (
-        {"Authorization": f'MediaBrowser Token="{JELLYFIN_KEY}"', "Accept": "application/json"},
-        {"X-Emby-Token": JELLYFIN_KEY, "Accept": "application/json"},
+        {"Authorization": f'MediaBrowser Token="{key}"', "Accept": "application/json"},
+        {"X-Emby-Token": key, "Accept": "application/json"},
     ):
         try:
-            req = urllib.request.Request(f"{JELLYFIN_URL}/Sessions", headers=headers)
+            req = urllib.request.Request(f"{url}/Sessions", headers=headers)
             with urllib.request.urlopen(req, timeout=8) as fh:
                 data = json.loads(fh.read() or b"[]")
             break
@@ -134,7 +154,7 @@ def _evaluate_jellyfin():
         busy, why = jellyfin_transcoding()
         return {"busy": busy, "why": why, "method": "proc", "sessions": None}
     heavy = [s for s in sessions
-             if s["video_transcode"] or (JELLYFIN_PAUSE_AUDIO and s["audio_transcode"])]
+             if s["video_transcode"] or (jf_pause_audio() and s["audio_transcode"])]
     why = None
     if heavy:
         s = heavy[0]
@@ -312,6 +332,25 @@ def notify_check():
 
 
 # ---------------------------------------------------------------- presets
+PAIR_RATIO = {
+    ("h264", "av1"): 0.55, ("h265", "av1"): 0.70, ("av1", "av1"): 1.00,
+    ("h264", "hevc"): 0.65, ("h265", "hevc"): 0.90, ("av1", "hevc"): 1.05,
+}
+
+
+def ratio_for(codec, target, base):
+    """Ratio tamaño salida/original según el codec de origen."""
+    codec = codec or "desconocido"
+    if codec in ("h264", "desconocido"):
+        return base
+    return PAIR_RATIO.get((codec, target), base + 0.15)
+
+
+def estimated_saving(codec, target, base):
+    """% de ahorro esperado (negativo si la salida crecería)."""
+    return round((1 - ratio_for(codec, target, base)) * 100, 1)
+
+
 def _encoder_codec(enc):
     """Codec de vídeo de salida de un codificador de HandBrake."""
     e = (enc or "").lower()
@@ -527,6 +566,17 @@ def load_presets():
 
 
 # ---------------------------------------------------------------- helpers
+def notify_event(kind, text):
+    """Envía el aviso solo si ese tipo de evento está activado en los ajustes."""
+    key = {"done": "notify_done", "error": "notify_error", "replace": "notify_replace"}.get(kind)
+    try:
+        if key and not cfg.get(key):
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    return notify(text)
+
+
 def _update(conn, job_id, **fields):
     cols = ", ".join(f"{k} = ?" for k in fields)
     conn.execute(f"UPDATE jobs SET {cols} WHERE id = ?", list(fields.values()) + [job_id])
@@ -654,7 +704,7 @@ def _loop(orphans=()):
                 _set(paused=None)
                 time.sleep(2)
                 continue
-            if JELLYFIN_PAUSE:
+            if jf_pause():
                 busy, why, _m = jellyfin_transcode_state()
                 if busy:
                     _set(paused=f"Jellyfin transcodificando — {why}")
@@ -1062,6 +1112,13 @@ def request_ssim(job_id):
             c = db.connect()
             _update(c, job_id, ssim=val, ssim_at=time.time())
             c.close()
+            try:
+                umbral = float(cfg.get("ssim_min") or 0.95)
+                if val is not None and val < umbral:
+                    notify_event("done", f"⚠ <b>Calidad baja</b>\n<i>{job['name'][:80]}</i>\n"
+                                        f"SSIM {val:.4f} (umbral {umbral:.2f})")
+            except Exception:  # noqa: BLE001
+                pass
         except Exception as e:  # noqa: BLE001
             c = db.connect()
             _update(c, job_id, message=f"SSIM: {type(e).__name__}: {e}"[:200])
@@ -1123,7 +1180,7 @@ def _pause_monitor(pid, job_id):
             with _lock:
                 manual = bool(_state.get("manual"))
             auto, why = False, None
-            if JELLYFIN_PAUSE and JELLYFIN_STOP == "suspend":
+            if jf_pause() and jf_action() == "suspend":
                 cache = jellyfin_state(6)
                 auto, why = cache["busy"], cache["why"]
             want = manual or auto
@@ -1218,7 +1275,7 @@ def resume(job_id):
         if _state.get("job_id") != job_id or not _state.get("pid"):
             return False, "ese trabajo no está en ejecución"
         pid = _state["pid"]
-    if JELLYFIN_PAUSE and JELLYFIN_STOP == "suspend":
+    if jf_pause() and jf_action() == "suspend":
         cache = jellyfin_state(2)
         if cache["busy"]:
             return False, f'no se puede reanudar: {cache["why"]}'
@@ -1364,7 +1421,7 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
         if os.path.exists(_cancel_flag(job_id)):
             return None
 
-        if JELLYFIN_STOP == "requeue" and time.time() - last_jf_check > 60:
+        if jf_action() == "requeue" and time.time() - last_jf_check > 60:
             last_jf_check = time.time()
             busy, _why, _m = jellyfin_transcode_state()
             if busy:
@@ -1401,7 +1458,12 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
                 message=("completado y verificado" if ok else "completado, revisar") + note,
                 log="\n".join(log_lines[-25:]))
-        notify(_done_message(job, size, ok, checks))
+        notify_event("done", _done_message(job, size, ok, checks))
+        try:
+            if cfg.get("ssim_auto") and final:
+                request_ssim(job["id"])
+        except Exception:  # noqa: BLE001
+            pass
         # indexa el fichero nuevo para que aparezca en la biblioteca
         try:
             scanner.scan(force=False)
@@ -1432,7 +1494,7 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         _update(conn, job["id"], status="error", finished=time.time(), paused_sec=pausado,
                 message=f"HandBrake salió con código {rc}",
                 log="\n".join(log_lines[-25:]))
-        notify(f"❌ <b>Error al convertir</b>\n<i>{job['name'][:80]}</i>\n"
+        notify_event("error", f"❌ <b>Error al convertir</b>\n<i>{job['name'][:80]}</i>\n"
                f"código {rc}: {(log_lines[-1] if log_lines else '')[:150]}")
     try:
         os.remove(_cancel_flag(job["id"]))
@@ -1529,7 +1591,16 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
 
     conn = db.connect()
     created = []
+    skipped = []
     now = time.time()
+    try:
+        min_save = float(cfg.get("min_saving_pct") or 0)
+    except (TypeError, ValueError):
+        min_save = 0
+    target = presets[preset].get("codec")
+    base_ratio = None
+    if min_save > 0 and target:
+        base_ratio = estimates(conn, target)["ratio"]
     for p in paths:
         if not p.startswith(LIBRARY_ROOT + "/"):
             continue
@@ -1538,7 +1609,12 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
         ).fetchone()
         if dup:
             continue
-        row = conn.execute("SELECT name, size, duration FROM files WHERE path = ?", (p,)).fetchone()
+        row = conn.execute("SELECT name, size, duration, vcodec FROM files WHERE path = ?", (p,)).fetchone()
+        if min_save > 0 and target and row is not None:
+            saved = estimated_saving(row["vcodec"], target, base_ratio)
+            if saved < min_save:
+                skipped.append({"path": p, "name": row["name"], "saving": saved})
+                continue
         name = row["name"] if row else os.path.basename(p)
         size = row["size"] if row else None
         dur = row["duration"] if row else None
@@ -1553,7 +1629,7 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     conn.close()
     if created and (worker or LOCAL_WORKER) == LOCAL_WORKER:
         start_worker()
-    return created
+    return created, skipped
 
 
 def list_jobs(limit=200):
@@ -1641,6 +1717,26 @@ def delete_many(ids):
     return deleted, skipped
 
 
+def prune_finished():
+    """Borra trabajos terminados más antiguos que retention_days (0 = nunca)."""
+    try:
+        days = int(cfg.get("retention_days") or 0)
+    except (TypeError, ValueError):
+        days = 0
+    if days <= 0:
+        return 0
+    cut = time.time() - days * 86400
+    conn = db.connect()
+    try:
+        cur = conn.execute(
+            "DELETE FROM jobs WHERE status IN ('done','error','canceled')"
+            " AND COALESCE(finished, created, 0) < ?", (cut,))
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
+
+
 def clear_finished():
     conn = db.connect()
     conn.execute("DELETE FROM jobs WHERE status IN ('done','error','canceled')")
@@ -1671,17 +1767,17 @@ def status():
             "job_id": _state.get("job_id"),
             "paused": _state.get("paused"),
             "ssim_running": bool(_state.get("ssim_running")),
-            "jellyfin_pause": JELLYFIN_PAUSE,
-            "jellyfin_pause_audio": JELLYFIN_PAUSE_AUDIO,
-            "jellyfin_stop": JELLYFIN_STOP,
+            "jellyfin_pause": jf_pause(),
+            "jellyfin_pause_audio": jf_pause_audio(),
+            "jellyfin_stop": jf_action(),
             "suspended": bool(_state.get("suspended")),
             "pause_manual": bool(_state.get("manual")),
-            "jellyfin_api": bool(JELLYFIN_URL and JELLYFIN_KEY),
+            "jellyfin_api": bool(jf_url() and jf_key()),
             "keep_originals": keep_originals(),
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
-    if JELLYFIN_PAUSE or JELLYFIN_URL:
+    if jf_pause() or jf_url():
         cache = jellyfin_state()
         st["jellyfin_transcoding"] = cache["busy"]
         st["jellyfin_why"] = cache["why"]
@@ -1939,7 +2035,7 @@ def _do_replace_batch(items):
                 _update(conn, job["id"], message=f"error al sustituir: {err}"[:200])
                 conn.close()
                 if notify_each:
-                    notify(f"❌ <b>No se pudo sustituir</b>\n<i>{job['name'][:80]}</i>\n{err}")
+                    notify_event("replace", f"❌ <b>No se pudo sustituir</b>\n<i>{job['name'][:80]}</i>\n{err}")
             with _lock:
                 cur = _state.get("replacing")
                 if isinstance(cur, dict):
@@ -1953,7 +2049,7 @@ def _do_replace_batch(items):
             ok_n += 1 if ok else 0
             fail_n += 0 if ok else 1
         if not notify_each:
-            notify(f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
+            notify_event("replace", f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
                    + (f", {fail_n} con error" if fail_n else ""))
     finally:
         _set(replacing=None)
@@ -2035,11 +2131,11 @@ def _replace_one(item, notify_item=True):
     print(f"[replace] job {job['id']} ok en {dur:.1f}s ({total / dur / 1e6:.0f} MB/s)", flush=True)
     if notify_item:
         if backup:
-            notify(f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
-                   f'Respaldo en <code>{ORIGINALS_NAME}/</code>')
+            notify_event("replace", f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
+                                    f'Respaldo en <code>{ORIGINALS_NAME}/</code>')
         else:
-            notify(f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
-                   "Original borrado (sin copia de seguridad)")
+            notify_event("replace", f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
+                                    "Original borrado (sin copia de seguridad)")
     return True, None
 
 

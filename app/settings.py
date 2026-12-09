@@ -22,11 +22,35 @@ DEFAULTS = {
     "default_preset": "",              # perfil preseleccionado (vacío = el primero de "Mis perfiles")
     "scan_interval_hours": int(os.environ.get("SCAN_INTERVAL_HOURS", "6") or 6),
     "keep_originals": os.environ.get("KEEP_ORIGINALS", "0") == "1",
+    # escaneo
+    "scan_workers": int(os.environ.get("SCAN_WORKERS", "6") or 6),
+    "scan_on_start": os.environ.get("SCAN_ON_START", "1") == "1",
+    # aviso: no convertir si el ahorro estimado es menor que este % (0 = siempre)
+    "min_saving_pct": 0,
+    # calidad
+    "ssim_auto": False,
+    "ssim_min": 0.95,
+    # Jellyfin (pausa si está transcodificando)
+    "jellyfin_url": os.environ.get("JELLYFIN_URL", ""),
+    "jellyfin_key": os.environ.get("JELLYFIN_API_KEY", ""),
+    "jellyfin_pause": os.environ.get("JELLYFIN_PAUSE", "1") == "1",
+    "jellyfin_pause_audio": os.environ.get("JELLYFIN_PAUSE_ON_AUDIO", "0") == "1",
+    "jellyfin_action": os.environ.get("JELLYFIN_STOP_ON_PLAYBACK", "suspend"),
+    # trabajos terminados: 0 = no borrar nunca
+    "retention_days": 0,
+    # qué avisa por Telegram
+    "notify_done": True,
+    "notify_error": True,
+    "notify_replace": True,
+    # apariencia
+    "theme": "dark",                   # dark | light
 }
 
 _ALLOWED = {
     "lang": {"es", "en"},
     "audio_fallback": {"all", "first", "none"},
+    "jellyfin_action": {"suspend", "requeue"},
+    "theme": {"dark", "light"},
 }
 
 
@@ -38,9 +62,14 @@ def _clean(values):
         default = DEFAULTS[key]
         if isinstance(default, bool):
             out[key] = bool(val)
+        elif isinstance(default, float):
+            try:
+                out[key] = min(1.0, max(0.0, float(val)))
+            except (TypeError, ValueError):
+                continue
         elif isinstance(default, int):
             try:
-                out[key] = max(0, int(val))
+                out[key] = max(0, min(95, int(val)))
             except (TypeError, ValueError):
                 continue
         else:

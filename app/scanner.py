@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from . import db, settings as cfg
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media")
-WORKERS = int(os.environ.get("SCAN_WORKERS", "6"))
+WORKERS = int(os.environ.get("SCAN_WORKERS", "6"))   # valor inicial; manda el ajuste
 SCAN_ON_START = os.environ.get("SCAN_ON_START", "1") == "1"
 SCAN_INTERVAL_H = float(os.environ.get("SCAN_INTERVAL_HOURS", "6"))
 
@@ -235,7 +235,11 @@ def scan(force=False):
                 row["scanned_at"] = time.time()
                 return row
 
-            with ThreadPoolExecutor(max_workers=max(1, WORKERS)) as pool:
+            try:
+                workers = int(cfg.get("scan_workers") or WORKERS)
+            except (TypeError, ValueError):
+                workers = WORKERS
+            with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
                 futures = [pool.submit(work, r) for r in todo]
                 for fut in as_completed(futures):
                     try:
@@ -298,7 +302,11 @@ def scan(force=False):
 
 
 def maybe_scan_on_start():
-    if not SCAN_ON_START:
+    try:
+        on_start = cfg.get("scan_on_start")
+    except Exception:  # noqa: BLE001
+        on_start = SCAN_ON_START
+    if not on_start:
         return
     threading.Timer(2.0, lambda: scan(force=False)).start()
     # el hilo se arranca siempre; lee el intervalo de los ajustes en cada vuelta

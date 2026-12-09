@@ -485,7 +485,9 @@ $("#convert").addEventListener("click", async () => {
     });
     const d = await r.json();
     if (!r.ok) { toast(d.detail || L("Error al encolar", "Could not enqueue"), "bad"); return; }
-    toast(L(`${d.created} conversión(es) añadidas a la cola`, `${d.created} job(s) added to the queue`), "ok");
+    let msg = L(`${d.created} conversión(es) añadidas a la cola`, `${d.created} job(s) added to the queue`);
+    if (d.skipped && d.skipped.length) msg += L(` · ${d.skipped.length} omitidas por no compensar`, ` · ${d.skipped.length} skipped (saving too small)`);
+    toast(msg, "ok");
     state.selected.clear();
     $$("input.pick").forEach((cb) => { cb.checked = false; cb.closest("tr").classList.remove("sel"); });
     $("#selectall").checked = false;
@@ -1028,7 +1030,10 @@ function renderPending(d, other) {
       ? (t.saving < 0 ? L(" · warning: this change saves nothing, AV1 is more efficient than H.265", " · warning: this saves nothing, AV1 is more efficient than H.265")
                       : L(" · recompressing an already modern codec saves much less", " · recompressing an already modern codec saves much less"))
       : "") +
-    (state.pendingPreset ? L(` · perfil: ${state.pendingPreset.split("/").pop()}`, ` · profile: ${state.pendingPreset.split("/").pop()}`) : "");
+    (state.pendingPreset ? L(` · perfil: ${state.pendingPreset.split("/").pop()}`, ` · profile: ${state.pendingPreset.split("/").pop()}`) : "") +
+    (d.below_threshold > 0
+      ? L(` · ${d.below_threshold} no compensan (ahorro < ${d.min_saving_pct} %)`, ` · ${d.below_threshold} not worth it (saving < ${d.min_saving_pct} %)`)
+      : "");
   const cmp = $("#pendingcompare");
   if (cmp && scope !== "pending") {
     // fuera de "pendientes" el conjunto depende del destino (AV1→H.265 no es
@@ -1097,7 +1102,9 @@ async function bulkEnqueue(folder) {
   });
   const d = await r.json();
   if (!r.ok) { toast(d.detail || L("No se pudo encolar", "Could not enqueue"), "bad"); return; }
-  toast(L(`${d.created} conversiones añadidas a la cola`, `${d.created} jobs added to the queue`), "ok");
+  let msg2 = L(`${d.created} conversiones añadidas a la cola`, `${d.created} jobs added to the queue`);
+  if (d.skipped && d.skipped.length) msg2 += L(` · ${d.skipped.length} omitidas por no compensar`, ` · ${d.skipped.length} skipped (saving too small)`);
+  toast(msg2, "ok");
   setView("queue");
 }
 
@@ -1191,6 +1198,10 @@ const AUDIO_FALLBACK = {
   none: ["nada: dejar la salida sin audio", "nothing: leave the output without audio"],
 };
 
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
+}
+
 function renderSettings() {
   const st = state.settings || {};
   const presets = state.presets || [];
@@ -1201,6 +1212,11 @@ function renderSettings() {
     opts += `<optgroup label="${esc(g)}">` + items.map((p) =>
       `<option value="${esc(p.full)}" ${p.full === st.default_preset ? "selected" : ""}>${esc(p.name)}</option>`).join("") + "</optgroup>";
   }
+  const check = (id, on, label) => `
+    <div class="setrow">
+      <label for="${id}">${label}</label>
+      <input id="${id}" type="checkbox" ${on ? "checked" : ""}>
+    </div>`;
   $("#settingsbox").innerHTML = `
     <div class="setgroup">
       <div class="settitle">${L("Interfaz", "Interface")}</div>
@@ -1209,6 +1225,13 @@ function renderSettings() {
         <select id="setlang">
           <option value="es" ${st.lang !== "en" ? "selected" : ""}>Español</option>
           <option value="en" ${st.lang === "en" ? "selected" : ""}>English</option>
+        </select>
+      </div>
+      <div class="setrow">
+        <label for="settheme">${L("Tema", "Theme")}</label>
+        <select id="settheme">
+          <option value="dark" ${st.theme !== "light" ? "selected" : ""}>${L("Oscuro", "Dark")}</option>
+          <option value="light" ${st.theme === "light" ? "selected" : ""}>${L("Claro", "Light")}</option>
         </select>
       </div>
     </div>
@@ -1229,10 +1252,7 @@ function renderSettings() {
             `<option value="${k}" ${st.audio_fallback === k ? "selected" : ""}>${L(v[0], v[1])}</option>`).join("")}
         </select>
       </div>
-      <div class="setrow">
-        <label for="setlightest">${L("Preferir la pista más ligera", "Prefer the lightest track")}</label>
-        <input id="setlightest" type="checkbox" ${st.audio_prefer_lightest ? "checked" : ""}>
-      </div>
+      ${check("setlightest", st.audio_prefer_lightest, L("Preferir la pista más ligera", "Prefer the lightest track"))}
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Conversión", "Conversion")}</div>
@@ -1240,9 +1260,44 @@ function renderSettings() {
         <label for="setpreset">${L("Perfil por defecto", "Default profile")}</label>
         <select id="setpreset">${opts}</select>
       </div>
+      ${check("setkeep", st.keep_originals, L("Guardar copia del original al sustituir", "Keep a backup of the original when replacing"))}
       <div class="setrow">
-        <label for="setkeep">${L("Guardar copia del original al sustituir", "Keep a backup of the original when replacing")}</label>
-        <input id="setkeep" type="checkbox" ${st.keep_originals ? "checked" : ""}>
+        <label for="setminsave">${L("Ahorro mínimo para convertir (%)", "Minimum saving to convert (%)")}</label>
+        <div>
+          <input id="setminsave" type="number" min="0" max="95" value="${Number(st.min_saving_pct ?? 0)}">
+          <div class="dim small">${L("0 = convertir siempre. Los ficheros por debajo de este ahorro no se encolan y se avisa en Pendientes.", "0 = always convert. Files below this saving are not queued and a warning is shown in Pending.")}</div>
+        </div>
+      </div>
+    </div>
+    <div class="setgroup">
+      <div class="settitle">${L("Calidad", "Quality")}</div>
+      ${check("setssimauto", st.ssim_auto, L("Analizar SSIM tras cada conversión", "Run SSIM after every conversion"))}
+      <div class="setrow">
+        <label for="setssimmin">${L("Avisar si el SSIM baja de", "Warn if SSIM drops below")}</label>
+        <div><input id="setssimmin" type="number" min="0.5" max="1" step="0.01" value="${Number(st.ssim_min ?? 0.95)}"></div>
+      </div>
+    </div>
+    <div class="setgroup">
+      <div class="settitle">${L("Jellyfin", "Jellyfin")}</div>
+      <div class="setrow">
+        <label for="setjfurl">${L("URL del servidor", "Server URL")}</label>
+        <div><input id="setjfurl" type="text" placeholder="http://192.168.1.10:8096" value="${esc(st.jellyfin_url || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setjfkey">${L("Clave de API", "API key")}</label>
+        <div>
+          <input id="setjfkey" type="text" autocomplete="off" placeholder="${st.jellyfin_key_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("opcional", "optional")}">
+          <div class="dim small">${L("La clave no se envía al navegador. Déjalo vacío para no cambiarla.", "The key is never sent to the browser. Leave empty to keep it.")}</div>
+        </div>
+      </div>
+      ${check("setjfpause", st.jellyfin_pause, L("Pausar si Jellyfin transcodifica", "Pause when Jellyfin transcodes"))}
+      ${check("setjfaudio", st.jellyfin_pause_audio, L("Pausar también si solo transcodifica audio", "Also pause for audio-only transcoding"))}
+      <div class="setrow">
+        <label for="setjfaction">${L("Al pausar", "When pausing")}</label>
+        <select id="setjfaction">
+          <option value="suspend" ${st.jellyfin_action !== "requeue" ? "selected" : ""}>${L("Congelar HandBrake (conserva el progreso)", "Freeze HandBrake (keeps progress)")}</option>
+          <option value="requeue" ${st.jellyfin_action === "requeue" ? "selected" : ""}>${L("Devolver el trabajo a la cola", "Put the job back in the queue")}</option>
+        </select>
       </div>
     </div>
     <div class="setgroup">
@@ -1254,19 +1309,53 @@ function renderSettings() {
           <div class="dim small">${L("0 = sin rescaneo automático.", "0 = no automatic rescan.")}</div>
         </div>
       </div>
+      <div class="setrow">
+        <label for="setworkers">${L("Hilos de ffprobe al escanear", "ffprobe workers when scanning")}</label>
+        <div><input id="setworkers" type="number" min="1" max="16" value="${Number(st.scan_workers ?? 6)}"></div>
+      </div>
+      ${check("setonstart", st.scan_on_start, L("Escanear al arrancar", "Scan on startup"))}
+    </div>
+    <div class="setgroup">
+      <div class="settitle">${L("Avisos e histórico", "Notifications and history")}</div>
+      ${check("setndone", st.notify_done, L("Avisar de conversiones terminadas", "Notify finished jobs"))}
+      ${check("setnerror", st.notify_error, L("Avisar de errores", "Notify errors"))}
+      ${check("setnreplace", st.notify_replace, L("Avisar de sustituciones", "Notify replacements"))}
+      <div class="setrow">
+        <label for="setretention">${L("Borrar trabajos terminados tras (días)", "Delete finished jobs after (days)")}</label>
+        <div>
+          <input id="setretention" type="number" min="0" max="3650" value="${Number(st.retention_days ?? 0)}">
+          <div class="dim small">${L("0 = guardarlos siempre.", "0 = keep them forever.")}</div>
+        </div>
+      </div>
     </div>`;
 }
 
 $("#settingssave").addEventListener("click", async () => {
   const values = {
     lang: $("#setlang").value,
+    theme: $("#settheme").value,
     audio_langs: $("#setaudio").value,
     audio_fallback: $("#setfallback").value,
     audio_prefer_lightest: $("#setlightest").checked,
     default_preset: $("#setpreset").value,
     keep_originals: $("#setkeep").checked,
+    min_saving_pct: Number($("#setminsave").value || 0),
+    ssim_auto: $("#setssimauto").checked,
+    ssim_min: Number($("#setssimmin").value || 0.95),
+    jellyfin_url: $("#setjfurl").value,
+    jellyfin_pause: $("#setjfpause").checked,
+    jellyfin_pause_audio: $("#setjfaudio").checked,
+    jellyfin_action: $("#setjfaction").value,
     scan_interval_hours: Number($("#setscan").value || 0),
+    scan_workers: Number($("#setworkers").value || 6),
+    scan_on_start: $("#setonstart").checked,
+    notify_done: $("#setndone").checked,
+    notify_error: $("#setnerror").checked,
+    notify_replace: $("#setnreplace").checked,
+    retention_days: Number($("#setretention").value || 0),
   };
+  const key = $("#setjfkey").value.trim();
+  if (key) values.jellyfin_key = key;
   const r = await fetch("/api/settings", {
     method: "PUT", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ values }),
@@ -1274,9 +1363,8 @@ $("#settingssave").addEventListener("click", async () => {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { toast(d.detail || L("No se pudo guardar", "Could not save"), "bad"); return; }
   state.settings = d.settings || values;
-  const changed = LANG !== state.settings.lang;
-  LANG = state.settings.lang || "es";
-  if (!changed && $("#setlang").value !== LANG) LANG = $("#setlang").value;
+  LANG = state.settings.lang === "en" ? "en" : "es";
+  applyTheme(state.settings.theme);
   applyI18n();
   updateScopeLabels();
   renderJobs();
@@ -1414,6 +1502,7 @@ $("#presetsclear").addEventListener("click", async () => {
     if (rb) rb.checked = true;
   }
   await loadSettings();
+  applyTheme(state.settings.theme);
   applyI18n();
   await loadPresets();
   await loadWorkers();

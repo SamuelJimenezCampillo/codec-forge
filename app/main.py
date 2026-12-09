@@ -47,20 +47,7 @@ def _esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-# tamaño esperado de la salida / tamaño del original, por par origen→destino.
-# AV1 comprime más que H.265: convertir AV1 a H.265 NO ahorra, engorda.
-PAIR_RATIO = {
-    ("h264", "av1"): 0.55, ("h265", "av1"): 0.70, ("av1", "av1"): 1.00,
-    ("h264", "hevc"): 0.65, ("h265", "hevc"): 0.90, ("av1", "hevc"): 1.05,
-}
-
-
-def _ratio_for(codec, target, base):
-    """Ratio de tamaño para un fichero según su codec de origen."""
-    codec = codec or "desconocido"
-    if codec in ("h264", "desconocido"):
-        return base                      # base = lo medido para H.264 → destino
-    return PAIR_RATIO.get((codec, target), base + 0.15)
+# los ratios origen→destino viven en jobs.py (ratio_for / estimated_saving)
 
 
 def _scope_clause(scope, target="av1"):
@@ -110,6 +97,10 @@ def _codec_clause(sel):
 
 def _init():
     db.init()
+    try:
+        jobs.prune_finished()
+    except Exception:  # noqa: BLE001
+        pass
     jobs.start_worker()
     scanner.maybe_scan_on_start()
 
@@ -304,12 +295,25 @@ class SettingsIn(BaseModel):
 
 @app.get("/api/settings")
 def settings_get():
-    return {"settings": settings.get_all(), "defaults": settings.DEFAULTS}
+    data = settings.get_all()
+    data["jellyfin_key"] = ""          # el secreto no sale al navegador
+    data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    return {"settings": data, "defaults": settings.DEFAULTS}
 
 
 @app.put("/api/settings")
 def settings_put(body: SettingsIn):
-    return {"settings": settings.update(body.values)}
+    values = dict(body.values or {})
+    # vacío = no cambiar; "__clear__" = borrar la clave
+    key = values.pop("jellyfin_key", None)
+    if key == "__clear__":
+        values["jellyfin_key"] = ""
+    elif key:
+        values["jellyfin_key"] = key
+    data = settings.update(values)
+    data["jellyfin_key"] = ""
+    data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    return {"settings": data}
 
 
 @app.get("/api/presets")
@@ -361,10 +365,10 @@ def job_create(req: JobRequest):
     if not req.paths:
         raise HTTPException(400, "sin ficheros seleccionados")
     try:
-        ids = jobs.enqueue(req.paths, req.preset, req.worker)
+        ids, skipped = jobs.enqueue(req.paths, req.preset, req.worker)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    return {"created": len(ids), "ids": ids}
+    return {"created": len(ids), "ids": ids, "skipped": skipped}
 
 
 @app.post("/api/jobs/{job_id}/cancel")
@@ -498,10 +502,10 @@ def job_bulk(req: BulkRequest):
     if not rows:
         raise HTTPException(400, "no hay ficheros que encolar con ese filtro")
     try:
-        ids = jobs.enqueue([r["path"] for r in rows], req.preset, req.worker)
+        ids, skipped = jobs.enqueue([r["path"] for r in rows], req.preset, req.worker)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    return {"created": len(ids), "ids": ids}
+    return {"created": len(ids), "ids": ids, "skipped": skipped}
 
 
 @app.get("/api/pending")
@@ -534,15 +538,22 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
     finally:
         conn.close()
 
+    try:
+        min_save = float(settings.get("min_saving_pct") or 0)
+    except (TypeError, ValueError):
+        min_save = 0
+    below = 0
     by_codec, by_folder = {}, {}
     tot_n = tot_size = tot_dur = tot_saving = 0
     for r in rows:
         codec = r["vcodec"] or "desconocido"
         size = r["size"] or 0
         dur = r["duration"] or 0
-        ratio = _ratio_for(codec, est["target"], est["ratio"])
+        ratio = jobs.ratio_for(codec, est["target"], est["ratio"])
         # negativo = la salida pesaría más que el original
         saving = int(size * (1 - ratio)) if ratio < 1 else -int(size * (ratio - 1))
+        if min_save > 0 and (100 * saving / size if size else 0) < min_save:
+            below += 1
         tot_n += 1
         tot_size += size
         tot_dur += dur
@@ -573,6 +584,8 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         "scope": scope,
         "target": est["target"],
         "recompress": recompress,
+        "min_saving_pct": min_save,
+        "below_threshold": below,
         "ratio": est["ratio"],
         "total": enrich({"count": tot_n, "size": tot_size, "duration": tot_dur,
                          "saving": tot_saving}),
@@ -588,8 +601,8 @@ def jellyfin_info():
     sessions = jobs.jellyfin_sessions()
     busy, why, method = jobs.jellyfin_transcode_state()
     return {
-        "configured": bool(jobs.JELLYFIN_URL and jobs.JELLYFIN_KEY),
-        "url": jobs.JELLYFIN_URL or None,
+        "configured": bool(jobs.jf_url() and jobs.jf_key()),
+        "url": jobs.jf_url() or None,
         "method": method,
         "sessions": sessions,
         "transcoding": busy,
