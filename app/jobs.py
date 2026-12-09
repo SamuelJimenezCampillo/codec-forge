@@ -1,0 +1,2199 @@
+"""Cola de conversiones con HandBrakeCLI."""
+import errno
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import db, scanner
+
+LIBRARY_ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
+OUTPUT_ROOT = os.environ.get("OUTPUT_ROOT", "/output").rstrip("/")
+PRESETS_FILE = os.environ.get("PRESETS_FILE", "/presets/presets.json")
+HANDBRAKE = os.environ.get("HANDBRAKE_BIN", "HandBrakeCLI")
+FILE_UID = int(os.environ.get("FILE_UID", "0"))
+FILE_GID = int(os.environ.get("FILE_GID", "0"))
+LIBRARY_RW = os.environ.get("LIBRARY_RW", "/library").rstrip("/")
+ORIGINALS_NAME = os.environ.get("ORIGINALS_DIR", "_Originales")
+# 1 = al sustituir, el original se mueve a _Originales (se puede deshacer).
+# 0 = el original se BORRA definitivamente al sustituir (no ocupa espacio).
+KEEP_ORIGINALS = os.environ.get("KEEP_ORIGINALS", "0") == "1"
+HOST_PROC = os.environ.get("HOST_PROC", "/host/proc")
+JELLYFIN_PAUSE = os.environ.get("JELLYFIN_PAUSE", "1") == "1"
+JELLYFIN_PAUSE_AUDIO = os.environ.get("JELLYFIN_PAUSE_ON_AUDIO", "0") == "1"
+# suspend = congela HandBrakeCLI con SIGSTOP (conserva el progreso)
+# requeue = devuelve el trabajo a la cola (pierde lo avanzado)
+JELLYFIN_STOP = os.environ.get("JELLYFIN_STOP_ON_PLAYBACK", "suspend")
+TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+BASE_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "").rstrip("/")
+JELLYFIN_KEY = os.environ.get("JELLYFIN_API_KEY", "").strip()
+
+_state = {"pid": None, "job_id": None, "stop": False, "suspended": False}
+_lock = threading.Lock()
+
+
+def _set(**kw):
+    with _lock:
+        _state.update(kw)
+_presets_cache = {"mtime": None, "data": []}
+# perfiles importados desde la web: se guardan aparte y se fusionan con el
+# presets.json de la GUI en un fichero temporal que es el que usa HandBrakeCLI
+IMPORT_FILE = os.environ.get("PRESETS_IMPORT_FILE", "/data/presets-import.json")
+MERGED_FILE = os.environ.get("PRESETS_MERGED_FILE", "/data/presets-merged.json")
+_merge_cache = {"key": None}
+
+RE_PROGRESS = re.compile(r"([\d.]+)\s*%")
+RE_FPS = re.compile(r"([\d.]+)\s*fps")
+RE_ETA = re.compile(r"ETA\s+(?:(\d+)h)?(?:(\d+)m)?(\d+)s")
+
+
+# ---------------------------------------------------------------- sistema
+def _proc_age(pid):
+    """Segundos desde que arrancó el proceso (field 22 de /proc/PID/stat)."""
+    try:
+        with open(os.path.join(HOST_PROC, pid, "stat"), "rb") as fh:
+            stat = fh.read()
+        rest = stat.rsplit(b")", 1)[1].split()
+        starttime = int(rest[19])
+        with open(os.path.join(HOST_PROC, "uptime"), "r") as fh:
+            uptime = float(fh.read().split()[0])
+        return uptime - starttime / os.sysconf("SC_CLK_TCK")
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def jellyfin_sessions():
+    """Sesiones activas de Jellyfin vía API. None si no hay API configurada o falla."""
+    if not (JELLYFIN_URL and JELLYFIN_KEY):
+        return None
+    data = None
+    for headers in (
+        {"Authorization": f'MediaBrowser Token="{JELLYFIN_KEY}"', "Accept": "application/json"},
+        {"X-Emby-Token": JELLYFIN_KEY, "Accept": "application/json"},
+    ):
+        try:
+            req = urllib.request.Request(f"{JELLYFIN_URL}/Sessions", headers=headers)
+            with urllib.request.urlopen(req, timeout=8) as fh:
+                data = json.loads(fh.read() or b"[]")
+            break
+        except Exception:  # noqa: BLE001
+            continue
+    if data is None:
+        return None
+
+    out = []
+    for s in data if isinstance(data, list) else []:
+        np = s.get("NowPlayingItem") or {}
+        if not np:
+            continue
+        ti = s.get("TranscodingInfo") or {}
+        # IsVideoDirect/IsAudioDirect: True = copia sin recomprimir
+        v_dir = ti.get("IsVideoDirect")
+        a_dir = ti.get("IsAudioDirect")
+        out.append({
+            "user": s.get("UserName") or "",
+            "device": s.get("DeviceName") or "",
+            "client": s.get("Client") or "",
+            "title": np.get("Name") or np.get("SeriesName") or "",
+            "series": np.get("SeriesName") or "",
+            "type": np.get("Type") or "",
+            "position": (s.get("PlayState") or {}).get("PositionTicks") or 0,
+            "paused": bool((s.get("PlayState") or {}).get("IsPaused")),
+            "transcoding": bool(ti),
+            "video_transcode": bool(ti) and not bool(v_dir),
+            "audio_transcode": bool(ti) and not bool(a_dir),
+            "video_codec": ti.get("VideoCodec"),
+            "audio_codec": ti.get("AudioCodec"),
+            "hw": ti.get("HardwareAccelerationType") or None,
+        })
+    return out
+
+
+def _evaluate_jellyfin():
+    """Una sola consulta: estado + sesiones activas."""
+    sessions = jellyfin_sessions()
+    if sessions is None:
+        busy, why = jellyfin_transcoding()
+        return {"busy": busy, "why": why, "method": "proc", "sessions": None}
+    heavy = [s for s in sessions
+             if s["video_transcode"] or (JELLYFIN_PAUSE_AUDIO and s["audio_transcode"])]
+    why = None
+    if heavy:
+        s = heavy[0]
+        who = s["user"] or s["device"] or "alguien"
+        kind = "vídeo" if s["video_transcode"] else "solo audio"
+        extra = f" ({s['device']})" if s["device"] and s["user"] else ""
+        why = f"{who} está viendo «{s['title'][:60]}»{extra} · transcode de {kind}"
+    return {"busy": bool(heavy), "why": why, "method": "api", "sessions": sessions}
+
+
+def jellyfin_transcode_state():
+    """(transcodificando, motivo, método). API si está configurada; si no, /proc."""
+    st = _evaluate_jellyfin()
+    return st["busy"], st["why"], st["method"]
+
+
+def jellyfin_transcoding():
+    """¿Hay un ffmpeg de Jellyfin transcodificando? (lee /host/proc en solo lectura)."""
+    if not os.path.isdir(HOST_PROC):
+        return False, None
+    try:
+        pids = os.listdir(HOST_PROC)
+    except OSError:
+        return False, None
+    for pid in pids:
+        if not pid.isdigit():
+            continue
+        try:
+            with open(os.path.join(HOST_PROC, pid, "cmdline"), "rb") as fh:
+                raw = fh.read(4096)
+        except OSError:
+            continue
+        if b"jellyfin-ffmpeg" not in raw:
+            continue
+        argv0 = raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+        if not argv0.endswith("/jellyfin-ffmpeg/ffmpeg"):
+            continue  # el propio servidor jellyfin lleva esa ruta en --ffmpeg=
+        age = _proc_age(pid)
+        if age is not None and age < 8:
+            continue  # sondeos de metadatos recién lanzados
+        return True, f"pid {pid}"
+    return False, None
+
+
+def _nice(cmd):
+    pre = []
+    if shutil.which("ionice"):
+        pre += ["ionice", "-c", "3"]
+    if shutil.which("nice"):
+        pre = ["nice", "-n", "19"] + pre
+    return pre + cmd
+
+
+# ------------------------------------------------- proceso desacoplado
+# HandBrakeCLI se lanza como sesión propia (setsid) con la salida a un fichero,
+# así el encode sobrevive a que la app se reinicie o se actualice el código:
+# solo se pierde si se recrea el contenedor entero.
+LOGS_DIR = os.environ.get("LOGS_DIR", "/data/logs")
+
+
+def _job_files(job_id):
+    d = LOGS_DIR
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    return (os.path.join(d, "job-%d.log" % job_id),
+            os.path.join(d, "job-%d.exit" % job_id),
+            os.path.join(d, "job-%d.sh" % job_id))
+
+
+def _cancel_flag(job_id):
+    """Marca de cancelación: sobrevive a reinicios de la app (igual que el log)."""
+    return os.path.join(LOGS_DIR, "job-%d.canceled" % job_id)
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _signal_group(pid, sig):
+    """Señal a todo el grupo del trabajo (HandBrake es líder de su propia sesión)."""
+    if not pid:
+        return False
+    try:
+        os.killpg(int(pid), sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        try:
+            os.kill(int(pid), sig)
+            return True
+        except OSError:
+            return False
+
+
+def _pid_matches_job(pid, job_id):
+    """True si ese PID es de verdad el envoltorio de este trabajo."""
+    script = _job_files(job_id)[2]
+    try:
+        with open("/proc/%d/cmdline" % int(pid), "rb") as fh:
+            argv = [p.decode("utf-8", "replace") for p in fh.read().split(b"\0") if p]
+    except (OSError, TypeError, ValueError):
+        return False
+    return len(argv) >= 2 and argv[1] == script and argv[0].endswith("sh")
+
+
+def _find_pid(job_id):
+    """PID vivo del trabajo, buscando por su script en /proc (sobrevive a reinicios)."""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return None
+    for name in names:
+        if name.isdigit() and _pid_matches_job(name, job_id):
+            return int(name)
+    return None
+
+
+
+def notify(text, chat=None, token=None):
+    """Manda un mensaje por Telegram. Devuelve (ok, detalle)."""
+    tok = (token or TG_TOKEN).strip()
+    cid = (chat or TG_CHAT).strip()
+    if not (tok and cid):
+        return False, "sin token o sin chat configurado"
+    try:
+        data = urllib.parse.urlencode({
+            "chat_id": cid, "text": text[:3800],
+            "parse_mode": "HTML", "disable_web_page_preview": "true",
+        }).encode()
+        with urllib.request.urlopen(
+            f"https://api.telegram.org/bot{tok}/sendMessage", data=data, timeout=15
+        ) as fh:
+            resp = json.loads(fh.read() or b"{}")
+        if resp.get("ok"):
+            return True, None
+        return False, str(resp.get("description") or resp)[:200]
+    except urllib.error.HTTPError as e:
+        body = (e.read() or b"").decode("utf-8", "replace")
+        try:
+            desc = json.loads(body).get("description", body)
+        except json.JSONDecodeError:
+            desc = body
+        return False, f"HTTP {e.code}: {desc}"[:200]
+    except Exception as e:  # noqa: BLE001
+        return False, f"{type(e).__name__}: {e}"[:200]
+
+
+def notify_check():
+    """Valida token/chat: getMe + mensaje de prueba."""
+    out = {"configured": bool(TG_TOKEN and TG_CHAT), "chat": TG_CHAT or None}
+    if not TG_TOKEN:
+        out["error"] = "falta el token"
+        return out
+    try:
+        with urllib.request.urlopen(
+            f"https://api.telegram.org/bot{TG_TOKEN}/getMe", timeout=15
+        ) as fh:
+            me = json.loads(fh.read() or b"{}")
+        out["bot"] = (me.get("result") or {}).get("username")
+        out["bot_name"] = (me.get("result") or {}).get("first_name")
+    except Exception as e:  # noqa: BLE001
+        out["error"] = f"token inválido o sin red: {type(e).__name__}"
+        return out
+    ok, err = notify("🔔 <b>Prueba de notificación</b>\nCodec Forge usará este bot para avisarte.")
+    out["sent"] = ok
+    out["detail"] = err
+    return out
+
+
+# ---------------------------------------------------------------- presets
+def _encoder_codec(enc):
+    """Codec de vídeo de salida de un codificador de HandBrake."""
+    e = (enc or "").lower()
+    if "av1" in e:
+        return "av1"
+    if "265" in e or "hevc" in e:
+        return "hevc"
+    if "264" in e:
+        return "h264"
+    if "vp9" in e:
+        return "vp9"
+    return None
+
+
+def _read_json(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def imported_nodes():
+    """Perfiles importados (nodos hoja tal cual vienen de HandBrake)."""
+    d = _read_json(IMPORT_FILE)
+    if isinstance(d, list):
+        lst = d
+    elif isinstance(d, dict):
+        lst = d.get("PresetList") or []
+    else:
+        lst = []
+    return [p for p in lst if isinstance(p, dict) and p.get("PresetName")]
+
+
+def _write_merged():
+    """presets.json de la GUI + carpeta "Importados" → fichero que usa HandBrakeCLI."""
+    base = _read_json(PRESETS_FILE)
+    if isinstance(base, list):
+        base = {"PresetList": base}
+    if not isinstance(base, dict):
+        base = {"PresetList": []}
+    out = dict(base)
+    node = {"PresetName": "Importados", "Folder": True, "Type": "Misc",
+            "ChildrenArray": imported_nodes()}
+    out["PresetList"] = list(base.get("PresetList") or []) + [node]
+    tmp = MERGED_FILE + ".tmp"
+    os.makedirs(os.path.dirname(MERGED_FILE) or ".", exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    os.replace(tmp, MERGED_FILE)
+
+
+def presets_path():
+    """Fichero de perfiles efectivo: el de la GUI, o el fusionado si hay importados."""
+    if not os.path.exists(IMPORT_FILE) or not imported_nodes():
+        return PRESETS_FILE
+    try:
+        key = (os.path.getmtime(PRESETS_FILE), os.path.getmtime(IMPORT_FILE))
+    except OSError:
+        return PRESETS_FILE
+    if _merge_cache["key"] != key or not os.path.exists(MERGED_FILE):
+        _write_merged()
+        _merge_cache["key"] = key
+    return MERGED_FILE
+
+
+def import_presets(payload, replace=False):
+    """Importa perfiles de HandBrake. Acepta el JSON exportado entero, un perfil
+    suelto o una lista. Devuelve un resumen."""
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except json.JSONDecodeError as e:
+            return None, f"el fichero no es JSON válido: {e}"
+    if isinstance(payload, list):
+        nodes = payload
+    elif isinstance(payload, dict):
+        nodes = payload.get("PresetList") if "PresetList" in payload else [payload]
+    else:
+        return None, "formato no reconocido"
+
+    def leaves(node, out):
+        for p in node or []:
+            if not isinstance(p, dict):
+                continue
+            if p.get("Folder"):
+                leaves(p.get("ChildrenArray"), out)
+            else:
+                out.append(p)
+        return out
+
+    incoming = leaves(nodes, [])
+    if not incoming:
+        return None, "no hay perfiles en el fichero"
+
+    existing = [] if replace else imported_nodes()
+    by_name = {p.get("PresetName"): p for p in existing}
+    preexisting = set(by_name)
+    # nombres ya usados por los perfiles de la GUI (HandBrake -Z busca por nombre)
+    gui_names = set()
+    for p in load_presets():
+        if p["folder"] == "Importados":
+            continue
+        gui_names.add(p["name"])
+
+    added = updated = 0
+    skipped = []
+    for p in incoming:
+        name = str(p.get("PresetName") or "").strip()
+        if not name or not p.get("VideoEncoder"):
+            skipped.append(f"{name or '?'} (sin nombre o sin codificador)")
+            continue
+        if name in by_name:
+            # repetido dentro del mismo fichero: gana el último, sin contarlo dos veces
+            if name in preexisting:
+                updated += 1
+            by_name[name] = p
+            continue
+        if name in gui_names:
+            name = f"{name} (importado)"
+            p["PresetName"] = name
+        base = name
+        n = 1
+        while name in by_name:
+            name = f"{base} ({n})"
+            n += 1
+        p["PresetName"] = name
+        by_name[name] = p
+        added += 1
+
+    out = {"VersionMajor": 1, "VersionMinor": 0, "VersionMicro": 0,
+           "PresetList": list(by_name.values())}
+    tmp = IMPORT_FILE + ".tmp"
+    os.makedirs(os.path.dirname(IMPORT_FILE) or ".", exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    os.replace(tmp, IMPORT_FILE)
+    _merge_cache["key"] = None
+    _presets_cache["mtime"] = None
+    return {"added": added, "updated": updated, "skipped": skipped,
+            "total": len(by_name)}, None
+
+
+def clear_imported():
+    for path in (IMPORT_FILE, MERGED_FILE):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    _merge_cache["key"] = None
+    _presets_cache["mtime"] = None
+
+
+def load_presets():
+    path = presets_path()
+    try:
+        key = (os.path.getmtime(PRESETS_FILE),
+               os.path.getmtime(IMPORT_FILE) if os.path.exists(IMPORT_FILE) else 0)
+    except OSError:
+        return []
+    if _presets_cache["data"] and _presets_cache["mtime"] == key:
+        return _presets_cache["data"]
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return []
+
+    out = []
+
+    def kids(node):
+        return node.get("ChildrenArray") or node.get("PresetList") or []
+
+    def walk(node, path):
+        for p in kids(node):
+            if p.get("Folder"):
+                walk(p, path + [p.get("PresetName") or "?"])
+                continue
+            name = p.get("PresetName")
+            if not name:
+                continue
+            out.append({
+                "name": name,
+                "full": "/".join(path + [name]),
+                "folder": "/".join(path),
+                "encoder": p.get("VideoEncoder"),
+                "quality": p.get("VideoQualitySlider"),
+                "format": p.get("FileFormat") or "av_mkv",
+                "audio_langs": [str(x).strip().lower()
+                                for x in (p.get("AudioLanguageList") or [])],
+                "audio_encoder": ((p.get("AudioList") or [{}])[0] or {}).get("AudioEncoder"),
+                "audio_copy_mask": [str(x).lower() for x in (p.get("AudioCopyMask") or [])],
+                "audio_fallback": p.get("AudioEncoderFallback"),
+                "audio_bitrate": ((p.get("AudioList") or [{}])[0] or {}).get("AudioBitrate"),
+                "audio_mixdown": ((p.get("AudioList") or [{}])[0] or {}).get("AudioMixdown"),
+                "type": p.get("Type"),
+                "codec": _encoder_codec(p.get("VideoEncoder")),
+                "mine": bool(path) and path[0] == "My Presets",
+                # los importados se tratan como propios en la UI
+                "imported": bool(path) and path[0] == "Importados",
+            })
+
+    walk(data, [])
+    # los propios primero, luego los importados, luego el resto por carpeta
+    def rank(p):
+        if p["mine"]:
+            return 0
+        return 1 if p["imported"] else 2
+
+    out.sort(key=lambda x: (rank(x), x["folder"], x["name"]))
+    _presets_cache.update(mtime=key, data=out)
+    return out
+
+
+# ---------------------------------------------------------------- helpers
+def _update(conn, job_id, **fields):
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    conn.execute(f"UPDATE jobs SET {cols} WHERE id = ?", list(fields.values()) + [job_id])
+    conn.commit()
+
+
+LOCAL_WORKER = "local"
+
+
+def _next_queued(conn):
+    row = conn.execute(
+        "SELECT * FROM jobs WHERE status = 'queued' "
+        "AND COALESCE(worker, ?) = ? ORDER BY id LIMIT 1", (LOCAL_WORKER, LOCAL_WORKER)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def _unique_output(rel, ext):
+    base = os.path.splitext(rel)[0]
+    target = os.path.join(OUTPUT_ROOT, base)
+    n = 1
+    while os.path.exists(target + ext):
+        target = os.path.join(OUTPUT_ROOT, f"{base} ({n})")
+        n += 1
+    return target
+
+
+EXT_BY_FORMAT = {"av_mkv": ".mkv", "av_mp4": ".mp4", "av_webm": ".webm", "av_mp4_vob": ".mp4"}
+
+
+def _preset_ext(preset_full):
+    for p in load_presets():
+        if p["full"] == preset_full:
+            return EXT_BY_FORMAT.get((p.get("format") or "").lower(), ".mkv")
+    return ".mkv"
+
+
+def _fix_owner(path):
+    """Ajusta el propietario de la salida para que Jellyfin/el usuario puedan gestionarla."""
+    if not path or not FILE_UID:
+        return
+    try:
+        os.chown(path, FILE_UID, FILE_GID)
+        d = os.path.dirname(path)
+        while d.startswith(OUTPUT_ROOT) and len(d) > len(OUTPUT_ROOT):
+            os.chown(d, FILE_UID, FILE_GID)
+            d = os.path.dirname(d)
+    except OSError:
+        pass
+
+
+def _parse_eta(text):
+    m = RE_ETA.search(text)
+    if not m:
+        return None
+    h, mi, s = (int(x) if x else 0 for x in m.groups())
+    return h * 3600 + mi * 60 + s
+
+
+# ---------------------------------------------------------------- worker
+def start_worker():
+    if _state.get("thread"):
+        return
+    orphans = _recover()
+    t = threading.Thread(target=_loop, args=(orphans,), daemon=True,
+                         name="handbrake-worker")
+    _state["thread"] = t
+    t.start()
+
+
+def _recover():
+    """Reengancha los trabajos que siguen vivos tras reiniciar la app.
+
+    HandBrakeCLI corre en su propia sesión con la salida a un fichero, así que
+    actualizar el código (reiniciar la app) NO lo mata: aquí se recupera su PID y
+    se sigue leyendo el log. Solo se marca error si el proceso ya no existe.
+    """
+    vivos = []
+    try:
+        conn = db.connect()
+        rows = conn.execute("SELECT * FROM jobs WHERE status='running'").fetchall()
+        for row in rows:
+            job = dict(row)
+            if (job.get("worker") or LOCAL_WORKER) != LOCAL_WORKER:
+                # corre en otra máquina: su proceso no está aquí, así que no hay
+                # nada que reenganchar ni que dar por muerto. Lo vigila _reap_stale
+                # con los latidos de esa máquina.
+                continue
+            cand = job.get("pid")
+            pid = int(cand) if cand and _pid_matches_job(cand, job["id"]) else None
+            if not pid:
+                pid = _find_pid(job["id"])
+            _log, exit_path, _script = _job_files(job["id"])
+            if pid:
+                _update(conn, job["id"], pid=pid,
+                        message="reenganchado tras reiniciar la app")
+                vivos.append((job, pid))
+            elif os.path.exists(exit_path) or os.path.exists(_cancel_flag(job["id"])):
+                # terminó (o lo cancelaron) mientras la app estaba caída
+                vivos.append((job, None))
+            else:
+                _update(conn, job["id"], status="error", finished=time.time(),
+                        message="interrumpido: el proceso de HandBrake ya no existe")
+        conn.commit()
+        conn.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return vivos
+
+
+def _loop(orphans=()):
+    for job, pid in orphans:
+        try:
+            _watch(job["id"], job, pid, job.get("out_path"), "")
+        except Exception:  # noqa: BLE001
+            pass
+    while True:
+        job = None
+        try:
+            _reap_stale()
+            conn = db.connect()
+            job = _next_queued(conn)
+            conn.close()
+            if not job:
+                _set(paused=None)
+                time.sleep(2)
+                continue
+            if JELLYFIN_PAUSE:
+                busy, why, _m = jellyfin_transcode_state()
+                if busy:
+                    _set(paused=f"Jellyfin transcodificando — {why}")
+                    time.sleep(15)
+                    continue
+            _set(paused=None)
+            _run(job)
+        except Exception as e:  # noqa: BLE001
+            time.sleep(3)
+            if not job:
+                continue
+            try:
+                conn = db.connect()
+                _update(conn, job["id"], status="error", finished=time.time(),
+                        message=f"{type(e).__name__}: {e}")
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _preset_audio_cfg(preset_full):
+    """Ficha del preset (idiomas, encoder, mask, fallback...) o {} si no existe."""
+    for p in load_presets():
+        if p["full"] == preset_full:
+            return p
+    return {}
+
+
+def _audio_bitrate_estimate(path, idx, packets=600):
+    """Bitrate medio (kbps) muestreando paquetes: en MKV casi nunca hay bit_rate."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:%d" % idx,
+             "-read_intervals", "%%+#%d" % packets,
+             "-show_entries", "packet=size,duration_time", "-of", "json", path],
+            capture_output=True, text=True, timeout=120,
+        )
+        pk = json.loads(r.stdout or "{}").get("packets") or []
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return None
+    size = dur = 0.0
+    for s in pk:
+        try:
+            size += float(s.get("size") or 0)
+            dur += float(s.get("duration_time") or 0)
+        except (TypeError, ValueError):
+            continue
+    if dur <= 0 or size <= 0:
+        return None
+    return int(size * 8 / dur / 1000)
+
+
+def _audio_tracks(path):
+    """Pistas de audio en orden: n (1-based), idioma, canales, códec y kbps.
+
+    Devuelve None si ffprobe no pudo leer el fichero.
+    """
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a",
+             "-show_entries",
+             "stream=index,codec_type,codec_name,channels,bit_rate:stream_tags=language,BPS",
+             "-of", "json", path],
+            capture_output=True, text=True, timeout=90,
+        )
+        data = json.loads(r.stdout or "{}")
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return None
+    tracks = []
+    for s in data.get("streams", []):
+        if s.get("codec_type") not in (None, "audio"):
+            continue
+        tags = s.get("tags") or {}
+        lang = (tags.get("language") or "").strip().lower()
+        lang = _LANG_ALIAS.get(lang, lang) or "und"
+        br = None
+        for raw in (s.get("bit_rate"), tags.get("BPS"), tags.get("BPS-eng")):
+            try:
+                val = int(float(raw))
+            except (TypeError, ValueError):
+                continue
+            if val > 0:
+                br = int(val / 1000)
+                break
+        tracks.append({
+            "n": len(tracks) + 1,
+            "lang": lang,
+            "channels": int(s.get("channels") or 0),
+            "codec": (s.get("codec_name") or "").lower(),
+            "br": br,
+        })
+    return tracks
+
+
+def _audio_plan(path, preset_full):
+    """Argumentos de audio para HandBrakeCLI + nota para la cola.
+
+    Dos decisiones, ambas para no perder audio:
+    1. Qué idiomas: los del preset que existan en el fichero; si no hay ninguno,
+       los que tenga (o 'any' si están sin etiqueta). El filtro del preset, solo,
+       deja la salida muda sin avisar.
+    2. Qué pista de cada idioma: la MÁS LIGERA (entre las del máximo número de
+       canales de ese idioma, para no cambiar un 5.1 por un 2.0). HandBrake coge
+       por su cuenta la primera, que suele ser la más pesada.
+    """
+    tracks = _audio_tracks(path)
+    if not tracks:
+        return [], ""
+    cfg = _preset_audio_cfg(preset_full)
+    preset_langs = cfg.get("audio_langs") or []
+    if not preset_langs:
+        return [], ""          # preset sin filtro de idioma: no tocamos nada
+
+    present = [t["lang"] for t in tracks if t["lang"] != "und"]
+    keep = [l for l in preset_langs if l in present]
+    if not keep:
+        keep = sorted(set(present)) or ["und"]
+
+    chosen, first = [], []
+    for lang in keep:
+        cand = [t for t in tracks if t["lang"] == lang]
+        if not cand:
+            continue
+        first.append(min(cand, key=lambda t: t["n"]))
+        top = max(t["channels"] for t in cand)
+        cand = [t for t in cand if t["channels"] == top]
+        for t in cand:
+            if t["br"] is None:
+                est = _audio_bitrate_estimate(path, t["n"] - 1)
+                if est:
+                    t["br"] = est
+        chosen.append(min(cand, key=lambda t: (t["br"] or 10 ** 9, t["n"])))
+    if not chosen:
+        return [], ""
+
+    first_idx = [t["n"] for t in sorted(first, key=lambda t: t["n"])]
+    idx = [t["n"] for t in sorted(chosen, key=lambda t: t["n"])]
+    lang_arg = ",".join(keep) if keep != ["und"] else "any"
+
+    if idx == first_idx:
+        # la elección coincide con la de HandBrake: dejamos que el preset mande
+        note = ""
+        if not (set(keep) & set(preset_langs)):
+            note = " (audio en %s, fuera de la lista del preset)" % lang_arg
+        return ["--audio-lang-list", lang_arg], note
+
+    # elegimos pistas concretas: hay que repetir el encoder del preset, porque
+    # --audio descarta sus ajustes de audio (y sin esto saldría mp3 160)
+    args = ["--audio", ",".join(str(i) for i in idx)]
+    enc = (cfg.get("audio_encoder") or "").lower()
+    mask = [m.split(":", 1)[1] for m in (cfg.get("audio_copy_mask") or []) if ":" in m]
+    if enc == "copy" and mask:
+        args += ["-E", "copy", "--audio-copy-mask", ",".join(mask)]
+        if cfg.get("audio_fallback"):
+            args += ["--audio-fallback", cfg["audio_fallback"]]
+    elif enc:
+        args += ["-E", enc]
+    if cfg.get("audio_bitrate"):
+        args += ["-B", str(int(cfg["audio_bitrate"]))]
+    if cfg.get("audio_mixdown"):
+        args += ["--mixdown", cfg["audio_mixdown"]]
+
+    desc = ", ".join(
+        "%s: pista %d (%s %s%s)" % (
+            t["lang"], t["n"], t["codec"],
+            ("%d kbps" % t["br"]) if t["br"] else "bitrate ?",
+            "" if t["channels"] in (0, 2) else " %dch" % t["channels"],
+        )
+        for t in sorted(chosen, key=lambda t: t["n"])
+    )
+    return args, " (audio más ligero — %s)" % desc
+
+
+# ISO 639-1 -> 639-2/B: HandBrake compara con los códigos B, así que una pista
+# etiquetada "es" o "ja" nunca casa con el "spa"/"jpn" de AudioLanguageList.
+_LANG_ALIAS = {
+    "en": "eng", "es": "spa", "ja": "jpn", "fr": "fre", "de": "ger", "it": "ita",
+    "pt": "por", "ru": "rus", "ko": "kor", "zh": "chi", "ca": "cat", "pl": "pol",
+    "nl": "dut", "sv": "swe", "no": "nor", "nb": "nob", "da": "dan", "fi": "fin",
+    "ar": "ara", "hi": "hin", "tr": "tur", "he": "heb", "el": "gre", "cs": "cze",
+}
+
+
+def _expected_codec(preset_full):
+    for p in load_presets():
+        if p["full"] == preset_full:
+            enc = (p.get("encoder") or "").lower()
+            if "av1" in enc:
+                return "av1"
+            if "265" in enc or "hevc" in enc:
+                return "hevc"
+            if "264" in enc:
+                return "h264"
+            if "vp9" in enc:
+                return "vp9"
+    return None
+
+
+def _probe(path):
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-of", "json", "-show_format", "-show_streams", path],
+        capture_output=True, text=True, timeout=180,
+    )
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or "ffprobe error").strip().splitlines()[-1][:200])
+    return json.loads(r.stdout or "{}")
+
+
+def _vstream(data):
+    for s in data.get("streams", []):
+        if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic"):
+            return s
+    return None
+
+
+def _astreams(data):
+    return [s for s in data.get("streams", []) if s.get("codec_type") == "audio"]
+
+
+# Mensajes del muxer "null" que NO indican un problema del fichero: ffmpeg
+# redondea los DTS al remuxar y repite valores con fps fraccionarios (23,976).
+_RUIDO_MUXER = (
+    "non monotonically increasing dts to muxer",
+    "Application provided invalid",
+    "Last message repeated",
+)
+
+
+def _decodes_clean(path, seconds=15):
+    """Decodifica N segundos y descarta el ruido de marcas de tiempo del muxer."""
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", path, "-t", str(seconds), "-f", "null", "-"],
+            capture_output=True, text=True, timeout=1800,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "timeout al decodificar"
+    lineas = [l for l in (r.stderr or "").splitlines()
+              if l.strip() and not any(x in l for x in _RUIDO_MUXER)]
+    if lineas:
+        return False, lineas[0][:160]
+    if r.returncode != 0:
+        return False, f"ffmpeg terminó con código {r.returncode}"
+    return True, f"{seconds} s decodificados limpios"
+
+
+def _timestamps_ok(path, packets=3000):
+    """Los DTS del vídeo deben crecer siempre (ni repetidos ni hacia atrás)."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "packet=dts_time", "-of", "csv=p=0",
+             "-read_intervals", f"%+#{packets}", path],
+            capture_output=True, text=True, timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    vals = []
+    for tok in (r.stdout or "").split():
+        try:
+            vals.append(float(tok.strip().rstrip(",")))
+        except ValueError:
+            continue
+    if len(vals) < 10:
+        return None, "no se pudieron leer las marcas de tiempo"
+    dup = sum(1 for a, b in zip(vals, vals[1:]) if b == a)
+    back = sum(1 for a, b in zip(vals, vals[1:]) if b < a)
+    if dup or back:
+        return False, f"{dup} repetidos y {back} retrocesos en {len(vals)} paquetes"
+    return True, f"{len(vals)} paquetes en orden"
+
+
+def _fmt_bytes(n):
+    n = float(n or 0)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            return f"{n:.0f} {u}" if u in ("B", "KB") else f"{n:.2f} {u}"
+        n /= 1024
+    return f"{n:.2f} TB"
+
+
+def _fmt_dur(sec):
+    sec = float(sec or 0)
+    if sec < 60:
+        return f"{sec:.0f} s"
+    if sec < 3600:
+        return f"{sec / 60:.1f} min"
+    return f"{sec / 3600:.2f} h"
+
+
+def verify_output(src, out, preset_full):
+    """Comprobaciones baratas tras convertir: estructura, duración, pistas y decodificación."""
+    checks = []
+
+    def add(label, ok, detail=""):
+        checks.append({"label": label, "ok": bool(ok), "detail": detail})
+
+    if not out or not os.path.exists(out):
+        add("Fichero generado", False, "no existe la salida")
+        return checks
+    add("Fichero generado", True, _fmt_bytes(os.path.getsize(out)))
+
+    try:
+        dsrc = _probe(src)
+        dout = _probe(out)
+    except Exception as e:  # noqa: BLE001
+        add("ffprobe", False, str(e)[:160])
+        return checks
+    add("ffprobe", True, "cabecera legible")
+
+    vout, vsrc = _vstream(dout), _vstream(dsrc)
+    add("Pista de vídeo", vout is not None,
+        f'{vout.get("codec_name")} {vout.get("width")}x{vout.get("height")}' if vout else "sin vídeo")
+
+    expected = _expected_codec(preset_full)
+    if vout and expected:
+        add(f"Codec esperado ({expected})", (vout.get("codec_name") or "") == expected,
+            vout.get("codec_name") or "?")
+
+    try:
+        dur_src = float(dsrc.get("format", {}).get("duration") or 0)
+        dur_out = float(dout.get("format", {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        dur_src = dur_out = 0
+    if dur_src and dur_out:
+        diff = abs(dur_src - dur_out)
+        add("Duración", diff <= max(3.0, dur_src * 0.01),
+            f"{_fmt_dur(dur_src)} → {_fmt_dur(dur_out)} (dif. {diff:.1f}s)")
+
+    a_src, a_out = _astreams(dsrc), _astreams(dout)
+    if a_src:
+        add("Audio", len(a_out) > 0,
+            f'{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original')
+    else:
+        add("Audio", True, "el original no tenía audio")
+
+    ok_dec, detail = _decodes_clean(out)
+    add("Decodifica sin errores", ok_dec, detail or "15 s decodificados limpios")
+
+    ok_ts, det_ts = _timestamps_ok(out)
+    if ok_ts is not None:
+        add("Marcas de tiempo", ok_ts, det_ts)
+
+    src_size = os.path.getsize(src) if os.path.exists(src) else 0
+    out_size = os.path.getsize(out)
+    if src_size:
+        saved = (1 - out_size / src_size) * 100
+        add("Ahorro de espacio", out_size <= src_size * 1.05,
+            f"{_fmt_bytes(src_size)} → {_fmt_bytes(out_size)} ({saved:+.0f}%)")
+
+    return checks
+
+
+def compute_ssim(src, out, seconds=60):
+    """Compara los primeros N segundos original vs salida. 1.0 = idéntico."""
+    d = _probe(src)
+    v = _vstream(d)
+    if not v:
+        raise RuntimeError("el original no tiene pista de vídeo")
+    w, h = v["width"], v["height"]
+    lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format=yuv420p[a];"
+             f"[1:v]scale={w}:{h}:flags=bicubic,format=yuv420p[b];[a][b]ssim")
+    r = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostats", "-t", str(seconds), "-i", src,
+         "-t", str(seconds), "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
+        capture_output=True, text=True, timeout=3600,
+    )
+    m = re.findall(r"All:([\d.]+)", r.stderr or "")
+    if not m:
+        raise RuntimeError("SSIM no disponible: " + (r.stderr or "")[-160:])
+    return float(m[-1])
+
+
+def request_ssim(job_id):
+    conn = db.connect()
+    row = conn.execute(
+        "SELECT * FROM jobs WHERE id = ? AND status = 'done'", (job_id,)
+    ).fetchone()
+    conn.close()
+    if not row:
+        return False, "solo se puede analizar un trabajo terminado"
+    with _lock:
+        if _state.get("job_id"):
+            return False, "hay una conversión en curso"
+        if _state.get("ssim_running"):
+            return False, "ya hay un análisis en curso"
+        _state["ssim_running"] = True
+
+    job = dict(row)
+
+    def work():
+        try:
+            val = compute_ssim(job["path"], job["out_path"])
+            c = db.connect()
+            _update(c, job_id, ssim=val, ssim_at=time.time())
+            c.close()
+        except Exception as e:  # noqa: BLE001
+            c = db.connect()
+            _update(c, job_id, message=f"SSIM: {type(e).__name__}: {e}"[:200])
+            c.close()
+        finally:
+            with _lock:
+                _state["ssim_running"] = False
+
+    threading.Thread(target=work, daemon=True, name="ssim").start()
+    return True, None
+
+
+def _mark_paused():
+    """Anota el inicio de la pausa en curso (no llamar con el lock cogido)."""
+    with _lock:
+        if not _state.get("pause_since"):
+            _state["pause_since"] = time.time()
+
+
+def _mark_resumed():
+    """Acumula los segundos de la pausa que acaba de terminar."""
+    with _lock:
+        t0 = _state.get("pause_since")
+        if t0:
+            _state["paused_total"] = (_state.get("paused_total") or 0.0) + (time.time() - t0)
+            _state["pause_since"] = None
+
+
+def _paused_seconds():
+    """Segundos totales en pausa del trabajo en curso (incluye la pausa abierta)."""
+    with _lock:
+        total = _state.get("paused_total") or 0.0
+        t0 = _state.get("pause_since")
+    if t0:
+        total += time.time() - t0
+    return max(0.0, total)
+
+
+def _pid_suspended(pid):
+    """True si el proceso está detenido (SIGSTOP), leyendo su estado de /proc."""
+    try:
+        with open("/proc/%d/stat" % int(pid), "rb") as fh:
+            stat = fh.read()
+        return stat.rsplit(b")", 1)[1].split()[0:1] == [b"T"]
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _pause_monitor(pid, job_id):
+    """Congela/reanuda HandBrakeCLI por pausa manual o por transcodificación de Jellyfin.
+
+    SIGSTOP no pierde el progreso: el proceso sigue en memoria y continúa al
+    recibir SIGCONT. Se trabaja con el PID y su grupo (no con el objeto Popen)
+    para poder reengancharse después de reiniciar la app.
+    """
+    conn = db.connect()
+    try:
+        while _pid_alive(pid):
+            with _lock:
+                manual = bool(_state.get("manual"))
+            auto, why = False, None
+            if JELLYFIN_PAUSE and JELLYFIN_STOP == "suspend":
+                cache = jellyfin_state(6)
+                auto, why = cache["busy"], cache["why"]
+            want = manual or auto
+            with _lock:
+                suspended = bool(_state.get("suspended"))
+                _state["manual"] = manual
+
+            if want and not suspended:
+                if not _signal_group(pid, signal.SIGSTOP):
+                    break
+                _mark_paused()
+                if manual and auto:
+                    motivo = "pausado por ti (Jellyfin también transcodifica)"
+                    banner = "pausa manual"
+                elif manual:
+                    motivo = "⏸ pausado por ti"
+                    banner = "pausa manual"
+                else:
+                    motivo = f"⏸ pausado: Jellyfin transcodificando — {why}"
+                    banner = f"Jellyfin transcodificando — {why}"
+                _set(suspended=True, paused=banner)
+                _update(conn, job_id, message=motivo[:250])
+                if not manual:
+                    notify(f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.")
+            elif not want and suspended:
+                if not _signal_group(pid, signal.SIGCONT):
+                    break
+                _mark_resumed()
+                _set(suspended=False, paused=None)
+                _update(conn, job_id, message="▶ reanudado")
+                if not auto:
+                    notify("▶️ <b>Conversión reanudada</b>")
+            time.sleep(2)
+    finally:
+        if _state.get("suspended"):
+            _signal_group(pid, signal.SIGCONT)
+            _mark_resumed()
+            _set(suspended=False, paused=None, manual=False)
+        conn.close()
+
+
+def pause(job_id):
+    """Pausa manual: SIGSTOP si es local, bandera si el trabajo está en otra máquina."""
+    conn = db.connect()
+    row = conn.execute("SELECT id, status, worker FROM jobs WHERE id = ?",
+                       (job_id,)).fetchone()
+    if not row:
+        conn.close()
+        return False, "no existe ese trabajo"
+    job = dict(row)
+    if job["status"] != "running":
+        conn.close()
+        return False, "ese trabajo no está en ejecución"
+    if (job.get("worker") or LOCAL_WORKER) != LOCAL_WORKER:
+        _update(conn, job_id, pause_requested=1,
+                message="⏸ pausa pedida a %s" % job["worker"])
+        conn.close()
+        return True, None
+    conn.close()
+    with _lock:
+        if _state.get("job_id") != job_id or not _state.get("pid"):
+            return False, "ese trabajo no está en ejecución"
+        _state["manual"] = True
+        pid = _state["pid"]
+        if not _state.get("suspended"):
+            if not _signal_group(pid, signal.SIGSTOP):
+                return False, "el proceso ya no existe"
+            _state["suspended"] = True
+            _state["paused"] = "pausa manual"
+    _mark_paused()
+    conn = db.connect()
+    _update(conn, job_id, message="⏸ pausado por ti")
+    conn.close()
+    return True, None
+
+
+def resume(job_id):
+    """Reanuda el trabajo pausado (SIGCONT o bandera, según dónde corra)."""
+    conn = db.connect()
+    row = conn.execute("SELECT id, status, worker FROM jobs WHERE id = ?",
+                       (job_id,)).fetchone()
+    if row:
+        job = dict(row)
+        if (job.get("worker") or LOCAL_WORKER) != LOCAL_WORKER and \
+                job["status"] == "running":
+            _update(conn, job_id, pause_requested=0,
+                    message="▶ reanudando en %s" % job["worker"])
+            conn.close()
+            return True, None
+    conn.close()
+    with _lock:
+        if _state.get("job_id") != job_id or not _state.get("pid"):
+            return False, "ese trabajo no está en ejecución"
+        pid = _state["pid"]
+    if JELLYFIN_PAUSE and JELLYFIN_STOP == "suspend":
+        cache = jellyfin_state(2)
+        if cache["busy"]:
+            return False, f'no se puede reanudar: {cache["why"]}'
+    with _lock:
+        _state["manual"] = False
+        if _state.get("suspended"):
+            if not _signal_group(pid, signal.SIGCONT):
+                return False, "el proceso ya no existe"
+            _state["suspended"] = False
+            _state["paused"] = None
+    _mark_resumed()
+    conn = db.connect()
+    _update(conn, job_id, message="▶ reanudado")
+    conn.close()
+    return True, None
+
+
+def _build_cmd(job):
+    """(argv, ruta_salida, nota) de un trabajo: preset + plan de audio resueltos."""
+    ext = _preset_ext(job["preset_full"] or "")
+    out_base = _unique_output(job["rel"], ext)
+    os.makedirs(os.path.dirname(out_base) or OUTPUT_ROOT, exist_ok=True)
+    cmd = [
+        HANDBRAKE,
+        "-i", job["path"],
+        "-o", out_base + ext,
+        "--preset-import-file", presets_path(),
+        "--preset", job["preset"],
+        "--no-markers",
+    ]
+    audio_args, note = _audio_plan(job["path"], job["preset_full"] or "")
+    cmd += audio_args
+    return cmd, out_base + ext, note
+
+
+def _run(job):
+    """Prepara y lanza la conversión en un proceso desacoplado de la app."""
+    job_id = job["id"]
+    cmd, out_path, note = _build_cmd(job)
+    ext = os.path.splitext(out_path)[1]
+    out_base = os.path.splitext(out_path)[0]
+
+    log_path, exit_path, script_path = _job_files(job_id)
+    for p in (log_path, exit_path, _cancel_flag(job_id)):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    # El script deja el código de salida en disco: así el resultado se conoce
+    # aunque la app se haya reiniciado mientras el encode seguía en marcha.
+    with open(script_path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\n")
+        fh.write(shlex.join(_nice(cmd)) + "\n")
+        fh.write("echo $? > %s\n" % shlex.quote(exit_path))
+
+    conn = db.connect()
+    try:
+        logf = open(log_path, "wb")
+        proc = subprocess.Popen(
+            ["/bin/sh", script_path], stdout=logf, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True,
+        )
+    except OSError as e:
+        _update(conn, job_id, status="error", finished=time.time(),
+                message=f"no se pudo arrancar HandBrakeCLI: {type(e).__name__}: {e}"[:200])
+        conn.close()
+        return
+
+    _update(conn, job_id, status="running", started=time.time(), progress=0.0,
+            out_path=out_path, pid=proc.pid, fps=None, eta=None,
+            message="arrancando HandBrakeCLI", cancel_requested=0)
+    conn.commit()
+    conn.close()
+    _watch(job_id, job, proc.pid, out_path, note)
+
+
+def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
+    """Sigue el log del trabajo (progreso, fps, ETA) y devuelve el código de salida.
+
+    Lee el fichero en vez del pipe: HandBrake escribe con \r sin \n y el proceso
+    ya no es hijo de la app, así que hay que poder reanudar la lectura.
+    """
+    pos = 0
+    buf = ""
+    grace = 0
+    last_save = 0.0
+    last_jf_check = time.time()
+
+    def parse(line):
+        nonlocal last_save
+        keep(line[:300])
+        m = RE_PROGRESS.search(line)
+        if not (m and "Encoding:" in line):
+            return
+        now = time.time()
+        if now - last_save < 2:
+            return
+        fps = RE_FPS.search(line)
+        try:
+            _update(conn, job_id, progress=min(100.0, float(m.group(1))),
+                    fps=float(fps.group(1)) if fps else None,
+                    eta=_parse_eta(line), message=line[:200])
+        except Exception:  # noqa: BLE001
+            pass
+        last_save = now
+
+    while True:
+        try:
+            size = os.path.getsize(log_path)
+        except OSError:
+            size = 0
+        if size > pos:
+            try:
+                with open(log_path, "rb") as fh:
+                    fh.seek(pos)
+                    chunk = fh.read(size - pos)
+                pos = size
+            except OSError:
+                chunk = b""
+            for ch in chunk.decode("utf-8", "replace"):
+                if ch in ("\r", "\n"):
+                    line = buf.strip()
+                    buf = ""
+                    if line:
+                        parse(line)
+                else:
+                    buf += ch
+                    if len(buf) > 4000:
+                        buf = buf[-2000:]
+
+        if os.path.exists(exit_path):
+            time.sleep(0.2)          # que el wrapper acabe de escribir el log
+            try:
+                with open(exit_path, "r", encoding="utf-8", errors="replace") as fh:
+                    txt = fh.read().strip()
+            except OSError:
+                txt = ""
+            try:
+                return int(txt)
+            except ValueError:
+                return None
+
+        if os.path.exists(_cancel_flag(job_id)):
+            return None
+
+        if JELLYFIN_STOP == "requeue" and time.time() - last_jf_check > 60:
+            last_jf_check = time.time()
+            busy, _why, _m = jellyfin_transcode_state()
+            if busy:
+                _set(jf_interrupt=True, stop=True)
+                _signal_group(pid, signal.SIGTERM)
+
+        if _pid_alive(pid):
+            grace = 0
+        else:
+            grace += 1
+            if grace > 20:           # 10 s muerto y sin código: se da por fallido
+                return None
+        time.sleep(0.5)
+
+
+def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt, pausado):
+    """Cierra un trabajo: éxito con verificación, cancelado, reencolado o error."""
+    job_id = job["id"]
+    out_base = os.path.splitext(out_path or "")[0]
+    if rc == 0 and not canceled:
+        final = out_path if out_path and os.path.exists(out_path) else None
+        try:
+            size = os.path.getsize(final) if final else None
+        except OSError:
+            size = None
+        _fix_owner(final)
+        try:
+            checks = verify_output(job["path"], final, job["preset_full"] or "")
+        except Exception as e:  # noqa: BLE001
+            checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
+        ok = bool(checks) and all(c["ok"] for c in checks)
+        _update(conn, job["id"], status="done", progress=100.0, finished=time.time(),
+                out_path=final or out_base, out_size=size, eta=0, paused_sec=pausado,
+                verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
+                message=("completado y verificado" if ok else "completado, revisar") + note,
+                log="\n".join(log_lines[-25:]))
+        notify(_done_message(job, size, ok, checks))
+        # indexa el fichero nuevo para que aparezca en la biblioteca
+        try:
+            scanner.scan(force=False)
+        except Exception:  # noqa: BLE001
+            pass
+    elif canceled and jf_interrupt:
+        for suffix in ("", ".mkv", ".mp4", ".m4v", ".webm"):
+            try:
+                if os.path.exists(out_base + suffix):
+                    os.remove(out_base + suffix)
+            except OSError:
+                pass
+        _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
+                started=None, out_path=None,
+                message="reencolado: Jellyfin empezó a transcodificar")
+        notify(f"⏸ <b>Conversión pausada</b>\nJellyfin está transcodificando, así que "
+               f"<i>{job['name'][:80]}</i> vuelve a la cola.")
+    elif canceled:
+        _update(conn, job["id"], status="canceled", finished=time.time(), paused_sec=pausado,
+                message="cancelado por el usuario", log="\n".join(log_lines[-15:]))
+        for suffix in ("", ".mkv", ".mp4", ".m4v", ".webm"):
+            try:
+                if os.path.exists(out_base + suffix):
+                    os.remove(out_base + suffix)
+            except OSError:
+                pass
+    else:
+        _update(conn, job["id"], status="error", finished=time.time(), paused_sec=pausado,
+                message=f"HandBrake salió con código {rc}",
+                log="\n".join(log_lines[-25:]))
+        notify(f"❌ <b>Error al convertir</b>\n<i>{job['name'][:80]}</i>\n"
+               f"código {rc}: {(log_lines[-1] if log_lines else '')[:150]}")
+    try:
+        os.remove(_cancel_flag(job["id"]))
+    except OSError:
+        pass
+    conn.close()
+
+
+def _watch(job_id, job, pid, out_path, note=""):
+    """Vigila un trabajo ya lanzado y lo cierra cuando HandBrake termina.
+
+    Sirve tanto para el arranque normal como para reengancharse tras reiniciar
+    la app (el proceso de HandBrake sigue vivo en su propia sesión).
+    """
+    log_path, exit_path, _script = _job_files(job_id)
+    conn = db.connect()
+    log_lines = []
+
+    def keep(line):
+        if not line:
+            return
+        log_lines.append(line)
+        if len(log_lines) > 60:
+            del log_lines[-60:]
+
+    suspended = _pid_suspended(pid) if pid else False
+    with _lock:
+        _state.update(pid=pid, job_id=job_id, stop=False, suspended=suspended,
+                      manual=suspended, paused=("pausa manual" if suspended else None),
+                      paused_total=float(job.get("paused_sec") or 0.0),
+                      pause_since=(time.time() if suspended else None),
+                      jf_interrupt=False)
+    if suspended:
+        _update(conn, job_id, message="⏸ pausado por ti (recuperado tras reinicio)")
+    if pid:
+        threading.Thread(target=_pause_monitor, args=(pid, job_id),
+                         daemon=True, name="pause-monitor").start()
+
+    rc = _tail_log(job_id, pid, log_path, exit_path, conn, keep)
+    with _lock:
+        _state.update(pid=None, job_id=None)
+
+    canceled = _state.get("stop") or os.path.exists(_cancel_flag(job_id))
+    pausado = round(_paused_seconds(), 1)
+    _close_job(conn, job, rc, out_path, note, log_lines, canceled,
+               bool(_state.get("jf_interrupt")), pausado)
+
+
+def _elapsed(job):
+    """Segundos de reloj desde que arrancó hasta que terminó."""
+    st = job.get("started")
+    if not st:
+        return 0.0
+    fin = job.get("finished") or time.time()
+    try:
+        return max(0.0, float(fin) - float(st))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _done_message(job, size, ok, checks):
+    src_size = job.get("size") or 0
+    saved = f" ({100 * (1 - size / src_size):.0f}%)" if src_size and size else ""
+    head = "✅ <b>Conversión terminada</b>" if ok else "⚠️ <b>Conversión terminada, revisar</b>"
+    lines = [head, f"<i>{job['name'][:90]}</i>"]
+    if size and src_size:
+        lines.append(f"{_fmt_bytes(src_size)} → {_fmt_bytes(size)}{saved}")
+    elif size:
+        lines.append(_fmt_bytes(size))
+    bad = [c for c in checks if not c["ok"]]
+    if bad:
+        lines.append("✗ " + "; ".join(f'{c["label"]}: {c["detail"]}' for c in bad)[:300])
+    seg = _elapsed(job)
+    if seg:
+        pausa = float(job.get("paused_sec") or 0)
+        efectivo = max(0.0, seg - pausa)
+        linea = f"⏱ Reloj {_fmt_dur(seg)} · efectivo {_fmt_dur(efectivo)}"
+        if job.get("duration"):
+            linea += f" ({efectivo / job['duration']:.2f}× la duración del vídeo)"
+        if pausa >= 60:
+            linea += f" · {_fmt_dur(pausa)} en pausa"
+        lines.append(linea)
+    if BASE_URL:
+        lines.append(f'<a href="{BASE_URL}?v=queue">Abrir la cola</a>')
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- api helpers
+def enqueue(paths, preset, worker=LOCAL_WORKER):
+    presets = {p["full"]: p for p in load_presets()}
+    if preset not in presets:
+        raise ValueError("perfil desconocido")
+    leaf = presets[preset]["name"]
+
+    conn = db.connect()
+    created = []
+    now = time.time()
+    for p in paths:
+        if not p.startswith(LIBRARY_ROOT + "/"):
+            continue
+        dup = conn.execute(
+            "SELECT id FROM jobs WHERE path = ? AND status IN ('queued','running')", (p,)
+        ).fetchone()
+        if dup:
+            continue
+        row = conn.execute("SELECT name, size, duration FROM files WHERE path = ?", (p,)).fetchone()
+        name = row["name"] if row else os.path.basename(p)
+        size = row["size"] if row else None
+        dur = row["duration"] if row else None
+        rel = p[len(LIBRARY_ROOT) + 1:]
+        cur = conn.execute(
+            "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
+            " status, created, worker) VALUES (?,?,?,?,?,?,?,'queued',?,?)",
+            (p, rel, name, size, dur, leaf, preset, now, worker or LOCAL_WORKER),
+        )
+        created.append(cur.lastrowid)
+    conn.commit()
+    conn.close()
+    if created and (worker or LOCAL_WORKER) == LOCAL_WORKER:
+        start_worker()
+    return created
+
+
+def list_jobs(limit=200):
+    conn = db.connect()
+    rows = conn.execute(
+        "SELECT * FROM jobs ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1"
+        " ELSE 2 END, id DESC LIMIT ?", (limit,)
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def _kill_later(pid, seconds=8):
+    """Si tras pedirle a HandBrake que pare sigue vivo, se le mata sin miramientos."""
+    time.sleep(seconds)
+    if _pid_alive(pid):
+        _signal_group(pid, signal.SIGKILL)
+
+
+def cancel(job_id):
+    with _lock:
+        if _state.get("job_id") == job_id and _state.get("pid"):
+            _state["stop"] = True
+            try:
+                open(_cancel_flag(job_id), "w").close()
+            except OSError:
+                pass
+            pid = _state["pid"]
+            if _state.get("suspended"):
+                _signal_group(pid, signal.SIGCONT)  # un proceso parado no recibe SIGTERM
+            _signal_group(pid, signal.SIGTERM)
+            threading.Thread(target=_kill_later, args=(pid,), daemon=True,
+                             name="cancel-kill").start()
+            return True
+    conn = db.connect()
+    row = conn.execute("SELECT status, COALESCE(worker, ?) AS worker FROM jobs WHERE id = ?",
+                       (LOCAL_WORKER, job_id)).fetchone()
+    if row and row["status"] == "running" and row["worker"] != LOCAL_WORKER:
+        # la otra máquina lo verá en su siguiente latido (cada ~3 s)
+        _update(conn, job_id, cancel_requested=1,
+                message=f"cancelando en {row['worker']}…")
+        conn.close()
+        return True
+    if row and row["status"] == "queued":
+        _update(conn, job_id, status="canceled", finished=time.time(),
+                message="cancelado antes de empezar")
+        conn.close()
+        return True
+    conn.close()
+    return False
+
+
+def retry(job_id):
+    conn = db.connect()
+    _update(conn, job_id, status="queued", progress=0.0, message=None, log=None,
+            started=None, finished=None, eta=None, fps=None, out_path=None)
+    conn.close()
+    start_worker()
+    return True
+
+
+def delete(job_id):
+    conn = db.connect()
+    conn.execute("DELETE FROM jobs WHERE id = ? AND status NOT IN ('queued','running')", (job_id,))
+    conn.commit()
+    conn.close()
+
+
+def delete_many(ids):
+    """Quita de la cola varios trabajos terminados. Devuelve (borrados, omitidos)."""
+    conn = db.connect()
+    deleted, skipped = [], []
+    for jid in [int(i) for i in ids]:
+        row = conn.execute("SELECT status, name FROM jobs WHERE id = ?", (jid,)).fetchone()
+        if not row:
+            skipped.append({"id": jid, "error": "no existe"})
+            continue
+        if row["status"] in ("queued", "running"):
+            skipped.append({"id": jid, "name": row["name"], "error": "está en cola o convirtiendo"})
+            continue
+        conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
+        deleted.append(jid)
+    conn.commit()
+    conn.close()
+    return deleted, skipped
+
+
+def clear_finished():
+    conn = db.connect()
+    conn.execute("DELETE FROM jobs WHERE status IN ('done','error','canceled')")
+    conn.commit()
+    conn.close()
+
+
+def current():
+    with _lock:
+        return {"job_id": _state.get("job_id")}
+
+
+_jf_cache = {"t": 0.0, "busy": False, "why": None, "method": None, "sessions": None}
+
+
+def jellyfin_state(max_age=8.0):
+    now = time.time()
+    if now - _jf_cache["t"] > max_age:
+        st = _evaluate_jellyfin()
+        _jf_cache.update(t=now, busy=st["busy"], why=st["why"],
+                         method=st["method"], sessions=st["sessions"])
+    return _jf_cache
+
+
+def status():
+    with _lock:
+        st = {
+            "job_id": _state.get("job_id"),
+            "paused": _state.get("paused"),
+            "ssim_running": bool(_state.get("ssim_running")),
+            "jellyfin_pause": JELLYFIN_PAUSE,
+            "jellyfin_pause_audio": JELLYFIN_PAUSE_AUDIO,
+            "jellyfin_stop": JELLYFIN_STOP,
+            "suspended": bool(_state.get("suspended")),
+            "pause_manual": bool(_state.get("manual")),
+            "jellyfin_api": bool(JELLYFIN_URL and JELLYFIN_KEY),
+            "keep_originals": bool(KEEP_ORIGINALS),
+        }
+        rep = _state.get("replacing")
+        st["replace"] = dict(rep) if isinstance(rep, dict) else None
+    if JELLYFIN_PAUSE or JELLYFIN_URL:
+        cache = jellyfin_state()
+        st["jellyfin_transcoding"] = cache["busy"]
+        st["jellyfin_why"] = cache["why"]
+        st["jellyfin_method"] = cache["method"]
+        st["sessions"] = cache["sessions"]
+    return st
+
+
+# Sin datos medidos: AV1 comprime más que H.265 y es más lento de codificar
+DEFAULT_ESTIMATE = {
+    "av1": {"ratio": 0.55, "speed": 0.12},
+    "hevc": {"ratio": 0.65, "speed": 0.30},
+}
+
+
+def estimates(conn, target="av1"):
+    """Velocidad (s de vídeo por s de reloj) y ratio de tamaño medidos para el
+    codec de destino (av1/hevc) de tus conversiones anteriores."""
+    target = "hevc" if str(target).lower() in ("hevc", "h265") else "av1"
+    speed = ratio = None
+    d = w = si = so = 0
+    codec_of = {}
+    try:
+        rows = conn.execute(
+            "SELECT preset_full, size, out_size, duration, started, finished FROM jobs"
+            " WHERE status = 'done' AND out_size IS NOT NULL"
+        ).fetchall()
+        for r in rows:
+            pf = r["preset_full"] or ""
+            if pf not in codec_of:
+                codec_of[pf] = _expected_codec(pf)
+            if codec_of[pf] != target:
+                continue
+            if r["size"] and r["out_size"]:
+                si += r["size"]
+                so += r["out_size"]
+            if r["duration"] and r["started"] and r["finished"] and r["finished"] > r["started"]:
+                d += r["duration"]
+                w += r["finished"] - r["started"]
+        if d and w:
+            speed = float(d) / float(w)
+        if si and so:
+            ratio = float(so) / float(si)
+    except Exception:  # noqa: BLE001
+        pass
+    dflt = DEFAULT_ESTIMATE[target]
+    return {
+        "target": target,
+        "speed": speed or dflt["speed"],
+        "ratio": ratio if ratio is not None else dflt["ratio"],
+        "measured": bool(speed and ratio),
+    }
+
+
+# ---------------------------------------------------------------- sustituir
+CHUNK_BYTES = 8 * 1024 * 1024
+
+
+def _swap_paths(job):
+    rel = job["path"][len(LIBRARY_ROOT) + 1:]
+    src_rw = os.path.join(LIBRARY_RW, rel)
+    return rel, src_rw
+
+
+class _CopyProgress:
+    """Acumula los bytes movidos en una sustitución y publica % y velocidad en _state."""
+
+    def __init__(self, total):
+        self.total = max(1, int(total or 1))
+        self.done = 0
+        self._last = 0.0
+        self._speed_bytes = 0
+        self._speed_t = time.time()
+
+    def add(self, n):
+        """Suma n bytes movidos (delta, no posición absoluta)."""
+        self.done += n
+        now = time.time()
+        if now - self._last >= 0.25:
+            self._last = now
+            self._publish()
+
+    def finish_file(self):
+        self._publish()
+
+    def _publish(self):
+        now = time.time()
+        pct = 100.0 * min(self.done, self.total) / self.total
+        speed = None
+        dt = now - self._speed_t
+        if dt >= 0.4:
+            speed = max(0.0, (self.done - self._speed_bytes) / dt)
+            self._speed_t = now
+            self._speed_bytes = self.done
+        with _lock:
+            cur = _state.get("replacing")
+            if isinstance(cur, dict):
+                cur["pct"] = round(pct, 1)
+                cur["copied"] = self.done
+                cur["bytes"] = self.total
+                if speed is not None:
+                    cur["speed"] = round(speed)
+                    rest = max(0, self.total - min(self.done, self.total))
+                    cur["eta"] = int(rest / speed) if speed > 1024 else None
+
+
+def _copy_file_progress(src, dst, prog, size):
+    """Copia src→dst por bloques informando del progreso."""
+    try:
+        with open(src, "rb") as fi, open(dst, "wb") as fo:
+            while True:
+                buf = fi.read(CHUNK_BYTES)
+                if not buf:
+                    break
+                fo.write(buf)
+                prog.add(len(buf))
+        shutil.copystat(src, dst)
+        prog.finish_file()
+    except BaseException:
+        try:
+            os.unlink(dst)
+        except OSError:
+            pass
+        raise
+
+
+def _move_with_progress(src, dst, prog):
+    """rename si es posible (instantáneo); si cruza sistemas de ficheros, copia con progreso."""
+    size = os.path.getsize(src)
+    try:
+        os.replace(src, dst)
+        prog.add(size)
+        prog.finish_file()
+        return
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+    _copy_file_progress(src, dst, prog, size)
+    os.unlink(src)
+
+
+def _prepare_replace(job_id):
+    """Comprueba que el trabajo se puede sustituir y calcula rutas. (item, error)."""
+    conn = db.connect()
+    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    conn.close()
+    if not row:
+        return None, "no existe ese trabajo"
+    job = dict(row)
+    if job["status"] != "done":
+        return None, "el trabajo no está terminado"
+    if not job.get("verify_ok"):
+        return None, "la verificación no pasó: revísalo antes de sustituir"
+    if job.get("replaced"):
+        return None, "ese original ya está sustituido"
+    out = job.get("out_path")
+    if not out or not os.path.exists(out):
+        return None, "la conversión ya no está en disco"
+
+    rel, src_rw = _swap_paths(job)
+    if not os.path.exists(src_rw):
+        return None, "no encuentro el original en el montaje de escritura"
+
+    backup = None
+    if KEEP_ORIGINALS:
+        dest_dir = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
+        backup = os.path.join(dest_dir, rel)
+        n = 1
+        while os.path.exists(backup):
+            backup = os.path.join(dest_dir, f"{os.path.splitext(rel)[0]} ({n}){os.path.splitext(rel)[1]}")
+            n += 1
+        os.makedirs(os.path.dirname(backup), exist_ok=True)
+    return {"job": job, "backup": backup, "src_rw": src_rw}, None
+
+
+def replace_original(job_id):
+    """Deja la conversión en el sitio del original.
+
+    Con KEEP_ORIGINALS=1 el original se mueve a _Originales (se puede deshacer);
+    con 0 (por defecto) el original se borra definitivamente al sustituir.
+    """
+    started, errors = replace_many([job_id])
+    if not started:
+        return False, (errors[0]["error"] if errors else "no se pudo sustituir")
+    return True, None
+
+
+def _valid_replace(ids):
+    """Comprueba sin tocar nada qué trabajos se pueden sustituir. (items, errores)."""
+    items, errors = [], []
+    for jid in [int(i) for i in ids]:
+        item, err = _prepare_replace(jid)
+        if err:
+            errors.append({"id": jid, "error": err})
+        else:
+            items.append(item)
+    return items, errors
+
+
+def validate_replace(ids):
+    """Lista (sin modificar nada) los ficheros que se sustituirían."""
+    items, errors = _valid_replace(ids)
+    return [{"id": it["job"]["id"], "name": it["job"]["name"], "path": it["job"]["path"]}
+            for it in items], errors
+
+
+def replace_many(ids):
+    """Sustituye varios trabajos en serie (uno cada vez).
+
+    Devuelve (ids_aceptados, [{"id", "error"}]) por los que no se pudieron encolar.
+    """
+    items, errors = _valid_replace(ids)
+    if not items:
+        return [], errors
+    batch = {
+        "ids": [it["job"]["id"] for it in items],
+        "total": len(items), "index": 0, "done": 0, "ok": 0, "failed": 0,
+        "pct": 0.0, "current": None, "current_name": None, "copied": 0, "bytes": 0,
+        "errors": [],
+    }
+    # una sola sustitución a la vez: un doble clic lanzaba dos hilos y el segundo
+    # movía la conversión ya sustituida a _Originales (dejando el hueco en la
+    # biblioteca) y fallaba al no encontrar la salida
+    with _lock:
+        cur = _state.get("replacing")
+        if cur:
+            return [], [{"id": jid, "error": "ya hay una sustitución en curso"} for jid in ids]
+        _state["replacing"] = batch
+    try:
+        threading.Thread(target=_do_replace_batch, args=(items,), daemon=True,
+                         name="replace").start()
+    except Exception as e:  # noqa: BLE001
+        _set(replacing=None)
+        return [], [{"id": jid, "error": f"no se pudo arrancar la sustitución: {e}"} for jid in ids]
+    return batch["ids"], errors
+
+
+def _do_replace_batch(items):
+    notify_each = len(items) == 1
+    ok_n = fail_n = 0
+    try:
+        for n, item in enumerate(items, start=1):
+            job = item["job"]
+            with _lock:
+                cur = _state.get("replacing")
+                if isinstance(cur, dict):
+                    cur.update(index=n, current=job["id"], current_name=job["name"],
+                               pct=0.0, copied=0)
+            try:
+                ok, err = _replace_one(item, notify_item=notify_each)
+            except Exception as e:  # noqa: BLE001
+                ok, err = False, f"{type(e).__name__}: {e}"
+                print(f"[replace] job {job['id']} excepción no controlada: {err}", flush=True)
+                conn = db.connect()
+                _update(conn, job["id"], message=f"error al sustituir: {err}"[:200])
+                conn.close()
+                if notify_each:
+                    notify(f"❌ <b>No se pudo sustituir</b>\n<i>{job['name'][:80]}</i>\n{err}")
+            with _lock:
+                cur = _state.get("replacing")
+                if isinstance(cur, dict):
+                    cur["done"] = n
+                    if ok:
+                        cur["ok"] = cur.get("ok", 0) + 1
+                    else:
+                        cur["failed"] = cur.get("failed", 0) + 1
+                        cur.setdefault("errors", []).append(
+                            {"id": job["id"], "name": job["name"], "error": err})
+            ok_n += 1 if ok else 0
+            fail_n += 0 if ok else 1
+        if not notify_each:
+            notify(f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
+                   + (f", {fail_n} con error" if fail_n else ""))
+    finally:
+        _set(replacing=None)
+        try:
+            scanner.scan(force=False)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _replace_one(item, notify_item=True):
+    """Mueve la conversión al sitio del original. Devuelve (ok, error)."""
+    job, backup, src_rw = item["job"], item["backup"], item["src_rw"]
+    out = job["out_path"]
+    same_ext = os.path.splitext(job["path"])[1].lower() == os.path.splitext(out)[1].lower()
+    dest = src_rw if same_ext else os.path.splitext(src_rw)[0] + os.path.splitext(out)[1]
+
+    conn = db.connect()
+    _update(conn, job["id"], message="sustituyendo el original…")
+    conn.close()
+
+    t_start = time.time()
+    total = (os.path.getsize(src_rw) + os.path.getsize(out)) if backup else os.path.getsize(out)
+    print(f"[replace] job {job['id']} inicio: {job['name'][:70]} ({total / 1e9:.2f} GB)", flush=True)
+    prog = _CopyProgress(total)
+    moved_backup = False
+    tmp = dest + ".sustituyendo"
+    try:
+        if backup:
+            _move_with_progress(src_rw, backup, prog)   # original → _Originales
+            moved_backup = True
+            _move_with_progress(out, dest, prog)        # conversión → su sitio
+        else:
+            # si la conversión y la biblioteca están en el mismo sistema de
+            # ficheros, un rename atómico basta: instantáneo y sin gastar
+            # espacio. Si no (EXDEV), se copia junto al destino y se renombra
+            # al final, así el original solo desaparece en ese paso.
+            try:
+                os.replace(out, dest)
+                prog.add(total)
+                prog.finish_file()
+                if dest != src_rw:
+                    os.unlink(src_rw)                   # extensión distinta: fuera el original
+            except OSError as e:
+                if e.errno != errno.EXDEV:
+                    raise
+                _copy_file_progress(out, tmp, prog, total)
+                os.replace(tmp, dest)                   # sustituye el original de golpe
+                if dest != src_rw:
+                    os.unlink(src_rw)
+                os.unlink(out)                          # la conversión ya vive en la biblioteca
+        _fix_owner(dest)
+    except Exception as e:  # noqa: BLE001
+        err = f"{type(e).__name__}: {e}"
+        if not backup:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        elif moved_backup and not os.path.exists(src_rw):
+            # deja el original donde estaba en vez de perderlo
+            try:
+                os.replace(backup, src_rw)
+            except OSError:
+                pass
+        conn = db.connect()
+        _update(conn, job["id"], message=f"error al sustituir: {err}"[:200])
+        conn.close()
+        if notify_item:
+            notify(f"❌ <b>No se pudo sustituir</b>\n<i>{job['name'][:80]}</i>\n{err}")
+        return False, err
+
+    conn = db.connect()
+    _update(conn, job["id"], replaced=1, replaced_at=time.time(),
+            message=("original sustituido (copia en " + ORIGINALS_NAME + ")") if backup
+            else "original sustituido (original borrado)")
+    conn.commit()
+    conn.close()
+    dur = max(0.001, time.time() - t_start)
+    print(f"[replace] job {job['id']} ok en {dur:.1f}s ({total / dur / 1e6:.0f} MB/s)", flush=True)
+    if notify_item:
+        if backup:
+            notify(f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
+                   f'Respaldo en <code>{ORIGINALS_NAME}/</code>')
+        else:
+            notify(f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
+                   "Original borrado (sin copia de seguridad)")
+    return True, None
+
+
+def undo_replace(job_id):
+    conn = db.connect()
+    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if not row or not row["replaced"]:
+        conn.close()
+        return False, "ese trabajo no está sustituido"
+    job = dict(row)
+    if not KEEP_ORIGINALS:
+        conn.close()
+        return False, "al sustituir se borró el original: no hay nada que restaurar"
+    rel, src_rw = _swap_paths(job)
+    backup = os.path.join(LIBRARY_RW, ORIGINALS_NAME, rel)
+    if not os.path.exists(backup):
+        conn.close()
+        return False, "no encuentro la copia de seguridad"
+    cur = src_rw if os.path.exists(src_rw) else os.path.splitext(src_rw)[0] + os.path.splitext(job["out_path"])[1]
+    try:
+        os.makedirs(os.path.dirname(os.path.join(OUTPUT_ROOT, rel)) or OUTPUT_ROOT, exist_ok=True)
+        shutil.move(cur, os.path.join(OUTPUT_ROOT, rel))
+        shutil.move(backup, src_rw)
+        _fix_owner(src_rw)
+    except Exception as e:  # noqa: BLE001
+        conn.close()
+        return False, f"{type(e).__name__}: {e}"
+    _update(conn, job_id, replaced=0, replaced_at=None, message="sustitución deshecha")
+    conn.commit()
+    conn.close()
+    return True, None
+
+
+# ---------------------------------------------------------------- máquinas (workers)
+def touch_worker(name, host="", version=""):
+    """Marca la máquina como viva (se llama en cada petición del agente)."""
+    conn = db.connect()
+    conn.execute(
+        "INSERT INTO workers(name, host, last_seen, version) VALUES(?,?,?,?)"
+        " ON CONFLICT(name) DO UPDATE SET last_seen=excluded.last_seen,"
+        " host=COALESCE(NULLIF(excluded.host,''), workers.host),"
+        " version=COALESCE(NULLIF(excluded.version,''), workers.version)",
+        (name, host, time.time(), version),
+    )
+    conn.commit()
+    conn.close()
+
+
+def workers_status():
+    """Lista de máquinas para el selector: la local + las registradas."""
+    conn = db.connect()
+    rows = [dict(r) for r in conn.execute("SELECT * FROM workers ORDER BY name")]
+    cur = {}
+    for r in conn.execute("SELECT id, worker, name, progress FROM jobs WHERE status='running'"):
+        cur[r["worker"] or LOCAL_WORKER] = {"id": r["id"], "name": r["name"],
+                                            "progress": r["progress"]}
+    conn.close()
+    out = [{"name": LOCAL_WORKER, "label": "Esta máquina", "host": "",
+            "online": True, "current": cur.get(LOCAL_WORKER)}]
+    now = time.time()
+    for w in rows:
+        seen = w.get("last_seen") or 0
+        out.append({"name": w["name"], "label": w["name"], "host": w.get("host") or "",
+                    "online": (now - seen) < 120, "seen": seen,
+                    "current": cur.get(w["name"])})
+    return out
+
+
+def claim(worker_name):
+    """Entrega a una máquina el siguiente trabajo suyo (atómico)."""
+    conn = db.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM jobs WHERE status='queued' AND COALESCE(worker, ?) = ?"
+            " ORDER BY id LIMIT 1", (LOCAL_WORKER, worker_name)
+        ).fetchone()
+        if not row:
+            conn.rollback()
+            return None
+        job = dict(row)
+        try:
+            cmd, out_path, note = _build_cmd(job)
+        except Exception as e:  # noqa: BLE001
+            _update(conn, job["id"], status="error", finished=time.time(),
+                    message=f"no se pudo preparar: {type(e).__name__}: {e}"[:200])
+            conn.commit()
+            return {"error": "error al preparar el trabajo"}
+        _update(conn, job["id"], status="running", started=time.time(),
+                claimed_at=time.time(), progress=0.0, out_path=out_path,
+                cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0, pid=None,
+                message=f"en marcha en {worker_name}")
+        conn.commit()
+        return {"job_id": job["id"], "name": job["name"], "cmd": cmd,
+                "out_path": out_path, "note": note or "", "preset": job["preset"]}
+    finally:
+        conn.close()
+
+
+def worker_progress(job_id, pct=None, fps=None, eta=None, message=None):
+    conn = db.connect()
+    row = conn.execute("SELECT status, cancel_requested, pause_requested"
+                       " FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if not row:
+        conn.close()
+        return {"ok": False, "cancel": True}
+    fields = {}
+    if pct is not None:
+        fields["progress"] = max(0.0, min(100.0, float(pct)))
+    if fps is not None:
+        fields["fps"] = float(fps)
+    if eta is not None:
+        fields["eta"] = int(eta)
+    if message:
+        fields["message"] = message[:200]
+    if fields:
+        _update(conn, job_id, **fields)
+    cancelar = bool(row["cancel_requested"]) or row["status"] != "running"
+    pausado = bool(row["pause_requested"]) and not cancelar
+    conn.close()
+    return {"ok": True, "cancel": cancelar, "pause": pausado}
+
+
+def _wait_for_output(path, timeout=150):
+    """Espera a que exista la salida escrita por otra máquina.
+
+    La biblioteca está en el NAS por NFS: cuando el fichero lo crea un worker
+    remoto, la caché de atributos del mini PC puede tardar decenas de segundos
+    en verlo. Sin esto la verificación falla con "no existe la salida".
+    """
+    if not path:
+        return None
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                return path
+        except OSError:
+            pass
+        time.sleep(2)
+    return None
+
+
+def worker_finish(job_id, rc, log_text=""):
+    conn = db.connect()
+    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if not row:
+        conn.close()
+        return False, "no existe ese trabajo"
+    job = dict(row)
+    logs = [ln for ln in (log_text or "").splitlines() if ln.strip()][-25:]
+    canceled = bool(job.get("cancel_requested"))
+    if not canceled and rc == 0:
+        _wait_for_output(job.get("out_path"))
+    _close_job(conn, job, rc, job.get("out_path"), "", logs, canceled, False, 0.0)
+    conn.close()
+    return True, None
+
+
+def _reap_stale(max_age=180):
+    """Trabajos en máquinas que dejaron de dar señales: a error, no colgados."""
+    try:
+        conn = db.connect()
+        rows = [dict(r) for r in conn.execute(
+            "SELECT j.id, j.worker, w.last_seen FROM jobs j"
+            " LEFT JOIN workers w ON w.name = j.worker"
+            " WHERE j.status='running' AND j.worker IS NOT NULL AND j.worker != ?",
+            (LOCAL_WORKER,))]
+        for job in rows:
+            if time.time() - (job.get("last_seen") or 0) > max_age:
+                _update(conn, job["id"], status="error", finished=time.time(),
+                        message=f"la máquina {job['worker']} dejó de responder")
+        conn.commit()
+        conn.close()
+    except Exception:  # noqa: BLE001
+        pass

@@ -1,0 +1,685 @@
+import csv
+import io
+import json
+import os
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import db, jobs, scanner
+
+ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
+STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
+
+CODEC_LABELS = {
+    "av1": "AV1",
+    "h265": "H.265 / HEVC",
+    "h264": "H.264",
+    "mpeg4": "MPEG-4",
+    "mpeg2": "MPEG-2",
+    "mpeg1": "MPEG-1",
+    "vc1": "VC-1",
+    "vp9": "VP9",
+    "vp8": "VP8",
+    "wmv3": "WMV3",
+    "theora": "Theora",
+    "desconocido": "Sin pista de vídeo",
+}
+
+SORTABLE = {
+    "name": "name",
+    "size": "size",
+    "mtime": "mtime",
+    "ctime": "ctime",
+    "vcodec": "vcodec",
+    "bit_depth": "bit_depth",
+    "height": "height",
+    "duration": "duration",
+    "bitrate": "bitrate",
+}
+
+app = FastAPI(title="Codec Forge", docs_url="/api/docs")
+
+
+def _esc(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+# tamaño esperado de la salida / tamaño del original, por par origen→destino.
+# AV1 comprime más que H.265: convertir AV1 a H.265 NO ahorra, engorda.
+PAIR_RATIO = {
+    ("h264", "av1"): 0.55, ("h265", "av1"): 0.70, ("av1", "av1"): 1.00,
+    ("h264", "hevc"): 0.65, ("h265", "hevc"): 0.90, ("av1", "hevc"): 1.05,
+}
+
+
+def _ratio_for(codec, target, base):
+    """Ratio de tamaño para un fichero según su codec de origen."""
+    codec = codec or "desconocido"
+    if codec in ("h264", "desconocido"):
+        return base                      # base = lo medido para H.264 → destino
+    return PAIR_RATIO.get((codec, target), base + 0.15)
+
+
+def _scope_clause(scope, target="av1"):
+    """Agrupa por codec de origen para la vista de pendientes.
+
+    'other' = el codec moderno que NO es el destino (H.265→AV1 o AV1→H.265).
+    """
+    scope = (scope or "pending").lower()
+    target = "hevc" if str(target).lower() in ("hevc", "h265") else "av1"
+    other = "h265" if target == "av1" else "av1"
+    if scope in ("other", "recompress"):
+        return f"vcodec = '{other}'"
+    if scope == "h265":
+        return "vcodec = 'h265'"
+    if scope == "av1":
+        return "vcodec = 'av1'"
+    if scope == "all":
+        # "todo" = todo lo que no está ya en el codec de destino
+        tgt = "av1" if target == "av1" else "h265"
+        return f"COALESCE(vcodec,'') <> '{tgt}'"
+    # por defecto: lo que no está ya en AV1/H.265
+    return "COALESCE(vcodec,'') NOT IN ('av1','h265')"
+
+
+def _rel_path(raw: str) -> str:
+    p = (raw or "").strip().strip("/")
+    parts = [x for x in p.split("/") if x not in ("", ".")]
+    if any(x == ".." for x in parts):
+        raise HTTPException(400, "ruta inválida")
+    return "/".join(parts)
+
+
+def _abs(rel: str) -> str:
+    return ROOT + ("/" + rel if rel else "")
+
+
+def _codec_clause(sel):
+    """Filtro de codec; 'desconocido' también cubre vcodec NULL en la BD."""
+    if not sel:
+        return "", []
+    clauses = ["vcodec IN (%s)" % ",".join("?" * len(sel))]
+    params = list(sel)
+    if "desconocido" in sel:
+        clauses.append("vcodec IS NULL")
+    return "(" + " OR ".join(clauses) + ")", params
+
+
+def _init():
+    db.init()
+    jobs.start_worker()
+    scanner.maybe_scan_on_start()
+
+
+_init()
+
+
+@app.get("/api/browse")
+def browse(
+    path: str = "",
+    codecs: str = "",
+    q: str = "",
+    sort: str = "name",
+    order: str = "asc",
+    offset: int = 0,
+    limit: int = 300,
+    recursive: bool = False,
+):
+    rel = _rel_path(path)
+    base = _abs(rel)
+    sel = [c for c in (codecs or "").split(",") if c]
+    sort_col = SORTABLE.get(sort, "name")
+    direction = "DESC" if str(order).lower() == "desc" else "ASC"
+    limit = max(1, min(limit, 2000))
+
+    conn = db.connect()
+    try:
+        like = _esc(base) + "/%"
+        rows = conn.execute(
+            "SELECT path, size, vcodec, bit_depth, height, hdr FROM files "
+            "WHERE path LIKE ? ESCAPE '\\'",
+            (like,),
+        ).fetchall()
+
+        # estadísticas del subárbol + agregado por subcarpeta
+        stats = {}
+        dirs_map = {}
+        total_count = 0
+        total_size = 0
+        sel_count = 0
+        sel_size = 0
+        for r in rows:
+            codec = r["vcodec"] or "desconocido"
+            total_count += 1
+            total_size += r["size"] or 0
+            st = stats.setdefault(codec, {"codec": codec, "count": 0, "size": 0})
+            st["count"] += 1
+            st["size"] += r["size"] or 0
+            if not sel or codec in sel:
+                sel_count += 1
+                sel_size += r["size"] or 0
+            rest = r["path"][len(base) + 1:]
+            if "/" in rest:
+                top = rest.split("/", 1)[0]
+                d = dirs_map.setdefault(top, {"name": top, "count": 0, "size": 0,
+                                              "codecs": {}, "files": 0, "vsize": 0})
+                d["count"] += 1
+                d["size"] += r["size"] or 0
+                d["codecs"][codec] = d["codecs"].get(codec, 0) + 1
+
+        # ficheros: solo este nivel, o todo el subárbol si recursive=1
+        if recursive:
+            where = ["path LIKE ? ESCAPE '\\'"]
+            params = [like]
+        else:
+            where = ["dir = ?"]
+            params = [base]
+        clause, cparams = _codec_clause(sel)
+        if clause:
+            where.append(clause)
+            params.extend(cparams)
+        if q:
+            where.append("name LIKE ? ESCAPE '\\'")
+            params.append("%" + _esc(q) + "%")
+        wsql = " AND ".join(where)
+
+        count = conn.execute(f"SELECT COUNT(*) c FROM files WHERE {wsql}", params).fetchone()["c"]
+        frows = conn.execute(
+            f"SELECT * FROM files WHERE {wsql} ORDER BY {sort_col} {direction}, name ASC "
+            f"LIMIT ? OFFSET ?",
+            params + [limit, max(0, offset)],
+        ).fetchall()
+
+        files = []
+        for r in frows:
+            d = dict(r)
+            d["acodecs"] = json.loads(d.get("acodecs") or "[]")
+            d["vcodec"] = d.get("vcodec") or "desconocido"
+            d["rel"] = d["path"][len(ROOT) + 1:]
+            # subcarpeta relativa: la web la muestra cuando se listan subcarpetas
+            d["folder"] = d["dir"][len(base) + 1:] if len(d["dir"]) > len(base) else ""
+            files.append(d)
+
+        crumbs = [{"name": "Biblioteca", "path": ""}]
+        acc = []
+        for part in ([p for p in rel.split("/") if p] if rel else []):
+            acc.append(part)
+            crumbs.append({"name": part, "path": "/".join(acc)})
+
+        dirs = sorted(dirs_map.values(), key=lambda d: d["name"].lower())
+        last_scan = db.get_meta(conn, "last_scan")
+    finally:
+        conn.close()
+
+    return {
+        "path": rel,
+        "crumbs": crumbs,
+        "dirs": dirs,
+        "files": files,
+        "total": count,
+        "offset": offset,
+        "limit": limit,
+        "recursive": recursive,
+        "stats": sorted(stats.values(), key=lambda s: -s["size"]),
+        "total_count": total_count,
+        "total_size": total_size,
+        "sel_count": sel_count,
+        "sel_size": sel_size,
+        "labels": CODEC_LABELS,
+        "scan": scanner.status(),
+        "last_scan": float(last_scan) if last_scan else None,
+        "root": ROOT,
+    }
+
+
+@app.get("/api/scan/status")
+def scan_status():
+    return scanner.status()
+
+
+class JobRequest(BaseModel):
+    paths: list[str]
+    preset: str
+    worker: str = jobs.LOCAL_WORKER
+
+
+class WorkerReq(BaseModel):
+    worker: str
+    host: str = ""
+    version: str = ""
+
+
+class WorkerProgress(BaseModel):
+    worker: str
+    pct: float | None = None
+    fps: float | None = None
+    eta: int | None = None
+    message: str | None = None
+
+
+class WorkerFinish(BaseModel):
+    worker: str
+    rc: int | None = None
+    log: str = ""
+
+
+@app.post("/api/worker/heartbeat")
+def worker_heartbeat(req: WorkerReq):
+    jobs.touch_worker(req.worker, req.host, req.version)
+    return {"ok": True, "local": jobs.LOCAL_WORKER}
+
+
+@app.post("/api/worker/claim")
+def worker_claim(req: WorkerReq):
+    jobs.touch_worker(req.worker, req.host, req.version)
+    return {"job": jobs.claim(req.worker)}
+
+
+@app.post("/api/worker/{job_id}/progress")
+def worker_progress(job_id: int, req: WorkerProgress):
+    jobs.touch_worker(req.worker)
+    return jobs.worker_progress(job_id, req.pct, req.fps, req.eta, req.message)
+
+
+@app.post("/api/worker/{job_id}/finish")
+def worker_finish(job_id: int, req: WorkerFinish):
+    jobs.touch_worker(req.worker)
+    ok, err = jobs.worker_finish(job_id, req.rc, req.log)
+    if not ok:
+        raise HTTPException(404, err or "no existe ese trabajo")
+    return {"ok": True}
+
+
+@app.get("/api/workers")
+def workers_list():
+    return {"workers": jobs.workers_status(), "local": jobs.LOCAL_WORKER}
+
+
+@app.get("/api/presets")
+def presets():
+    data = jobs.load_presets()
+    return {
+        "presets": data,
+        "default": next((p["full"] for p in data if p["mine"]), None)
+        or next((p["full"] for p in data), None),
+    }
+
+
+@app.get("/api/presets/file")
+def presets_file():
+    """El presets.json efectivo (GUI + importados), para que las máquinas
+    remotas trabajen con el mismo fichero."""
+    return FileResponse(jobs.presets_path(), media_type="application/json",
+                        filename="presets.json")
+
+
+class PresetImport(BaseModel):
+    data: str = ""
+    replace: bool = False
+
+
+@app.post("/api/presets/import")
+def presets_import(body: PresetImport):
+    if not body.data.strip():
+        raise HTTPException(400, "el fichero está vacío")
+    res, err = jobs.import_presets(body.data, replace=body.replace)
+    if err:
+        raise HTTPException(400, err)
+    return res
+
+
+@app.post("/api/presets/import/clear")
+def presets_import_clear():
+    jobs.clear_imported()
+    return {"ok": True}
+
+
+@app.get("/api/jobs")
+def job_list():
+    return {"jobs": jobs.list_jobs(), "system": jobs.status()}
+
+
+@app.post("/api/jobs")
+def job_create(req: JobRequest):
+    if not req.paths:
+        raise HTTPException(400, "sin ficheros seleccionados")
+    try:
+        ids = jobs.enqueue(req.paths, req.preset, req.worker)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"created": len(ids), "ids": ids}
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def job_cancel(job_id: int, req: Request):
+    print(f"[cancel] job {job_id} desde {req.client.host} ua={req.headers.get('user-agent','')[:60]}",
+          flush=True)
+    ok = jobs.cancel(job_id)
+    print(f"[cancel] job {job_id} -> {ok}", flush=True)
+    return {"ok": ok}
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def job_retry(job_id: int):
+    return {"ok": jobs.retry(job_id)}
+
+
+@app.post("/api/jobs/{job_id}/pause")
+def job_pause(job_id: int, req: Request):
+    print(f"[pause] job {job_id} desde {req.client.host}", flush=True)
+    ok, err = jobs.pause(job_id)
+    if not ok:
+        raise HTTPException(409, err or "no se pudo pausar")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/resume")
+def job_resume(job_id: int, req: Request):
+    print(f"[resume] job {job_id} desde {req.client.host}", flush=True)
+    ok, err = jobs.resume(job_id)
+    if not ok:
+        raise HTTPException(409, err or "no se pudo reanudar")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/ssim")
+def job_ssim(job_id: int):
+    ok, err = jobs.request_ssim(job_id)
+    if not ok:
+        raise HTTPException(409, err or "no se pudo analizar")
+    return {"ok": True}
+
+
+class Confirm(BaseModel):
+    confirm: bool = False
+
+
+@app.post("/api/jobs/{job_id}/replace")
+def job_replace(job_id: int, body: Confirm):
+    if not body.confirm:
+        raise HTTPException(400, "hace falta confirmación explícita")
+    ok, err = jobs.replace_original(job_id)
+    if not ok:
+        raise HTTPException(409, err or "no se pudo sustituir")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/undo-replace")
+def job_undo_replace(job_id: int):
+    ok, err = jobs.undo_replace(job_id)
+    if not ok:
+        raise HTTPException(409, err or "no se pudo deshacer")
+    return {"ok": True}
+
+
+class BulkIds(BaseModel):
+    ids: list[int] = []
+    confirm: bool = False
+
+
+@app.post("/api/jobs/bulk-replace")
+def job_bulk_replace(body: BulkIds):
+    if not body.ids:
+        raise HTTPException(400, "sin trabajos seleccionados")
+    if not body.confirm:
+        # comprobación no destructiva: lista exacta de lo que se sustituiría
+        ok, errors = jobs.validate_replace(body.ids)
+        return {"dry_run": True, "ok": ok, "errors": errors,
+                "keep_originals": jobs.KEEP_ORIGINALS}
+    started, errors = jobs.replace_many(body.ids)
+    if not started:
+        detail = errors[0]["error"] if errors else "no se pudo sustituir"
+        raise HTTPException(409, detail)
+    return {"started": started, "errors": errors}
+
+
+@app.post("/api/jobs/bulk-delete")
+def job_bulk_delete(body: BulkIds):
+    if not body.ids:
+        raise HTTPException(400, "sin trabajos seleccionados")
+    deleted, skipped = jobs.delete_many(body.ids)
+    return {"deleted": deleted, "skipped": skipped}
+
+
+class BulkRequest(BaseModel):
+    path: str = ""
+    codecs: str = ""
+    q: str = ""
+    preset: str
+    worker: str = jobs.LOCAL_WORKER
+    limit: int = 500
+    pending_only: bool = True
+    scope: str = "pending"
+    target: str = "av1"
+
+
+@app.post("/api/jobs/bulk")
+def job_bulk(req: BulkRequest):
+    rel = _rel_path(req.path)
+    base = _abs(rel)
+    sel = [c for c in (req.codecs or "").split(",") if c]
+    where = ["path LIKE ? ESCAPE '\\'"]
+    params = [_esc(base) + "/%"]
+    clause, cparams = _codec_clause(sel)
+    if clause:
+        where.append(clause)
+        params.extend(cparams)
+    if req.pending_only and not sel:
+        sc = _scope_clause(req.scope, req.target)
+        if sc:
+            where.append(sc)
+    if req.q:
+        where.append("name LIKE ? ESCAPE '\\'")
+        params.append("%" + _esc(req.q) + "%")
+
+    conn = db.connect()
+    rows = conn.execute(
+        f"SELECT path FROM files WHERE {' AND '.join(where)} ORDER BY size DESC LIMIT ?",
+        params + [max(1, min(req.limit, 5000))],
+    ).fetchall()
+    conn.close()
+    if not rows:
+        raise HTTPException(400, "no hay ficheros que encolar con ese filtro")
+    try:
+        ids = jobs.enqueue([r["path"] for r in rows], req.preset, req.worker)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"created": len(ids), "ids": ids}
+
+
+@app.get("/api/pending")
+def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending",
+            include_done: bool = False, target: str = "av1"):
+    rel = _rel_path(path)
+    base = _abs(rel)
+    sel = [c for c in (codecs or "").split(",") if c]
+    where = ["path LIKE ? ESCAPE '\\'"]
+    params = [_esc(base) + "/%"]
+    clause, cparams = _codec_clause(sel)
+    if clause:
+        where.append(clause)
+        params.extend(cparams)
+    if q:
+        where.append("name LIKE ? ESCAPE '\\'")
+        params.append("%" + _esc(q) + "%")
+    if not include_done and not sel:
+        sc = _scope_clause(scope, target)
+        if sc:
+            where.append(sc)
+
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            f"SELECT path, dir, vcodec, size, duration FROM files WHERE {' AND '.join(where)}",
+            params,
+        ).fetchall()
+        est = jobs.estimates(conn, target)
+    finally:
+        conn.close()
+
+    by_codec, by_folder = {}, {}
+    tot_n = tot_size = tot_dur = tot_saving = 0
+    for r in rows:
+        codec = r["vcodec"] or "desconocido"
+        size = r["size"] or 0
+        dur = r["duration"] or 0
+        ratio = _ratio_for(codec, est["target"], est["ratio"])
+        # negativo = la salida pesaría más que el original
+        saving = int(size * (1 - ratio)) if ratio < 1 else -int(size * (ratio - 1))
+        tot_n += 1
+        tot_size += size
+        tot_dur += dur
+        tot_saving += saving
+        c = by_codec.setdefault(codec, {"codec": codec, "count": 0, "size": 0,
+                                        "duration": 0, "saving": 0, "ratio": ratio})
+        c["count"] += 1
+        c["size"] += size
+        c["duration"] += dur
+        c["saving"] += saving
+        rest = r["path"][len(base) + 1:]
+        top = rest.split("/", 1)[0] if "/" in rest else "(esta carpeta)"
+        f = by_folder.setdefault(top, {"name": top, "count": 0, "size": 0,
+                                       "duration": 0, "saving": 0})
+        f["count"] += 1
+        f["size"] += size
+        f["duration"] += dur
+        f["saving"] += saving
+
+    recompress = scope in ("other", "recompress") or (scope == "h265" and est["target"] == "av1")
+
+    def enrich(d):
+        d["hours"] = round(d["duration"] / max(est["speed"], 1e-6) / 3600, 1)
+        return d
+
+    return {
+        "path": rel,
+        "scope": scope,
+        "target": est["target"],
+        "recompress": recompress,
+        "ratio": est["ratio"],
+        "total": enrich({"count": tot_n, "size": tot_size, "duration": tot_dur,
+                         "saving": tot_saving}),
+        "by_codec": [enrich(c) for c in sorted(by_codec.values(), key=lambda x: -x["size"])],
+        "by_folder": [enrich(f) for f in sorted(by_folder.values(), key=lambda x: -x["size"])][:60],
+        "estimate": est,
+        "labels": CODEC_LABELS,
+    }
+
+
+@app.get("/api/jellyfin")
+def jellyfin_info():
+    sessions = jobs.jellyfin_sessions()
+    busy, why, method = jobs.jellyfin_transcode_state()
+    return {
+        "configured": bool(jobs.JELLYFIN_URL and jobs.JELLYFIN_KEY),
+        "url": jobs.JELLYFIN_URL or None,
+        "method": method,
+        "sessions": sessions,
+        "transcoding": busy,
+        "reason": why,
+    }
+
+
+@app.post("/api/notify/test")
+def notify_test():
+    res = jobs.notify_check()
+    if not res.get("sent"):
+        raise HTTPException(409, res.get("detail") or res.get("error") or "no se pudo enviar")
+    return res
+
+
+@app.get("/api/system")
+def system_status():
+    return {
+        "jobs": jobs.status(),
+        "output_root": jobs.OUTPUT_ROOT,
+        "originals_dir": jobs.ORIGINALS_NAME,
+        "keep_originals": jobs.KEEP_ORIGINALS,
+        "library_rw": os.path.isdir(jobs.LIBRARY_RW),
+        "notify": bool(jobs.TG_TOKEN and jobs.TG_CHAT),
+    }
+
+
+@app.delete("/api/jobs/{job_id}")
+def job_delete(job_id: int):
+    jobs.delete(job_id)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/clear")
+def job_clear():
+    jobs.clear_finished()
+    return {"ok": True}
+
+
+@app.post("/api/scan")
+def scan(force: bool = False):
+    started = scanner.scan(force=force)
+    return {"started": started, "status": scanner.status()}
+
+
+@app.get("/api/export")
+def export(path: str = "", codecs: str = "", q: str = ""):
+    rel = _rel_path(path)
+    base = _abs(rel)
+    sel = [c for c in (codecs or "").split(",") if c]
+    where = ["path LIKE ? ESCAPE '\\'"]
+    params = [_esc(base) + "/%"]
+    clause, cparams = _codec_clause(sel)
+    if clause:
+        where.append(clause)
+        params.extend(cparams)
+    if q:
+        where.append("name LIKE ? ESCAPE '\\'")
+        params.append("%" + _esc(q) + "%")
+
+    conn = db.connect()
+    rows = conn.execute(
+        f"SELECT * FROM files WHERE {' AND '.join(where)} ORDER BY dir, name", params
+    ).fetchall()
+    conn.close()
+
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";", lineterminator="\n")
+    w.writerow(["ruta", "nombre", "codec", "perfil", "resolucion", "bits",
+                "hdr", "fps", "audio", "duracion_s", "bitrate_kbps",
+                "tamano_bytes", "modificado", "creado"])
+    for r in rows:
+        w.writerow([
+            r["path"][len(ROOT) + 1:], r["name"], r["vcodec"], r["vprofile"],
+            f'{r["width"]}x{r["height"]}' if r["width"] else "",
+            r["bit_depth"], r["hdr"], r["fps"],
+            " ".join(json.loads(r["acodecs"] or "[]")), r["duration"],
+            round(r["bitrate"] / 1000) if r["bitrate"] else "",
+            r["size"],
+            __import__("datetime").datetime.fromtimestamp(r["mtime"]).strftime("%Y-%m-%d %H:%M") if r["mtime"] else "",
+            __import__("datetime").datetime.fromtimestamp(r["ctime"]).strftime("%Y-%m-%d %H:%M") if r["ctime"] else "",
+        ])
+    name = (rel.replace("/", "_") or "biblioteca") + "_codecs.csv"
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+@app.get("/")
+def index():
+    """Sirve el HTML con un sello de versión en los estáticos (evita caché vieja)."""
+    html_path = os.path.join(STATIC_DIR, "index.html")
+    try:
+        stamp = str(int(max(
+            os.path.getmtime(os.path.join(STATIC_DIR, f)) for f in os.listdir(STATIC_DIR)
+        )))
+    except (OSError, ValueError):
+        stamp = "1"
+    with open(html_path, encoding="utf-8") as fh:
+        html = fh.read().replace("__V__", stamp)
+    return Response(html, media_type="text/html",
+                    headers={"Cache-Control": "no-store, must-revalidate"})
+
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

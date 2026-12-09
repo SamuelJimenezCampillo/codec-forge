@@ -1,0 +1,57 @@
+# Codec Forge
+#
+#   cp .env.example .env     (rellena LIBRARY_PATH, OUTPUT_PATH, PRESETS_DIR…)
+#   docker compose up -d --build
+#
+# La biblioteca se monta dos veces: /media en solo lectura (escaneo y
+# navegación) y /library con escritura (solo para sustituir un original por su
+# conversión cuando lo apruebas en la web).
+services:
+  codec-forge:
+    build: .
+    container_name: codec-forge
+    environment:
+      - LIBRARY_ROOT=/media
+      - DB_PATH=/data/library.db
+      - OUTPUT_ROOT=/output
+      - PRESETS_FILE=/presets/presets.json
+      - SCAN_WORKERS=6
+      - SCAN_ON_START=1
+      - SCAN_INTERVAL_HOURS=6
+      - FILE_UID=${FILE_UID:-1000}
+      - FILE_GID=${FILE_GID:-1000}
+      - LIBRARY_RW=/library
+      - HOST_PROC=/host/proc
+      - JELLYFIN_PAUSE=1
+      - JELLYFIN_PAUSE_ON_AUDIO=0
+      - JELLYFIN_STOP_ON_PLAYBACK=suspend
+      - KEEP_ORIGINALS=${KEEP_ORIGINALS:-0}
+      - ORIGINALS_DIR=_Originales
+      - PUBLIC_URL=${PUBLIC_URL:-}
+      - TZ=${TZ:-Europe/Madrid}
+    env_file:
+      - .env
+    volumes:
+      - ${LIBRARY_PATH}:/media:ro
+      - ${LIBRARY_PATH}:/library
+      - ${OUTPUT_PATH}:/output
+      # la CARPETA de la GUI de HandBrake, no el fichero: HandBrake reescribe
+      # presets.json y un bind de un solo fichero se quedaría con el inodo viejo
+      - ${PRESETS_DIR}:/presets:ro
+      - /proc:/host/proc:ro
+      - ./data:/data
+      # código en vivo: para actualizar basta copiar el fichero y reiniciar SOLO
+      # la app (run.sh la relanza); los encodes van en su propia sesión y siguen
+      - ./app:/app/app:ro
+      - ./static:/app/static:ro
+      - ./run.sh:/app/run.sh:ro
+    command: ["/bin/sh", "/app/run.sh"]
+    ports:
+      - "${PORT:-8099}:8080"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/scan/status', timeout=4).status==200 else 1)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

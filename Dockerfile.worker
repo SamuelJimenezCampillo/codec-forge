@@ -1,0 +1,21 @@
+# Agente de conversión (segunda máquina). No abre puertos: solo hace peticiones
+# salientes al servidor. Necesita la biblioteca montada en /media (lectura) y la
+# carpeta de salida en /output (escritura), igual que en el servidor.
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
+    WORKER_POLL=10 \
+    LOGS_DIR=/data/logs \
+    PRESETS_FILE=/data/presets.json
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends handbrake-cli tini \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY worker.py /app/worker.py
+
+VOLUME ["/media", "/output", "/data"]
+
+ENTRYPOINT ["tini", "--"]
+CMD ["python3", "/app/worker.py"]

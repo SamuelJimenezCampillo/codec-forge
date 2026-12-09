@@ -1,0 +1,30 @@
+# Agente de conversión en otra máquina (Docker).
+#
+#   docker compose -f docker-compose.worker.yml up -d --build
+#
+# La biblioteca tiene que estar montada en las MISMAS rutas que en el servidor
+# (/media y /output), porque los comandos de HandBrake que llegan usan esas
+# rutas. Ajusta los volúmenes y el servidor antes de arrancar.
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    image: codec-forge-worker
+    container_name: codec-forge-worker
+    environment:
+      # ajusta estos dos a tu red (o define WORKER_SERVER en el .env)
+      - WORKER_SERVER=${WORKER_SERVER:-http://192.168.1.10:8099}
+      - WORKER_NAME=${WORKER_NAME:-mi-pc}
+      - WORKER_POLL=10
+      # perfiles: el agente se descarga /api/presets/file del servidor
+      - PRESETS_FILE=/data/presets.json
+    volumes:
+      # biblioteca (solo lectura) y carpeta de salida (escritura)
+      - ${LIBRARY_PATH:-/ruta/a/la/biblioteca}:/media:ro
+      - ${OUTPUT_PATH:-/ruta/a/la/biblioteca/HandBrake/Convertidos}:/output
+      - ./worker-data:/data
+    restart: unless-stopped
+    # Para perfiles con encoder por GPU (NVENC) en Linux con NVIDIA:
+    #   gpus: all
+    # y el host con nvidia-container-toolkit instalado.

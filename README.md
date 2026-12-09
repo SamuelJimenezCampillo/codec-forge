@@ -1,0 +1,265 @@
+# Codec Forge
+
+Web local para auditar los codecs de la biblioteca de Jellyfin y convertirla a
+AV1/H.265 con HandBrake: cola de conversiones, verificación de cada salida,
+sustitución del original y cálculo de ahorro.
+
+- Escanea la biblioteca con `ffprobe` y cachea en SQLite (`./data/library.db`).
+- La UI lee de la caché, así que navegar es instantáneo aunque el NAS sea NFS.
+- Rescaneo incremental al arrancar y cada 6 h (`SCAN_INTERVAL_HOURS`).
+
+## Puesta en marcha
+
+Requisitos: Docker con Compose y una biblioteca de vídeo en el host (local o NFS
+montado). HandBrake y ffprobe van dentro de la imagen.
+
+    git clone <url-del-repositorio> codec-forge
+    cd codec-forge
+    cp docker-compose.example.yml docker-compose.yml
+    cp .env.example .env          # ajusta LIBRARY_PATH, OUTPUT_PATH, PRESETS_DIR…
+    docker compose up -d --build
+
+Abrir en el navegador: `http://IP-DEL-SERVIDOR:8099` (o el `PORT` que pongas).
+
+Las conversiones se escriben en `OUTPUT_PATH` y, al sustituir un original, la
+conversión ocupa su sitio en la biblioteca. El `presets.json` de la GUI de
+HandBrake se monta **en solo lectura** en `/presets`.
+
+## Qué muestra
+
+- Navegación por carpetas (clic en las tarjetas), breadcrumb para volver.
+- Filtro por codec (chips con nº de archivos y GB) — multi-selección.
+- Tabla ordenable: nombre, codec, resolución, bits, HDR/DV, audio, tamaño,
+  fecha de modificación y de creación. Clic en una fila = detalle (perfil,
+  pix_fmt, fps, bitrate, ruta completa).
+- Buscador por nombre y exportación a CSV de la vista actual.
+
+## Variables de entorno
+
+| Variable | Default | Descripción |
+|---|---|---|
+| `LIBRARY_ROOT` | `/media` | Ruta de la biblioteca dentro del contenedor |
+| `DB_PATH` | `/data/library.db` | SQLite de la caché |
+| `SCAN_WORKERS` | `6` | ffprobe en paralelo (subir en NFS rápido) |
+| `SCAN_ON_START` | `1` | Escanear al arrancar |
+| `SCAN_INTERVAL_HOURS` | `6` | Rescaneo periódico (0 = off) |
+| `OUTPUT_ROOT` | `/output` | Carpeta de las conversiones |
+| `LIBRARY_RW` | `/library` | Vista con escritura de la biblioteca (solo al sustituir) |
+| `PRESETS_FILE` | `/presets/presets.json` | `presets.json` de la GUI de HandBrake |
+| `KEEP_ORIGINALS` | `0` | `1` = al sustituir guarda copia en `_Originales`; `0` = borra el original |
+| `FILE_UID` / `FILE_GID` | `0` | Dueño de los ficheros generados |
+| `JELLYFIN_URL` / `JELLYFIN_API_KEY` | — | API para pausar si Jellyfin transcodifica |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Avisos de conversiones |
+| `PUBLIC_URL` | — | Base para los enlaces de los avisos |
+
+## Conversión a AV1 / H.265 con HandBrake
+
+En la tabla, marca ficheros con el checkbox (o "seleccionar los visibles" en la
+cabecera), elige un perfil en la barra inferior y pulsa **Convertir**. Los
+trabajos van a la pestaña **Cola**, que muestra progreso, fps, ETA y log.
+
+- Perfiles: se leen de `presets.json` de la GUI de HandBrake (todos los built-in
+  + los tuyos, "Mis perfiles" primero). Se ejecutan con el mismo `HandBrakeCLI
+  1.9.2` y el mismo JSON, así que el resultado es idéntico al de la GUI.
+- Salida: `HandBrake/Convertidos/<misma ruta que el original>.mkv` (o `.mp4` si
+  el perfil es MP4). Nunca sobrescribe: si existe, añade ` (1)`, ` (2)`…
+- Se ejecuta **un trabajo a la vez** (HandBrake ya satura los 4 núcleos).
+- Al terminar, el fichero se reindexa y aparece en la biblioteca.
+- Audio sin etiqueta de idioma (`und`): se pasa `--audio-lang-list any` para que
+  el filtro eng/spa del perfil no deje la salida muda.
+- Si el contenedor se reinicia a mitad, el trabajo queda como "error" y se puede
+  reintentar (el fichero parcial se borra al cancelar).
+
+## Importar perfiles de HandBrake
+
+Botón **Perfiles** en la cabecera: lista los perfiles disponibles, permite
+descargar el `presets.json` efectivo e importar otro exportado desde la GUI de
+HandBrake (acepta el export entero, un perfil suelto o una lista). Se puede
+elegir el fichero o **arrastrarlo** al panel —o a cualquier parte de la app, que
+abre el panel y lo importa—.
+
+- Los importados se guardan en `data/presets-import.json` y salen en el grupo
+  **Mis perfiles**, detrás de los tuyos y marcados «(importado)» en el panel de
+  perfiles. En el `presets.json` fusionado cuelgan de una carpeta `Importados`.
+  El `presets.json` de HandBrake no se toca (sigue montado en solo lectura, así
+  la GUI y la app no se pisan).
+- Al convertir, la app fusiona GUI + importados en `data/presets-merged.json` y
+  es ese fichero el que recibe HandBrakeCLI con `--preset-import-file`, así que
+  el resultado es idéntico al de la GUI.
+- Si un perfil importado se llama igual que uno de la GUI se guarda como
+  «nombre (importado)»: HandBrake busca por nombre y cogería el primero.
+- Importar otra vez un perfil con el mismo nombre lo actualiza; los que no
+  traen nombre o codificador se omiten y se avisa.
+- **Quitar los importados** borra solo los importados.
+
+## Verificación de cada conversión
+
+Al terminar, el job se comprueba solo y muestra **✓ verificado** o **⚠ revisar**
+(clic para ver el detalle):
+
+- Fichero generado y legible por ffprobe
+- Codec de salida = el del perfil (av1 / hevc / h264)
+- Duración igual a la del original (±3 s o 1 %)
+- Audio: si el original tenía pistas, la salida también
+- **Decodifica sin errores** (15 s decodificados con `ffmpeg -v error`)
+- Ahorro de espacio real (avisa si la salida pesa más)
+
+Además, botón **Analizar calidad**: calcula **SSIM** entre el original y la salida
+(primeros 60 s, escalados a la misma resolución). 1.0 = idéntico; por debajo de
+~0.95 conviene revisar el perfil. Tarda 1-3 min y no se puede lanzar mientras hay
+una conversión en curso.
+
+## Sustituir el original (con tu aprobación)
+
+Solo aparece en trabajos **terminados y verificados**. Al pulsarlo:
+
+1. Con `KEEP_ORIGINALS=1`, el original se mueve a `_Originales/<misma ruta>`
+   (respaldo). Con `0` (por defecto) el original se **borra** al sustituir.
+2. La conversión ocupa el lugar del original (mismo nombre y extensión).
+3. Con respaldo, el botón cambia a **Deshacer sustitución**, que lo revierte todo.
+
+Nada se sustituye automáticamente: es siempre un clic tuyo con confirmación.
+
+### Sustituir varios a la vez
+
+En la cola, cada tarjeta tiene una casilla. Al marcar una o varias aparece la
+barra de selección con **Sustituir N originales** y **Quitar N de la cola**
+(además de "Seleccionar todo" en la cabecera).
+
+- **Sustituir en lote** hace primero una comprobación no destructiva: muestra
+  la lista exacta de ficheros que se sustituirían (y los que se omiten y por
+  qué) antes de pedir confirmación. Luego los sustituye de uno en uno.
+- Mientras dura, aparece una **barra de progreso** fija arriba de la cola (y en
+  la tarjeta) con el trabajo actual, el porcentaje con un decimal, los bytes
+  copiados, la velocidad (MB/s) y el tiempo restante. La copia se hace en
+  bloques de 8 MiB, así que la barra avanza de verdad (antes la app parecía
+  colgada porque `shutil.copy` no informaba).
+- Si la conversión y la biblioteca están en el mismo sistema de ficheros, la
+  sustitución es un `rename` instantáneo. Aquí están en dos *bind mounts*
+  distintos del mismo NFS, así que Linux devuelve `EXDEV` y se copia a unos
+  50 MB/s (una película de 3,7 GB tarda ~75 s, con su barra).
+- **Quitar en lote** solo borra entradas de la cola (no toca ningún fichero de
+  la biblioteca) y nunca quita trabajos que estén en cola o convirtiendo.
+
+## Encolar por lotes y vista "Pendientes"
+
+Arriba hay dos selectores:
+
+- **Formato**: destino de la conversión, **AV1** o **H.265**. Al cambiarlo se
+  recalculan los números y la lista de perfiles se filtra sola a los de ese
+  codec (un perfil AV1 no sirve para H.265).
+- **Perfil**: perfil de HandBrake que se usará al encolar desde esta pestaña
+  (el de la barra inferior sigue siendo el de la biblioteca).
+
+Debajo de la descripción aparece una **comparativa** con las dos estimaciones
+para el mismo conjunto de ficheros (archivos, horas y ahorro con AV1 y con
+H.265), para decidir sin ir cambiando el selector.
+
+Los alcances se adaptan al destino:
+
+- **H.264 y otros → destino**: lo que no está en AV1/H.265 (el objetivo principal).
+- **H.265 → AV1** (o **AV1 → H.265**): recompresión de lo que ya es el otro codec
+  moderno. H.265→AV1 ahorra bastante menos que desde H.264; AV1→H.265 **no
+  ahorra nada** (AV1 es más eficiente que H.265: la salida pesa más), y la app
+  lo marca en rojo con el crecimiento estimado antes de dejar encolar. El
+  ahorro se calcula por fichero con una tabla origen→destino (H.264→AV1 0,55;
+  H.264→H.265 0,65; H.265→AV1 0,70; H.265→H.265 0,90; AV1→H.265 1,05), usando
+  el H.264→destino medido de tus conversiones cuando existe.
+- **Todo**: suma de los dos anteriores, es decir todo lo que **no está ya en el
+  codec de destino** (con AV1 seleccionado no aparecen los AV1; con H.265 no
+  salen los H.265). Así el total coincide siempre con pendientes + recompresión.
+
+Cada alcance muestra archivos, GB, horas estimadas y GB de ahorro por carpeta.
+
+Las estimaciones usan tus conversiones reales (velocidad y ratio de tamaño
+medidos); hasta que haya datos usa ~0,1× tiempo real y 45 % de ahorro.
+
+## Pausa automática si Jellyfin transcodifica
+
+Dos modos, en este orden:
+
+1. **API de Jellyfin** (recomendado, requiere `JELLYFIN_URL` + `JELLYFIN_API_KEY` en
+   `.env`): consulta `/Sessions` y pausa solo si hay una sesión con
+   `TranscodingInfo` de **vídeo** (`IsVideoDirect=false`) — es decir, reproducción
+   que realmente gasta CPU. Direct play, remux y transcodes de solo audio no
+   pausan la cola (`JELLYFIN_PAUSE_ON_AUDIO=1` para incluirlos). El aviso dice
+   quién está viendo qué.
+   Ojo: este Jellyfin no acepta `X-Emby-Token` ni `?api_key=`; hay que enviar
+   `Authorization: MediaBrowser Token="<clave>"`.
+2. **`/proc`** (sin API): busca un `ffmpeg` de Jellyfin con más de 8 s de vida.
+   Funciona sin configurar nada, pero es un proxy: también cuenta ffmpeg de
+   escaneos de biblioteca o miniaturas.
+
+En ambos casos HandBrake corre con `nice 19` + `ionice idle`, así que Jellyfin
+tiene prioridad.
+
+**Control manual:** cada trabajo en curso tiene botón **Pausar / Reanudar**. La
+pausa manual usa el mismo mecanismo (`SIGSTOP`), así que tampoco pierde progreso.
+Si Jellyfin está transcodificando no deja reanudar (el aviso lo explica); en
+cuanto termine, se reanuda solo. Cancelar funciona también en pausa.
+
+## Avisos por Telegram
+
+Cada conversión terminada muestra en su tarjeta **dos tiempos**: el de reloj
+(de principio a fin) y el **efectivo** (descontando las pausas por Jellyfin o
+manuales), con el múltiplo respecto a la duración del vídeo:
+
+`⏱ reloj 13 h 05 min · efectivo 11 h 40 min · 6,60× la duración · 1 h 25 min en pausa`
+
+Los trabajos en curso muestran cuánto llevan. El aviso de Telegram lleva las
+mismas cifras. Las conversiones anteriores a esta versión no tienen pausas
+registradas, así que ahí ambos tiempos coinciden.
+
+Cada conversión terminada (o fallida) manda un mensaje con el ahorro y el
+resultado de la verificación, más un enlace a la cola. Sale por el bot
+el bot que configures, al chat de `TELEGRAM_CHAT_ID`. Las credenciales van en el
+`.env` (permisos 600, fuera del control de versiones). Botón **Probar aviso** en
+la pestaña Cola para validar token y destino.
+
+## Convertir en otra máquina (agente)
+
+El servidor puede repartir trabajos a otras máquinas que tengan la biblioteca
+montada. El agente no abre puertos: pide trabajo cada `WORKER_POLL` segundos.
+
+    cp .env.example .env       # ajusta WORKER_SERVER/WORKER_NAME abajo
+    docker compose -f docker-compose.worker.yml up -d --build
+
+Variables del agente (`docker-compose.worker.yml`):
+
+| Variable | Descripción |
+|---|---|
+| `WORKER_SERVER` | URL del servidor, p. ej. `http://192.168.1.10:8099` |
+| `WORKER_NAME` | Nombre visible en la web (por defecto, el hostname) |
+| `WORKER_POLL` | Segundos entre sondeos |
+| `LOGS_DIR` | Carpeta de logs dentro del contenedor (`/data/logs`) |
+
+La biblioteca y la carpeta de salida deben estar montadas **en las mismas rutas
+que en el servidor** (`/media` y `/output`), porque los comandos de HandBrake
+que llegan usan esas rutas. El agente se descarga el `presets.json` efectivo
+(GUI + importados) y reescribe esa ruta en el comando.
+
+En Windows con Docker Desktop, monta la carpeta compartida del NAS en una
+unidad y pásala como volumen, o usa un montaje CIFS dentro de un contenedor
+privilegiado. Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo
+al contenedor (`gpus: all` con NVIDIA, o `/dev/dri` con Intel).
+
+## Seguridad
+
+La app **no tiene autenticación**: está pensada para una red de confianza. Si la
+vas a exponer fuera de tu LAN, ponla detrás de un proxy con autenticación o de
+una VPN, y no publiques el puerto directamente en Internet. El `.env` contiene
+el token del bot: no lo subas al repositorio (ya está en `.gitignore`).
+
+## Licencia
+
+MIT. Ver `LICENSE`.
+
+## Notas
+
+- El escaneo y la navegación usan `/media` montado `:ro`. La única escritura
+  posible en la biblioteca es la sustitución aprobada (`/library`), que además
+  deja siempre copia en `_Originales`.
+- Los `.iso` (imágenes de Blu-ray) se excluyen: ffprobe no puede leerlos.
+- Archivos sin pista de vídeo salen como "Sin pista de vídeo".
+- El rescan manual (botón) solo analiza ficheros nuevos o modificados
+  (compara tamaño + mtime). Para reprocesar todo, `POST /api/scan?force=true`.

@@ -1,0 +1,318 @@
+"""Escaneo de la biblioteca con ffprobe + caché en SQLite."""
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from . import db
+
+ROOT = os.environ.get("LIBRARY_ROOT", "/media")
+WORKERS = int(os.environ.get("SCAN_WORKERS", "6"))
+SCAN_ON_START = os.environ.get("SCAN_ON_START", "1") == "1"
+SCAN_INTERVAL_H = float(os.environ.get("SCAN_INTERVAL_HOURS", "6"))
+
+VIDEO_EXT = {
+    ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".mts", ".webm",
+    ".wmv", ".flv", ".mpg", ".mpeg", ".ogv", ".divx", ".vob", ".rmvb",
+}
+SKIP_DIRS = {"@eadir", "#recycle", "@tmp", "@recycle", ".trash-1000", ".trash",
+             ".git", "lost+found", "system volume information"}
+
+# codec_name de ffprobe -> etiqueta normalizada
+CODEC_MAP = {
+    "hevc": "h265",
+    "h264": "h264",
+    "av1": "av1",
+    "vp9": "vp9",
+    "vp8": "vp8",
+    "mpeg4": "mpeg4",
+    "mpeg2video": "mpeg2",
+    "mpeg1video": "mpeg1",
+    "vc1": "vc1",
+    "wmv3": "wmv3",
+    "theora": "theora",
+}
+
+state = {
+    "running": False,
+    "total": 0,
+    "done": 0,
+    "skipped": 0,
+    "errors": 0,
+    "started": None,
+    "finished": None,
+    "error": None,
+    "current": "",
+    "active": 0,
+}
+_lock = threading.Lock()
+
+
+def _set(**kw):
+    with _lock:
+        state.update(kw)
+
+
+def status():
+    with _lock:
+        s = dict(state)
+    if s["running"] and s["total"]:
+        s["percent"] = round(s["done"] * 100 / s["total"], 1)
+    else:
+        s["percent"] = 100.0 if s["finished"] else 0.0
+    return s
+
+
+def _walk():
+    for dirpath, dirnames, filenames in os.walk(ROOT, followlinks=False):
+        dirnames[:] = [
+            d for d in dirnames
+            if d.lower() not in SKIP_DIRS and not d.startswith(".")
+        ]
+        for fn in filenames:
+            if fn.startswith("."):
+                continue
+            if os.path.splitext(fn)[1].lower() in VIDEO_EXT:
+                yield os.path.join(dirpath, fn)
+
+
+def _bit_depth(pix_fmt, raw_bits):
+    try:
+        if raw_bits and int(raw_bits) > 0:
+            return int(raw_bits)
+    except (TypeError, ValueError):
+        pass
+    if pix_fmt:
+        m = re.search(r"p(\d{2,3})(?:le|be)?$", pix_fmt)
+        if m:
+            return int(m.group(1))
+        if pix_fmt.startswith(("yuvj", "yuva", "gray")):
+            return 8
+    return None
+
+
+def _hdr_label(stream):
+    transfer = (stream.get("color_transfer") or "").lower()
+    primaries = (stream.get("color_primaries") or "").lower()
+    side = json.dumps(stream.get("side_data_list") or []).lower()
+    if "dovi" in side or "dolby vision" in side:
+        return "DV"
+    if transfer == "smpte2084":
+        return "HDR10"
+    if transfer == "arib-std-b67":
+        return "HLG"
+    if primaries in ("bt2020",) and transfer not in ("", "bt709"):
+        return "HDR"
+    return None
+
+
+def _probe(path):
+    cmd = ["ffprobe", "-v", "error", "-of", "json",
+           "-show_format", "-show_streams", path]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return {"probe_ok": 0, "probe_error": "timeout"}
+    if r.returncode != 0:
+        err = (r.stderr or "ffprobe error").strip().splitlines()[-1][:300]
+        return {"probe_ok": 0, "probe_error": err}
+    try:
+        data = json.loads(r.stdout or "{}")
+    except json.JSONDecodeError:
+        return {"probe_ok": 0, "probe_error": "json inválido"}
+
+    fmt = data.get("format") or {}
+    streams = data.get("streams") or []
+    v = next((s for s in streams if s.get("codec_type") == "video"
+              and not (s.get("disposition") or {}).get("attached_pic")), None)
+    audios = [s for s in streams if s.get("codec_type") == "audio"]
+
+    out = {
+        "probe_ok": 1,
+        "probe_error": None,
+        "container": (fmt.get("format_name") or "").split(",")[0],
+        "duration": _num(fmt.get("duration")),
+        "bitrate": _int(fmt.get("bit_rate")),
+        "acodecs": json.dumps(sorted({s.get("codec_name", "?") for s in audios})),
+        "acount": len(audios),
+    }
+    if v:
+        raw = v.get("codec_name")
+        out.update({
+            "vcodec": CODEC_MAP.get(raw, raw or "desconocido"),
+            "vcodec_raw": raw or "desconocido",
+            "vprofile": v.get("profile"),
+            "pix_fmt": v.get("pix_fmt"),
+            "bit_depth": _bit_depth(v.get("pix_fmt"),
+                                    v.get("bits_per_raw_sample") or v.get("bits_per_encoded")),
+            "width": _int(v.get("width")),
+            "height": _int(v.get("height")),
+            "hdr": _hdr_label(v),
+            "fps": _fps(v.get("avg_frame_rate") or v.get("r_frame_rate")),
+        })
+    else:
+        out.update({"vcodec": "desconocido", "vcodec_raw": "sin pista de vídeo"})
+    return out
+
+
+def _num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _int(x):
+    try:
+        return int(float(x))
+    except (TypeError, ValueError):
+        return None
+
+
+def _fps(expr):
+    try:
+        n, d = str(expr).split("/")
+        if float(d) == 0:
+            return None
+        return round(float(n) / float(d), 3)
+    except (ValueError, ZeroDivisionError):
+        return _num(expr)
+
+
+def _row(path):
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        return None
+    ext = os.path.splitext(path)[1].lower()
+    return {
+        "path": path,
+        "dir": os.path.dirname(path),
+        "name": os.path.basename(path),
+        "ext": ext,
+        "size": st.st_size,
+        "mtime": st.st_mtime,
+        "ctime": st.st_ctime,
+    }
+
+
+def _cached(conn, size, mtime, path):
+    row = conn.execute(
+        "SELECT size, mtime FROM files WHERE path = ? AND probe_ok = 1", (path,)
+    ).fetchone()
+    return bool(row) and row["size"] == size and abs((row["mtime"] or 0) - mtime) < 1
+
+
+def scan(force=False):
+    if state["running"]:
+        return False
+    _set(running=True, total=0, done=0, skipped=0, errors=0, started=time.time(),
+         finished=None, error=None, current="", active=0)
+
+    def run():
+        conn = db.connect()
+        try:
+            paths = list(_walk())
+            _set(total=len(paths))
+            seen = set()
+            todo = []
+            for p in paths:
+                row = _row(p)
+                if not row:
+                    continue
+                seen.add(p)
+                if not force and _cached(conn, row["size"], row["mtime"], p):
+                    _set(skipped=state["skipped"] + 1, done=state["done"] + 1)
+                    continue
+                todo.append(row)
+
+            def work(row):
+                res = _probe(row["path"])
+                row.update(res)
+                row["scanned_at"] = time.time()
+                return row
+
+            with ThreadPoolExecutor(max_workers=max(1, WORKERS)) as pool:
+                futures = [pool.submit(work, r) for r in todo]
+                for fut in as_completed(futures):
+                    try:
+                        row = fut.result()
+                    except Exception as e:  # noqa: BLE001
+                        _set(errors=state["errors"] + 1, done=state["done"] + 1)
+                        state["current"] = str(e)[:120]
+                        continue
+                    conn.execute(
+                        """INSERT INTO files (path, dir, name, ext, size, mtime, ctime,
+                               duration, bitrate, container, vcodec, vcodec_raw, vprofile,
+                               pix_fmt, bit_depth, width, height, hdr, fps, acodecs, acount,
+                               probe_ok, probe_error, scanned_at)
+                           VALUES (:path, :dir, :name, :ext, :size, :mtime, :ctime,
+                               :duration, :bitrate, :container, :vcodec, :vcodec_raw, :vprofile,
+                               :pix_fmt, :bit_depth, :width, :height, :hdr, :fps, :acodecs, :acount,
+                               :probe_ok, :probe_error, :scanned_at)
+                           ON CONFLICT(path) DO UPDATE SET
+                               dir=excluded.dir, name=excluded.name, ext=excluded.ext,
+                               size=excluded.size, mtime=excluded.mtime, ctime=excluded.ctime,
+                               duration=excluded.duration, bitrate=excluded.bitrate,
+                               container=excluded.container, vcodec=excluded.vcodec,
+                               vcodec_raw=excluded.vcodec_raw, vprofile=excluded.vprofile,
+                               pix_fmt=excluded.pix_fmt, bit_depth=excluded.bit_depth,
+                               width=excluded.width, height=excluded.height, hdr=excluded.hdr,
+                               fps=excluded.fps, acodecs=excluded.acodecs, acount=excluded.acount,
+                               probe_ok=excluded.probe_ok, probe_error=excluded.probe_error,
+                               scanned_at=excluded.scanned_at""",
+                        {k: row.get(k) for k in (
+                            "path", "dir", "name", "ext", "size", "mtime", "ctime",
+                            "duration", "bitrate", "container", "vcodec", "vcodec_raw",
+                            "vprofile", "pix_fmt", "bit_depth", "width", "height", "hdr",
+                            "fps", "acodecs", "acount", "probe_ok", "probe_error",
+                            "scanned_at")},
+                    )
+                    if not row.get("probe_ok"):
+                        _set(errors=state["errors"] + 1)
+                    _set(done=state["done"] + 1, current=row["name"][:120])
+                    if state["done"] % 25 == 0:
+                        conn.commit()
+
+            conn.commit()
+
+            # limpia ficheros que ya no existen
+            rows = conn.execute("SELECT path FROM files").fetchall()
+            gone = [r["path"] for r in rows if r["path"] not in seen]
+            if gone:
+                conn.executemany("DELETE FROM files WHERE path = ?", [(g,) for g in gone])
+            db.set_meta(conn, "last_scan", time.time())
+            db.set_meta(conn, "last_scan_files", len(seen))
+            conn.commit()
+        except Exception as e:  # noqa: BLE001
+            _set(error=f"{type(e).__name__}: {e}")
+        finally:
+            conn.close()
+            _set(running=False, finished=time.time(), current="")
+
+    threading.Thread(target=run, daemon=True, name="scanner").start()
+    return True
+
+
+def maybe_scan_on_start():
+    if not SCAN_ON_START:
+        return
+    threading.Timer(2.0, lambda: scan(force=False)).start()
+    if SCAN_INTERVAL_H > 0:
+        threading.Thread(target=_scheduler_loop, args=(SCAN_INTERVAL_H,),
+                         daemon=True, name="scan-scheduler").start()
+
+
+def _scheduler_loop(hours):
+    """Rescaneo incremental periódico para detectar ficheros nuevos."""
+    while True:
+        time.sleep(hours * 3600)
+        while state["running"]:
+            time.sleep(30)
+        try:
+            scan(force=False)
+        except Exception:  # noqa: BLE001
+            pass

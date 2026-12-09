@@ -1,0 +1,121 @@
+import os
+import sqlite3
+
+DB_PATH = os.environ.get("DB_PATH", "/data/library.db")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS files (
+    path        TEXT PRIMARY KEY,
+    dir         TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    ext         TEXT,
+    size        INTEGER,
+    mtime       REAL,
+    ctime       REAL,
+    duration    REAL,
+    bitrate     INTEGER,
+    container   TEXT,
+    vcodec      TEXT,
+    vcodec_raw  TEXT,
+    vprofile    TEXT,
+    pix_fmt     TEXT,
+    bit_depth   INTEGER,
+    width       INTEGER,
+    height      INTEGER,
+    hdr         TEXT,
+    fps         REAL,
+    acodecs     TEXT,
+    acount      INTEGER,
+    probe_ok    INTEGER DEFAULT 0,
+    probe_error TEXT,
+    scanned_at  REAL
+);
+CREATE INDEX IF NOT EXISTS idx_files_dir    ON files(dir);
+CREATE INDEX IF NOT EXISTS idx_files_vcodec ON files(vcodec);
+CREATE INDEX IF NOT EXISTS idx_files_name   ON files(name);
+
+CREATE TABLE IF NOT EXISTS meta (
+    k TEXT PRIMARY KEY,
+    v TEXT
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    path        TEXT NOT NULL,
+    rel         TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    size        INTEGER,
+    preset      TEXT,
+    preset_full TEXT,
+    out_path    TEXT,
+    out_size    INTEGER,
+    status      TEXT DEFAULT 'queued',
+    progress    REAL DEFAULT 0,
+    fps         REAL,
+    eta         INTEGER,
+    message     TEXT,
+    log         TEXT,
+    created     REAL,
+    started     REAL,
+    finished    REAL
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+
+CREATE TABLE IF NOT EXISTS workers (
+    name       TEXT PRIMARY KEY,
+    host       TEXT,
+    last_seen  REAL,
+    version    TEXT,
+    note       TEXT
+);
+"""
+
+# columnas añadidas después de la v1 (migración suave)
+MIGRATIONS = [
+    ("jobs", "verify", "TEXT"),
+    ("jobs", "verify_ok", "INTEGER"),
+    ("jobs", "ssim", "REAL"),
+    ("jobs", "ssim_at", "REAL"),
+    ("jobs", "replaced", "INTEGER"),
+    ("jobs", "replaced_at", "REAL"),
+    ("jobs", "duration", "REAL"),
+    ("jobs", "paused_sec", "REAL"),
+    ("jobs", "pid", "INTEGER"),
+    ("jobs", "pause_requested", "INTEGER DEFAULT 0"),
+    ("jobs", "worker", "TEXT"),
+    ("jobs", "claimed_at", "REAL"),
+    ("jobs", "cmd", "TEXT"),
+    ("jobs", "cancel_requested", "INTEGER"),
+]
+
+
+def connect():
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    return conn
+
+
+def init():
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    conn = connect()
+    conn.executescript(SCHEMA)
+    for table, col, typ in MIGRATIONS:
+        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+        if col not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+    conn.commit()
+    conn.close()
+
+
+def get_meta(conn, key, default=None):
+    row = conn.execute("SELECT v FROM meta WHERE k = ?", (key,)).fetchone()
+    return row["v"] if row else default
+
+
+def set_meta(conn, key, value):
+    conn.execute(
+        "INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        (key, str(value)),
+    )

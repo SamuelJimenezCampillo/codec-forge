@@ -1,0 +1,17 @@
+# datos y configuración de la máquina (no se publican)
+data/
+logs/
+.env
+docker-compose.yaml
+docker-compose.local.yml
+worker-data/
+*.bak-*
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# basura del sistema
+.DS_Store
+Thumbs.db

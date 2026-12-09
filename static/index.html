@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codec Forge · Biblioteca</title>
+<link rel="stylesheet" href="/static/style.css?v=__V__">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo">⚒</span>
+    <div>
+      <h1>Codec Forge</h1>
+      <div class="crumbs" id="crumbs"></div>
+    </div>
+  </div>
+  <div class="actions">
+    <nav class="tabs">
+      <button class="tab on" id="tab-lib">Biblioteca</button>
+      <button class="tab" id="tab-pending">Pendientes</button>
+      <button class="tab" id="tab-queue">Cola <span class="pill" id="queuecount">0</span></button>
+    </nav>
+    <input id="search" type="search" placeholder="Buscar por nombre…" autocomplete="off">
+    <label class="dim small" style="display:flex;align-items:center;gap:6px;cursor:pointer"
+           title="Lista también los ficheros de todas las subcarpetas; las carpetas siguen visibles para navegar">
+      <input type="checkbox" id="recursive"> Subcarpetas
+    </label>
+    <a id="export" class="btn ghost" href="/api/export">CSV</a>
+    <button id="presetsbtn" class="btn ghost">Perfiles</button>
+    <button id="rescan" class="btn">Rescanear</button>
+  </div>
+</header>
+
+<div class="scanbar" id="scanbar" hidden>
+  <div class="scanbar-fill" id="scanbar-fill"></div>
+  <span id="scanbar-text"></span>
+</div>
+
+<section id="view-lib">
+  <section class="chips" id="chips"></section>
+  <main>
+    <div class="folders" id="folders"></div>
+    <div class="tablewrap">
+      <table id="table">
+        <thead>
+          <tr>
+            <th class="chk"><input type="checkbox" id="selectall" title="Seleccionar los visibles"></th>
+            <th data-sort="name" class="sortable">Archivo</th>
+            <th data-sort="vcodec" class="sortable">Codec</th>
+            <th data-sort="height" class="sortable">Resolución</th>
+            <th data-sort="bit_depth" class="sortable">Bits</th>
+            <th>HDR</th>
+            <th>Audio</th>
+            <th data-sort="size" class="sortable num">Tamaño</th>
+            <th data-sort="mtime" class="sortable">Modificado</th>
+            <th data-sort="ctime" class="sortable">Creado</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="empty" id="empty" hidden>No hay ficheros de vídeo que coincidan.</div>
+      <div class="more" id="more" hidden><button class="btn ghost" id="morebtn">Cargar más</button></div>
+    </div>
+  </main>
+</section>
+
+<section id="view-pending" hidden>
+  <div class="queuehead">
+    <div>
+      <h2>Pendientes de convertir</h2>
+      <p class="dim" id="pendinginfo">Calculando…</p>
+      <p class="dim small" id="pendingcompare"></p>
+    </div>
+    <div class="actions">
+      <label class="dim small" for="targetsel">Formato:</label>
+      <select id="targetsel" title="Codec de destino de la conversión">
+        <option value="av1">AV1</option>
+        <option value="hevc">H.265</option>
+      </select>
+      <label class="dim small" for="pendingpreset">Perfil:</label>
+      <select id="pendingpreset" title="Perfil de HandBrake que se usará"></select>
+      <button class="btn" id="bulkall">Encolar todo</button>
+    </div>
+  </div>
+  <div class="scopes" id="scopes">
+    <button class="sbtn on" data-scope="pending">H.264 y otros → AV1</button>
+    <button class="sbtn" data-scope="other">H.265 → AV1</button>
+    <button class="sbtn" data-scope="all">Todo</button>
+  </div>
+  <div class="pending" id="pendingbox"></div>
+</section>
+
+<section id="view-queue" hidden>
+  <div class="queuehead">
+    <div>
+      <h2>Cola de conversión</h2>
+      <p class="dim" id="queueinfo">Los trabajos se ejecutan de uno en uno.</p>
+    </div>
+    <div class="actions">
+      <label class="dim small" style="display:flex;align-items:center;gap:6px;cursor:pointer"
+             title="Marcar o desmarcar todos los trabajos de la lista">
+        <input type="checkbox" id="jobselectall"> Seleccionar todo
+      </label>
+      <button class="btn ghost" id="testnotify">Probar aviso</button>
+      <button class="btn ghost" id="clearfinished">Borrar terminados</button>
+    </div>
+  </div>
+  <div class="queuebars" id="queuebars" hidden>
+    <div class="jobselbar" id="jobselbar" hidden>
+      <span id="jobselcount">0 seleccionados</span>
+      <button class="btn tiny" id="bulkreplace">Sustituir originales</button>
+      <button class="btn tiny ghost" id="bulkdel">Quitar de la cola</button>
+      <button class="btn tiny ghost" id="bulkclear">Limpiar selección</button>
+    </div>
+    <div class="replacebar" id="replacebar" hidden>
+      <div class="replacebar-fill" id="replacebar-fill"></div>
+      <span id="replacebar-text"></span>
+    </div>
+  </div>
+  <div id="jobs" class="jobs"></div>
+  <div class="empty" id="jobsempty" hidden>No hay conversiones en la cola.</div>
+</section>
+
+<div class="selbar" id="selbar" hidden>
+  <span id="selcount">0 seleccionados</span>
+  <label class="dim" for="preset">Perfil:</label>
+  <select id="preset"></select>
+  <label class="dim" for="worker">Máquina:</label>
+  <select id="worker"></select>
+  <button id="convert" class="btn">Convertir</button>
+  <button id="clearsel" class="btn ghost">Limpiar</button>
+</div>
+
+<footer class="bottom">
+  <span id="summary"></span>
+  <span id="lastscan"></span>
+</footer>
+
+<div class="modal" id="presetsmodal" hidden>
+  <div class="modalbox">
+    <div class="modalhead">
+      <b>Perfiles de HandBrake</b>
+      <button class="btn tiny ghost" id="presetsclose">Cerrar</button>
+    </div>
+    <p class="dim small">Los perfiles propios se leen de <code>presets.json</code> (solo lectura).
+      Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se
+      añaden a la lista al convertir, sin tocar el fichero original.</p>
+    <div class="modalactions">
+      <label class="btn tiny" for="presetsfile">Importar presets.json…</label>
+      <input type="file" id="presetsfile" accept=".json,application/json" hidden multiple>
+      <a class="btn tiny ghost" id="presetsdownload" href="/api/presets/file" download="presets.json">Descargar los actuales</a>
+      <button class="btn tiny ghost" id="presetsclear">Quitar los importados</button>
+    </div>
+    <div class="dropzone" id="presetsdrop">
+      Arrastra aquí el <code>presets.json</code> exportado de HandBrake<br>
+      <small class="dim">o pulsa "Importar presets.json…". También vale soltarlo en cualquier sitio de la app.</small>
+    </div>
+    <div class="presetslist" id="presetslist"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="/static/app.js?v=__V__"></script>
+</body>
+</html>
