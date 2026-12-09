@@ -31,6 +31,14 @@ const state = {
 };
 
 /* ---------------- idioma (es/en) ---------------- */
+// si el acceso está activado y la sesión caduca, cualquier llamada lleva al login
+const _rawFetch = window.fetch.bind(window);
+window.fetch = async (url, opts) => {
+  const r = await _rawFetch(url, opts);
+  if (r.status === 401 && !String(url).includes("/api/login")) { location.href = "/login"; }
+  return r;
+};
+
 const I18N = {
   es: {
     "title": "Codec Forge · Biblioteca",
@@ -519,6 +527,43 @@ function syncQueueSticky() {
 }
 window.addEventListener("resize", syncQueueSticky);
 
+// los mensajes de estado los escribe el servidor en español; aquí se traducen
+const MSGS = [
+  [/^completado y verificado(.*)$/i, (m, rest) => `completed and verified${tmsg(rest)}`],
+  [/^completado, revisar(.*)$/i, (m, rest) => `completed, needs review${tmsg(rest)}`],
+  [/^arrancando HandBrakeCLI$/i, () => "starting HandBrakeCLI"],
+  [/^cancelado por el usuario$/i, () => "cancelled by the user"],
+  [/^cancelado antes de empezar$/i, () => "cancelled before starting"],
+  [/^reencolado: Jellyfin empezó a transcodificar$/i, () => "re-queued: Jellyfin started transcoding"],
+  [/^reenganchado tras reiniciar la app$/i, () => "re-attached after restarting the app"],
+  [/^interrumpido: el proceso de HandBrake ya no existe$/i, () => "interrupted: the HandBrake process no longer exists"],
+  [/^sustituyendo el original…$/i, () => "replacing the original…"],
+  [/^sustitución deshecha$/i, () => "replacement undone"],
+  [/^▶ reanudado$/i, () => "▶ resumed"],
+  [/^⏸ pausado por ti$/i, () => "⏸ paused by you"],
+  [/^⏸ pausado por ti \(recuperado tras reinicio\)$/i, () => "⏸ paused by you (restored after restart)"],
+  [/^⏸ pausa pedida a (.+)$/i, (m, w) => `⏸ pause requested on ${w}`],
+  [/^▶ reanudando en (.+)$/i, (m, w) => `▶ resuming on ${w}`],
+  [/^en marcha en (.+)$/i, (m, w) => `running on ${w}`],
+  [/^la máquina (.+) dejó de responder$/i, (m, w) => `machine ${w} stopped responding`],
+  [/^la máquina (.+) se reinició y ya no lo estaba convirtiendo$/i, (m, w) => `machine ${w} restarted and was no longer converting it`],
+  [/^HandBrake salió con código (.+)$/i, (m, c) => `HandBrake exited with code ${c}`],
+  [/^cancelando en (.+)…$/i, (m, w) => `cancelling on ${w}…`],
+  [/^original sustituido \(copia en (.+)\)$/i, (m, d) => `original replaced (backup in ${d})`],
+  [/^original sustituido \(original borrado\)$/i, () => "original replaced (original deleted)"],
+  [/^error al sustituir: (.+)$/i, (m, e) => `error replacing: ${e}`],
+  [/^revisar: (.+)$/i, (m, e) => `needs review: ${e}`],
+];
+
+function tmsg(text) {
+  if (!text || LANG !== "en") return text || "";
+  for (const [re, fn] of MSGS) {
+    const mm = re.exec(text);
+    if (mm) return fn(...mm);
+  }
+  return text;
+}
+
 function queuedEstimate(j) {
   const parts = [];
   if (j.est_seconds) parts.push(`≈${fmtDur(j.est_seconds)}`);
@@ -606,7 +651,7 @@ function renderJobs() {
     const stLabel = pausedNow ? L("pausado", "paused") : statusLabel(j.status);
     const stClass = pausedNow ? "paused" : j.status;
     const out = j.out_path ? `<div class="dim small">${L("salida", "output")}: <code>${esc(j.out_path)}</code></div>` : "";
-    const msg = j.message ? `<div class="dim small">${esc(j.message)}</div>` : "";
+    const msg = j.message ? `<div class="dim small">${esc(tmsg(j.message))}</div>` : "";
     // tiempo de reloj y tiempo efectivo (descontando pausas)
     let tiempo = "";
     if (j.started && (j.status === "done" || j.status === "error" || j.status === "canceled")) {
@@ -1401,6 +1446,25 @@ function renderSettings() {
       ${check("setonstart", st.scan_on_start, L("Escanear al arrancar", "Scan on startup"))}
     </div>
     <div class="setgroup">
+      <div class="settitle">${L("Acceso", "Access")}</div>
+      ${check("setauthen", st.auth_enabled, L("Pedir usuario y contraseña", "Require a password"))}
+      <div class="setrow">
+        <label for="setauthuser">${L("Usuario", "User")}</label>
+        <div><input id="setauthuser" type="text" autocomplete="off" value="${esc(st.auth_user || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setauthpass">${L("Contraseña", "Password")}</label>
+        <div>
+          <input id="setauthpass" type="password" autocomplete="new-password" placeholder="${st.auth_pass_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("sin contraseña", "no password yet")}">
+          <div class="dim small">${L("Hasta que haya usuario y contraseña guardados no se pide nada, aunque la casilla esté marcada. Las máquinas de conversión (agentes) no piden contraseña.", "Nothing is asked until a user and password are saved, even if the box is ticked. Conversion machines (agents) never ask for a password.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label>&nbsp;</label>
+        <div><button class="btn tiny ghost" id="setlogout">${L("Cerrar sesión", "Log out")}</button></div>
+      </div>
+    </div>
+    <div class="setgroup">
       <div class="settitle">${L("Avisos e histórico", "Notifications and history")}</div>
       ${check("setndone", st.notify_done, L("Avisar de conversiones terminadas", "Notify finished jobs"))}
       ${check("setnerror", st.notify_error, L("Avisar de errores", "Notify errors"))}
@@ -1414,6 +1478,12 @@ function renderSettings() {
       </div>
     </div>`;
 }
+
+document.addEventListener("click", (e) => {
+  if (e.target && e.target.id === "setlogout") {
+    fetch("/api/logout", { method: "POST" }).then(() => { location.href = "/login"; });
+  }
+});
 
 $("#settingssave").addEventListener("click", async () => {
   const values = {
@@ -1435,11 +1505,15 @@ $("#settingssave").addEventListener("click", async () => {
     scan_on_start: $("#setonstart").checked,
     notify_done: $("#setndone").checked,
     notify_error: $("#setnerror").checked,
+    auth_enabled: $("#setauthen").checked,
+    auth_user: $("#setauthuser").value.trim(),
     notify_replace: $("#setnreplace").checked,
     retention_days: Number($("#setretention").value || 0),
   };
   const key = $("#setjfkey").value.trim();
   if (key) values.jellyfin_key = key;
+  const pw = $("#setauthpass").value;
+  if (pw) values.auth_pass = pw;
   const r = await fetch("/api/settings", {
     method: "PUT", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ values }),

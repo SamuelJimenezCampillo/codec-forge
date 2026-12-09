@@ -1,0 +1,29 @@
+# Codec Forge · arranque rápido (sin editar nada)
+#
+#   1. mete tu biblioteca en ./biblioteca (o cambia la ruta de abajo)
+#   2. cp -r /ruta/a/ghb ./presets     (carpeta de HandBrake con presets.json)
+#   3. docker compose -f docker-compose.quickstart.yml up -d --build
+#   4. http://IP:8099
+#
+# Todo lo demás (idioma, audio, Jellyfin, avisos…) se configura en la pestaña
+# Ajustes de la web y se guarda en ./data.
+services:
+  codec-forge:
+    build: .
+    container_name: codec-forge
+    restart: unless-stopped
+    ports:
+      - "8099:8080"
+    environment:
+      - LIBRARY_ROOT=/media
+      - LIBRARY_RW=/library
+      - OUTPUT_ROOT=/output
+      - PRESETS_FILE=/presets/presets.json
+      - DB_PATH=/data/library.db
+      - TZ=${TZ:-Europe/Madrid}
+    volumes:
+      - ./biblioteca:/media:ro
+      - ./biblioteca:/library
+      - ./convertidos:/output
+      - ./presets:/presets:ro
+      - ./data:/data

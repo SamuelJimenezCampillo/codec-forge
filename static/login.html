@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codec Forge · Acceso</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  body{display:flex;align-items:center;justify-content:center;min-height:100vh}
+  .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:26px 26px 22px;width:min(360px,92vw)}
+  .box h1{font-size:16px;margin:0 0 4px}
+  .box p{color:var(--dim);font-size:12.5px;margin:0 0 16px}
+  .box input{width:100%;box-sizing:border-box;margin-bottom:10px;background:var(--panel2);
+    color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:9px 11px;font-size:14px}
+  .box button{width:100%;margin-top:4px}
+  .err{color:var(--other);font-size:12.5px;min-height:16px;margin-top:10px}
+</style>
+</head>
+<body>
+<form class="box" id="f">
+  <h1>Codec Forge</h1>
+  <p>Introduce el usuario y la contraseña configurados en Ajustes.</p>
+  <input id="u" placeholder="Usuario" autocomplete="username" autofocus>
+  <input id="p" type="password" placeholder="Contraseña" autocomplete="current-password">
+  <button class="btn" type="submit">Entrar</button>
+  <div class="err" id="e"></div>
+</form>
+<script>
+document.getElementById("f").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const e = document.getElementById("e");
+  e.textContent = "";
+  const r = await fetch("/api/login", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user: document.getElementById("u").value,
+                           password: document.getElementById("p").value }),
+  });
+  if (r.ok) { location.href = "/"; return; }
+  const d = await r.json().catch(() => ({}));
+  e.textContent = d.detail || "No se pudo entrar";
+});
+</script>
+</body>
+</html>

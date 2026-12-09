@@ -11,10 +11,24 @@ sustitución del original y cálculo de ahorro.
 ## Puesta en marcha
 
 Requisitos: Docker con Compose y una biblioteca de vídeo en el host (local o NFS
-montado). HandBrake y ffprobe van dentro de la imagen.
+montado). HandBrake y ffprobe van dentro de la imagen: no hay que instalar nada
+más.
+
+### Lo rápido (sin editar ficheros)
 
     git clone <url-del-repositorio> codec-forge
     cd codec-forge
+    ln -s /ruta/a/tu/biblioteca ./biblioteca      # o cópiala ahí
+    mkdir -p convertidos data
+    cp -r ~/.config/ghb ./presets                 # carpeta con presets.json
+    docker compose -f docker-compose.quickstart.yml up -d --build
+
+Abrir `http://IP-DEL-SERVIDOR:8099`. Todo lo demás —idioma, audio, Jellyfin,
+avisos de Telegram, acceso con contraseña— se configura en **Ajustes** y se
+guarda en `./data`.
+
+### Con rutas propias
+
     cp docker-compose.example.yml docker-compose.yml
     cp .env.example .env          # ajusta LIBRARY_PATH, OUTPUT_PATH, PRESETS_DIR…
     docker compose up -d --build
@@ -225,6 +239,31 @@ línea y en las celdas de Tiempo y Ahorro) se explica el motivo.
 
 Cada trabajo en cola que aún no ha empezado muestra su tiempo y peso estimados
 en la tarjeta de la cola, con el mismo criterio.
+
+## Acceso con contraseña (opcional)
+
+En **Ajustes → Acceso** se puede marcar «Pedir usuario y contraseña». Hasta que
+haya usuario y contraseña guardados no se pide nada, aunque la casilla esté
+marcada, así que no hay forma de dejarse fuera por error.
+
+- La contraseña se guarda como hash PBKDF2 (200 000 iteraciones) en la base de
+  datos y **nunca** se devuelve al navegador.
+- La sesión es una cookie firmada con un secreto aleatorio del propio servidor,
+  válida 30 días; «Cerrar sesión» la borra.
+- Los **agentes de conversión** (`/api/worker/*`) quedan exentos: son máquinas de
+  la red local sin navegador. Si expones la app a internet, ponla detrás de un
+  proxy con HTTPS y no abras ese prefijo.
+- Si cambias el usuario, la contraseña guardada deja de valer y hay que poner
+  una nueva (se desactiva el acceso hasta entonces).
+
+## Pruebas
+
+    ./tests/run.sh
+
+Usan una base de datos y un `presets.json` temporales: no tocan la biblioteca ni
+los ajustes reales. Cubren estimaciones (sin datos, una muestra, por máquina,
+ratio por codec), encolado (duplicados, rutas fuera de la biblioteca, perfil
+desconocido), retención (solo sustituidos) y el acceso (hash y cookie firmada).
 
 ## Pausa automática si Jellyfin transcodifica
 

@@ -325,7 +325,8 @@ def notify_check():
     except Exception as e:  # noqa: BLE001
         out["error"] = f"token inválido o sin red: {type(e).__name__}"
         return out
-    ok, err = notify("🔔 <b>Prueba de notificación</b>\nCodec Forge usará este bot para avisarte.")
+    ok, err = notify(_T("🔔 <b>Prueba de notificación</b>\nCodec Forge usará este bot para avisarte.",
+                        "🔔 <b>Notification test</b>\nCodec Forge will use this bot to message you."))
     out["sent"] = ok
     out["detail"] = err
     return out
@@ -573,6 +574,28 @@ def load_presets():
 
 
 # ---------------------------------------------------------------- helpers
+CHK_EN = {
+    "file": "Output file", "probe": "ffprobe", "vstream": "Video stream",
+    "codec": "Codec", "duration": "Duration", "audio": "Audio tracks",
+    "decode": "Decodes cleanly", "timestamps": "Timestamps in order",
+    "size": "Space saved",
+}
+
+
+def _T(es, en):
+    """Texto de Telegram en el idioma elegido en Ajustes."""
+    try:
+        return en if (cfg.get("lang") or "es") == "en" else es
+    except Exception:  # noqa: BLE001
+        return es
+
+
+def _chk_label(c):
+    if (cfg.get("lang") or "es") == "en":
+        return CHK_EN.get(c.get("key") or "", c.get("label") or "")
+    return c.get("label") or ""
+
+
 def notify_event(kind, text):
     """Envía el aviso solo si ese tipo de evento está activado en los ajustes."""
     key = {"done": "notify_done", "error": "notify_error", "replace": "notify_replace"}.get(kind)
@@ -644,6 +667,17 @@ def _parse_eta(text):
 
 
 # ---------------------------------------------------------------- worker
+def _maintenance_loop(interval=6 * 3600):
+    """Tareas de mantenimiento: purga por retención y muestras que falten."""
+    while True:
+        time.sleep(interval)
+        try:
+            backfill_stats()
+            prune_finished()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def start_worker():
     if _state.get("thread"):
         return
@@ -652,6 +686,8 @@ def start_worker():
                          name="handbrake-worker")
     _state["thread"] = t
     t.start()
+    threading.Thread(target=_maintenance_loop, daemon=True,
+                     name="codec-forge-maintenance").start()
 
 
 def _recover():
@@ -1122,8 +1158,10 @@ def request_ssim(job_id):
             try:
                 umbral = float(cfg.get("ssim_min") or 0.95)
                 if val is not None and val < umbral:
-                    notify_event("done", f"⚠ <b>Calidad baja</b>\n<i>{job['name'][:80]}</i>\n"
-                                        f"SSIM {val:.4f} (umbral {umbral:.2f})")
+                    notify_event("done", _T(f"⚠ <b>Calidad baja</b>\n<i>{job['name'][:80]}</i>\n"
+                                            f"SSIM {val:.4f} (umbral {umbral:.2f})",
+                                            f"⚠ <b>Low quality</b>\n<i>{job['name'][:80]}</i>\n"
+                                            f"SSIM {val:.4f} (threshold {umbral:.2f})"))
             except Exception:  # noqa: BLE001
                 pass
         except Exception as e:  # noqa: BLE001
@@ -1211,7 +1249,8 @@ def _pause_monitor(pid, job_id):
                 _set(suspended=True, paused=banner)
                 _update(conn, job_id, message=motivo[:250])
                 if not manual:
-                    notify(f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.")
+                    notify(_T(f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.",
+                              f"⏸ <b>Conversion paused</b>\n{why}\nIt resumes by itself when done."))
             elif not want and suspended:
                 if not _signal_group(pid, signal.SIGCONT):
                     break
@@ -1219,7 +1258,7 @@ def _pause_monitor(pid, job_id):
                 _set(suspended=False, paused=None)
                 _update(conn, job_id, message="▶ reanudado")
                 if not auto:
-                    notify("▶️ <b>Conversión reanudada</b>")
+                    notify(_T("▶️ <b>Conversión reanudada</b>", "▶️ <b>Conversion resumed</b>"))
             time.sleep(2)
     finally:
         if _state.get("suspended"):
@@ -1491,8 +1530,10 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
                 started=None, out_path=None,
                 message="reencolado: Jellyfin empezó a transcodificar")
-        notify(f"⏸ <b>Conversión pausada</b>\nJellyfin está transcodificando, así que "
-               f"<i>{job['name'][:80]}</i> vuelve a la cola.")
+        notify(_T(f"⏸ <b>Conversión pausada</b>\nJellyfin está transcodificando, así que "
+                  f"<i>{job['name'][:80]}</i> vuelve a la cola.",
+                  f"⏸ <b>Conversion re-queued</b>\nJellyfin is transcoding, so "
+                  f"<i>{job['name'][:80]}</i> goes back to the queue."))
     elif canceled:
         _update(conn, job["id"], status="canceled", finished=time.time(), paused_sec=pausado,
                 message="cancelado por el usuario", log="\n".join(log_lines[-15:]))
@@ -1506,8 +1547,10 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         _update(conn, job["id"], status="error", finished=time.time(), paused_sec=pausado,
                 message=f"HandBrake salió con código {rc}",
                 log="\n".join(log_lines[-25:]))
-        notify_event("error", f"❌ <b>Error al convertir</b>\n<i>{job['name'][:80]}</i>\n"
-               f"código {rc}: {(log_lines[-1] if log_lines else '')[:150]}")
+        notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{job['name'][:80]}</i>\n"
+                                 f"código {rc}: {(log_lines[-1] if log_lines else '')[:150]}",
+                                 f"❌ <b>Conversion failed</b>\n<i>{job['name'][:80]}</i>\n"
+                                 f"code {rc}: {(log_lines[-1] if log_lines else '')[:150]}"))
     try:
         os.remove(_cancel_flag(job["id"]))
     except OSError:
@@ -1570,7 +1613,8 @@ def _elapsed(job):
 def _done_message(job, size, ok, checks):
     src_size = job.get("size") or 0
     saved = f" ({100 * (1 - size / src_size):.0f}%)" if src_size and size else ""
-    head = "✅ <b>Conversión terminada</b>" if ok else "⚠️ <b>Conversión terminada, revisar</b>"
+    head = (_T("✅ <b>Conversión terminada</b>", "✅ <b>Conversion finished</b>") if ok
+            else _T("⚠️ <b>Conversión terminada, revisar</b>", "⚠️ <b>Conversion finished, needs review</b>"))
     lines = [head, f"<i>{job['name'][:90]}</i>"]
     if size and src_size:
         lines.append(f"{_fmt_bytes(src_size)} → {_fmt_bytes(size)}{saved}")
@@ -1578,19 +1622,21 @@ def _done_message(job, size, ok, checks):
         lines.append(_fmt_bytes(size))
     bad = [c for c in checks if not c["ok"]]
     if bad:
-        lines.append("✗ " + "; ".join(f'{c["label"]}: {c["detail"]}' for c in bad)[:300])
+        lines.append("✗ " + "; ".join(f'{_chk_label(c)}: {c["detail"]}' for c in bad)[:300])
     seg = _elapsed(job)
     if seg:
         pausa = float(job.get("paused_sec") or 0)
         efectivo = max(0.0, seg - pausa)
-        linea = f"⏱ Reloj {_fmt_dur(seg)} · efectivo {_fmt_dur(efectivo)}"
+        linea = _T(f"⏱ Reloj {_fmt_dur(seg)} · efectivo {_fmt_dur(efectivo)}",
+                   f"⏱ Wall {_fmt_dur(seg)} · effective {_fmt_dur(efectivo)}")
         if job.get("duration"):
-            linea += f" ({efectivo / job['duration']:.2f}× la duración del vídeo)"
+            linea += _T(f" ({efectivo / job['duration']:.2f}× la duración del vídeo)",
+                        f" ({efectivo / job['duration']:.2f}× the video duration)")
         if pausa >= 60:
-            linea += f" · {_fmt_dur(pausa)} en pausa"
+            linea += _T(f" · {_fmt_dur(pausa)} en pausa", f" · {_fmt_dur(pausa)} paused")
         lines.append(linea)
     if BASE_URL:
-        lines.append(f'<a href="{BASE_URL}?v=queue">Abrir la cola</a>')
+        lines.append(f'<a href="{BASE_URL}?v=queue">{_T("Abrir la cola", "Open the queue")}</a>')
     return "\n".join(lines)
 
 
@@ -2131,7 +2177,8 @@ def _do_replace_batch(items):
                 _update(conn, job["id"], message=f"error al sustituir: {err}"[:200])
                 conn.close()
                 if notify_each:
-                    notify_event("replace", f"❌ <b>No se pudo sustituir</b>\n<i>{job['name'][:80]}</i>\n{err}")
+                    notify_event("replace", _T(f"❌ <b>No se pudo sustituir</b>\n<i>{job['name'][:80]}</i>\n{err}",
+                                               f"❌ <b>Could not replace</b>\n<i>{job['name'][:80]}</i>\n{err}"))
             with _lock:
                 cur = _state.get("replacing")
                 if isinstance(cur, dict):
@@ -2145,8 +2192,10 @@ def _do_replace_batch(items):
             ok_n += 1 if ok else 0
             fail_n += 0 if ok else 1
         if not notify_each:
-            notify_event("replace", f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
-                   + (f", {fail_n} con error" if fail_n else ""))
+            notify_event("replace", _T(f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
+                                       + (f", {fail_n} con error" if fail_n else ""),
+                                       f"🔁 <b>Bulk replacements</b>\n{ok_n} done"
+                                       + (f", {fail_n} failed" if fail_n else "")))
     finally:
         _set(replacing=None)
         try:
@@ -2214,7 +2263,8 @@ def _replace_one(item, notify_item=True):
         _update(conn, job["id"], message=f"error al sustituir: {err}"[:200])
         conn.close()
         if notify_item:
-            notify(f"❌ <b>No se pudo sustituir</b>\n<i>{job['name'][:80]}</i>\n{err}")
+            notify(_T(f"❌ <b>No se pudo sustituir</b>\n<i>{job['name'][:80]}</i>\n{err}",
+                      f"❌ <b>Could not replace</b>\n<i>{job['name'][:80]}</i>\n{err}"))
         return False, err
 
     conn = db.connect()
@@ -2227,11 +2277,15 @@ def _replace_one(item, notify_item=True):
     print(f"[replace] job {job['id']} ok en {dur:.1f}s ({total / dur / 1e6:.0f} MB/s)", flush=True)
     if notify_item:
         if backup:
-            notify_event("replace", f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
-                                    f'Respaldo en <code>{ORIGINALS_NAME}/</code>')
+            notify_event("replace", _T(f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
+                                       f'Respaldo en <code>{ORIGINALS_NAME}/</code>',
+                                       f"🔁 <b>Original replaced</b>\n<i>{job['name'][:80]}</i>\n"
+                                       f'Backup in <code>{ORIGINALS_NAME}/</code>'))
         else:
-            notify_event("replace", f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
-                                    "Original borrado (sin copia de seguridad)")
+            notify_event("replace", _T(f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
+                                       "Original borrado (sin copia de seguridad)",
+                                       f"🔁 <b>Original replaced</b>\n<i>{job['name'][:80]}</i>\n"
+                                       "Original deleted (no backup)"))
     return True, None
 
 
@@ -2290,8 +2344,8 @@ def touch_worker(name, host="", version="", job_id=None, reports_jobs=False):
             if time.time() - (r["started"] or 0) > 90:   # margen para arrancar
                 _update(conn, r["id"], status="error", finished=time.time(),
                         message=f"la máquina {name} se reinició y ya no lo estaba convirtiendo")
-                notify_event("error", f"❌ <b>Conversión perdida</b>\n"
-                                      f"<i>{name}</i> se reinició a mitad de un trabajo.")
+                notify_event("error", _T(f"❌ <b>Conversión perdida</b>\n<i>{name}</i> se reinició a mitad de un trabajo.",
+                                         f"❌ <b>Conversion lost</b>\n<i>{name}</i> restarted mid-job."))
         conn.commit()
     conn.close()
 

@@ -1,0 +1,160 @@
+"""Pruebas de la lógica que no toca ficheros de vídeo reales.
+
+    python3 -m unittest -v tests.test_core
+"""
+import os
+import time
+import unittest
+
+from app import auth, db, jobs, settings
+
+LIB = os.environ["LIBRARY_ROOT"]
+PRESET = "AV1 Prueba"
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init()
+
+    def setUp(self):
+        settings.update({"auth_enabled": False, "auth_user": "", "auth_pass": "",
+                         "auth_secret": "", "retention_days": 0})
+        self.conn = db.connect()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.execute("DELETE FROM stats")
+        self.conn.execute("DELETE FROM files")
+        self.conn.commit()
+
+
+class TestSettings(Base):
+    def test_defaults_y_validacion(self):
+        self.assertFalse(settings.get("auth_enabled"))
+        self.assertEqual(settings.get("retention_days"), 0)
+        settings.update({"retention_days": "9999"})       # se convierte a int
+        self.assertEqual(settings.get("retention_days"), 9999)
+        settings.update({"retention_days": -5})
+        self.assertEqual(settings.get("retention_days"), 0)
+
+    def test_valor_no_permitido_se_ignora(self):
+        settings.update({"audio_fallback": "all"})
+        settings.update({"audio_fallback": "inventado"})
+        self.assertEqual(settings.get("audio_fallback"), "all")
+
+    def test_clave_desconocida_no_se_guarda(self):
+        settings.update({"inventado": "x"})
+        self.assertNotIn("inventado", settings.get_all())
+
+
+class TestAuth(Base):
+    def setUp(self):
+        super().setUp()
+        settings.update({"auth_user": "", "auth_pass": "", "auth_secret": ""})
+
+    def test_password_hash(self):
+        settings.update(auth.set_password("Samuel", "secreto123"))
+        self.assertTrue(auth.check("samuel", "secreto123"))     # sin distinguir mayúsculas
+        self.assertFalse(auth.check("Samuel", "otra"))
+        self.assertFalse(auth.check("otro", "secreto123"))
+
+    def test_cookie(self):
+        settings.update(auth.set_password("Samuel", "secreto123"))
+        c = auth.issued()
+        self.assertTrue(auth.valid(c))
+        self.assertFalse(auth.valid(c[:-1] + ("0" if c[-1] != "0" else "1")))
+        self.assertFalse(auth.valid("basura"))
+
+    def test_enabled_solo_con_usuario_y_clave(self):
+        settings.update({"auth_enabled": True})
+        self.assertFalse(auth.enabled())                        # sin contraseña no pide nada
+        settings.update(auth.set_password("Samuel", "secreto123"))
+        self.assertTrue(auth.enabled())
+
+
+class TestEstimaciones(Base):
+    def test_sin_datos_no_se_inventa(self):
+        est = jobs.estimates(self.conn, "av1", PRESET, "local")
+        self.assertIsNone(est["speed"])
+        self.assertIsNone(est["ratio"])
+        self.assertFalse(est["measured"])
+        self.assertIsNone(jobs.ratio_for("h265", "av1", None))
+
+    def test_una_sola_muestra_ya_estima(self):
+        self.conn.execute(
+            "INSERT INTO stats (job_id,preset_full,preset_name,src,target,in_size,out_size,"
+            "duration,seconds,finished,worker) VALUES (1,?,?,?,?,?,?,?,?,?,?)",
+            (PRESET, "AV1 Prueba", "h264", "av1", 1000, 500, 3600, 900, time.time(), "local"))
+        self.conn.commit()
+        est = jobs.estimates(self.conn, "av1", PRESET, "local")
+        self.assertAlmostEqual(est["speed"], 4.0, places=3)
+        self.assertAlmostEqual(est["ratio"], 0.5, places=3)
+        self.assertEqual(est["samples"], 1)
+
+    def test_velocidad_por_maquina(self):
+        for i, (w, seg) in enumerate([("local", 900), ("pcsamuel", 180)], start=1):
+            self.conn.execute(
+                "INSERT INTO stats (job_id,preset_full,preset_name,src,target,in_size,out_size,"
+                "duration,seconds,finished,worker) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (i, PRESET, "AV1 Prueba", "h264", "av1", 1000, 500, 3600, seg, time.time(), w))
+        self.conn.commit()
+        rapido = jobs.estimates(self.conn, "av1", PRESET, "pcsamuel")
+        lento = jobs.estimates(self.conn, "av1", PRESET, "local")
+        self.assertGreater(rapido["speed"], lento["speed"])
+        self.assertTrue(rapido["worker"])
+
+    def test_ratio_por_codec_de_origen(self):
+        self.assertEqual(jobs.ratio_for("h264", "av1", 0.5), 0.5)
+        self.assertEqual(jobs.ratio_for("h265", "av1", 0.5), 0.70)
+        self.assertEqual(jobs.ratio_for("av1", "hevc", 0.5), 1.05)
+        self.assertLess(jobs.estimated_saving("av1", "hevc", 0.5), 0)      # AV1→H.265 engorda
+
+
+class TestCola(Base):
+    def _file(self, name, size=1000, dur=3600, codec="h264"):
+        path = f"{LIB}/Peliculas/{name}"
+        self.conn.execute(
+            "INSERT INTO files (path,name,dir,size,duration,vcodec,mtime,ctime)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (path, name, f"{LIB}/Peliculas", size, dur, codec, time.time(), time.time()))
+        self.conn.commit()
+        return path
+
+    def test_encolar_y_no_duplicar(self):
+        p = self._file("a.mkv")
+        ids, skipped = jobs.enqueue([p], PRESET, worker="pcsamuel")
+        self.assertEqual(len(ids), 1)
+        self.assertEqual(skipped, [])
+        again, _ = jobs.enqueue([p], PRESET, worker="pcsamuel")
+        self.assertEqual(again, [])            # ya está en cola
+
+    def test_fuera_de_la_biblioteca_se_ignora(self):
+        ids, _ = jobs.enqueue(["/tmp/peli.mkv"], PRESET, worker="pcsamuel")
+        self.assertEqual(ids, [])
+
+    def test_perfil_desconocido(self):
+        with self.assertRaises(ValueError):
+            jobs.enqueue([f"{LIB}/Peliculas/x.mkv"], "No Existe", worker="pcsamuel")
+
+
+class TestRetencion(Base):
+    def test_solo_borra_los_sustituidos(self):
+        now = time.time()
+        rows = [("viejo sustituido", 1, now - 40 * 86400),
+                ("viejo sin sustituir", None, None),
+                ("error viejo", None, None)]
+        for i, (name, rep, rep_at) in enumerate(rows, start=1):
+            self.conn.execute(
+                "INSERT INTO jobs (id,path,rel,name,size,preset_full,status,created,finished,"
+                "replaced,replaced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (i, f"/x/{i}", name, name, 1000, PRESET, "done" if rep else "error",
+                 now - 60 * 86400, now - 50 * 86400, rep, rep_at))
+        self.conn.commit()
+        settings.update({"retention_days": 30})
+        borrados = jobs.prune_finished()
+        self.assertEqual(borrados, 1)
+        quedan = {r["name"] for r in self.conn.execute("SELECT name FROM jobs")}
+        self.assertEqual(quedan, {"viejo sin sustituir", "error viejo"})
+
+
+if __name__ == "__main__":
+    unittest.main()

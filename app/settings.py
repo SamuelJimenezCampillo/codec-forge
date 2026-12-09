@@ -42,6 +42,11 @@ DEFAULTS = {
     "notify_replace": True,
     # apariencia
     "theme": "dark",                   # dark | light
+    # acceso (opcional): si se activa, la web pide usuario y contraseña
+    "auth_enabled": False,
+    "auth_user": "",
+    "auth_pass": "",                   # hash pbkdf2, nunca sale al navegador
+    "auth_secret": "",                 # se genera solo la primera vez
 }
 
 _ALLOWED = {

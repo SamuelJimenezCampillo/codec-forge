@@ -4,11 +4,11 @@ import json
 import os
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, jobs, scanner, settings
+from . import auth, db, jobs, scanner, settings
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -93,6 +93,49 @@ def _codec_clause(sel):
     if "desconocido" in sel:
         clauses.append("vcodec IS NULL")
     return "(" + " OR ".join(clauses) + ")", params
+
+
+class LoginIn(BaseModel):
+    user: str = ""
+    password: str = ""
+
+
+@app.get("/login")
+def login_page():
+    return FileResponse(os.path.join(STATIC_DIR, "login.html"),
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/login")
+def login(req: LoginIn, response: Response):
+    if not auth.check(req.user, req.password):
+        raise HTTPException(401, "usuario o contraseña incorrectos")
+    response.set_cookie(auth.COOKIE, auth.issued(), max_age=auth.DAYS * 86400,
+                        httponly=True, samesite="lax", path="/")
+    return {"ok": True}
+
+
+@app.post("/api/logout")
+def logout(response: Response):
+    response.delete_cookie(auth.COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.middleware("http")
+async def _auth_mw(request: Request, call_next):
+    """Si el acceso está activado, todo pide sesión menos el login, lo estático
+    y los agentes (que van por red local y no tienen navegador)."""
+    if not auth.enabled():
+        return await call_next(request)
+    path = request.url.path
+    if (path.startswith("/static") or path in ("/login", "/favicon.ico", "/api/login", "/api/logout")
+            or path.startswith("/api/worker")):
+        return await call_next(request)
+    if auth.valid(request.cookies.get(auth.COOKIE)):
+        return await call_next(request)
+    if path.startswith("/api"):
+        return JSONResponse({"detail": "no autorizado"}, status_code=401)
+    return RedirectResponse("/login", status_code=303)
 
 
 def _init():
@@ -306,8 +349,13 @@ class SettingsIn(BaseModel):
 @app.get("/api/settings")
 def settings_get():
     data = settings.get_all()
-    data["jellyfin_key"] = ""          # el secreto no sale al navegador
+    data["jellyfin_key"] = ""          # los secretos no salen al navegador
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    data["auth_pass"] = ""
+    data["auth_pass_set"] = bool(settings.get("auth_pass"))
+    data["auth_secret"] = ""
+    # sin usuario/contraseña guardados no se puede pedir acceso
+    data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
     return {"settings": data, "defaults": settings.DEFAULTS}
 
 
@@ -320,9 +368,23 @@ def settings_put(body: SettingsIn):
         values["jellyfin_key"] = ""
     elif key:
         values["jellyfin_key"] = key
+    values.pop("auth_secret", None)                 # lo gestiona el servidor
+    pw = values.pop("auth_pass", None)
+    user = values.get("auth_user")
+    if pw == "__clear__":
+        values.update({"auth_pass": "", "auth_enabled": False})
+    elif pw:
+        values.update(auth.set_password(user if user is not None else settings.get("auth_user"), pw))
+    elif user is not None and str(user).strip() != (settings.get("auth_user") or ""):
+        # cambia el usuario: el hash viejo deja de valer
+        values.update({"auth_pass": "", "auth_enabled": False})
     data = settings.update(values)
     data["jellyfin_key"] = ""
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    data["auth_pass"] = ""
+    data["auth_pass_set"] = bool(settings.get("auth_pass"))
+    data["auth_secret"] = ""
+    data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
     return {"settings": data}
 
 
