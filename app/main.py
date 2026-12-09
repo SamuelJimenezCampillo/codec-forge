@@ -3,7 +3,7 @@ import io
 import json
 import os
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -473,11 +473,8 @@ def performance():
 
 
 @app.post("/api/jobs/{job_id}/cancel")
-def job_cancel(job_id: int, req: Request):
-    print(f"[cancel] job {job_id} desde {req.client.host} ua={req.headers.get('user-agent','')[:60]}",
-          flush=True)
+def job_cancel(job_id: int):
     ok = jobs.cancel(job_id)
-    print(f"[cancel] job {job_id} -> {ok}", flush=True)
     return {"ok": ok}
 
 
@@ -487,8 +484,7 @@ def job_retry(job_id: int):
 
 
 @app.post("/api/jobs/{job_id}/pause")
-def job_pause(job_id: int, req: Request):
-    print(f"[pause] job {job_id} desde {req.client.host}", flush=True)
+def job_pause(job_id: int):
     ok, err = jobs.pause(job_id)
     if not ok:
         raise HTTPException(409, err or "no se pudo pausar")
@@ -496,8 +492,7 @@ def job_pause(job_id: int, req: Request):
 
 
 @app.post("/api/jobs/{job_id}/resume")
-def job_resume(job_id: int, req: Request):
-    print(f"[resume] job {job_id} desde {req.client.host}", flush=True)
+def job_resume(job_id: int):
     ok, err = jobs.resume(job_id)
     if not ok:
         raise HTTPException(409, err or "no se pudo reanudar")
@@ -561,52 +556,6 @@ def job_bulk_delete(body: BulkIds):
         raise HTTPException(400, "sin trabajos seleccionados")
     deleted, skipped = jobs.delete_many(body.ids)
     return {"deleted": deleted, "skipped": skipped}
-
-
-class BulkRequest(BaseModel):
-    path: str = ""
-    codecs: str = ""
-    q: str = ""
-    preset: str
-    worker: str = jobs.LOCAL_WORKER
-    limit: int = 500
-    pending_only: bool = True
-    scope: str = "pending"
-    target: str = "av1"
-
-
-@app.post("/api/jobs/bulk")
-def job_bulk(req: BulkRequest):
-    rel = _rel_path(req.path)
-    base = _abs(rel)
-    sel = [c for c in (req.codecs or "").split(",") if c]
-    where = ["path LIKE ? ESCAPE '\\'"]
-    params = [_esc(base) + "/%"]
-    clause, cparams = _codec_clause(sel)
-    if clause:
-        where.append(clause)
-        params.extend(cparams)
-    if req.pending_only and not sel:
-        sc = _scope_clause(req.scope, req.target)
-        if sc:
-            where.append(sc)
-    if req.q:
-        where.append("name LIKE ? ESCAPE '\\'")
-        params.append("%" + _esc(req.q) + "%")
-
-    conn = db.connect()
-    rows = conn.execute(
-        f"SELECT path FROM files WHERE {' AND '.join(where)} ORDER BY size DESC LIMIT ?",
-        params + [max(1, min(req.limit, 5000))],
-    ).fetchall()
-    conn.close()
-    if not rows:
-        raise HTTPException(400, "no hay ficheros que encolar con ese filtro")
-    try:
-        ids, skipped = jobs.enqueue([r["path"] for r in rows], req.preset, req.worker)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    return {"created": len(ids), "ids": ids, "skipped": skipped}
 
 
 @app.get("/api/pending")

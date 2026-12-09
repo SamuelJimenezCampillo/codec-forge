@@ -675,6 +675,7 @@ def _watchdog_loop(interval=120, limit=600):
     alerted = {}
     while True:
         time.sleep(interval)
+        avisos = []
         try:
             conn = db.connect()
             now = time.time()
@@ -686,7 +687,7 @@ def _watchdog_loop(interval=120, limit=600):
                         "SELECT COUNT(*) FROM jobs WHERE status='running' AND worker = ?",
                         (nombre,)).fetchone()[0]
                     extra = (f" y tiene {running} trabajo(s) en marcha" if running else "")
-                    notify_event("error", _T(
+                    avisos.append(_T(
                         f"⚠️ <b>{nombre} sin conexión</b>\nLleva {int(fuera / 60)} min sin dar señales{extra}.",
                         f"⚠️ <b>{nombre} offline</b>\nNo signals for {int(fuera / 60)} min{extra}."))
                     alerted[nombre] = True
@@ -695,6 +696,9 @@ def _watchdog_loop(interval=120, limit=600):
             conn.close()
         except Exception:  # noqa: BLE001
             pass
+        # avisar fuera de la conexión: el envío a Telegram puede tardar
+        for texto in avisos:
+            notify_event("error", texto)
 
 
 def _maintenance_loop(interval=6 * 3600):
@@ -1393,8 +1397,6 @@ def _run(job):
     """Prepara y lanza la conversión en un proceso desacoplado de la app."""
     job_id = job["id"]
     cmd, out_path, note = _build_cmd(job)
-    ext = os.path.splitext(out_path)[1]
-    out_base = os.path.splitext(out_path)[0]
 
     log_path, exit_path, script_path = _job_files(job_id)
     for p in (log_path, exit_path, _cancel_flag(job_id)):
@@ -1515,9 +1517,18 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
         time.sleep(0.5)
 
 
+def _drop_outputs(out_base):
+    """Borra la salida parcial (y sus extensiones habituales) de un trabajo."""
+    for suffix in ("", ".mkv", ".mp4", ".m4v", ".webm"):
+        try:
+            if out_base and os.path.exists(out_base + suffix):
+                os.remove(out_base + suffix)
+        except OSError:
+            pass
+
+
 def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt, pausado):
     """Cierra un trabajo: éxito con verificación, cancelado, reencolado o error."""
-    job_id = job["id"]
     out_base = os.path.splitext(out_path or "")[0]
     if rc == 0 and not canceled and job.get("kind") == "bench":
         # prueba de velocidad: solo interesa la muestra (velocidad y ratio),
@@ -1536,11 +1547,16 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         except Exception:  # noqa: BLE001
             pass
         conn.commit()
+        try:
+            os.remove(_cancel_flag(job["id"]))
+        except OSError:
+            pass
         if final:
             try:
                 os.remove(final)
             except OSError:
                 pass
+        conn.close()          # el resto de ramas lo cierra al final
         return
     if rc == 0 and not canceled:
         final = out_path if out_path and os.path.exists(out_path) else None
@@ -1576,12 +1592,7 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         except Exception:  # noqa: BLE001
             pass
     elif canceled and jf_interrupt:
-        for suffix in ("", ".mkv", ".mp4", ".m4v", ".webm"):
-            try:
-                if os.path.exists(out_base + suffix):
-                    os.remove(out_base + suffix)
-            except OSError:
-                pass
+        _drop_outputs(out_base)
         _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
                 started=None, out_path=None,
                 message="reencolado: Jellyfin empezó a transcodificar")
@@ -1592,12 +1603,7 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
     elif canceled:
         _update(conn, job["id"], status="canceled", finished=time.time(), paused_sec=pausado,
                 message="cancelado por el usuario", log="\n".join(log_lines[-15:]))
-        for suffix in ("", ".mkv", ".mp4", ".m4v", ".webm"):
-            try:
-                if os.path.exists(out_base + suffix):
-                    os.remove(out_base + suffix)
-            except OSError:
-                pass
+        _drop_outputs(out_base)
     else:
         _update(conn, job["id"], status="error", finished=time.time(), paused_sec=pausado,
                 message=f"HandBrake salió con código {rc}",
@@ -1844,6 +1850,8 @@ def start_benchmark(worker, preset):
     if preset not in presets:
         raise ValueError("perfil desconocido")
     urls = bench_urls()
+    if not urls:
+        raise ValueError("no hay vídeos de prueba configurados")
     worker = worker or LOCAL_WORKER
     # descargas y generación ANTES de tocar la base de datos: el 4K puede tardar
     # minutos y con una transacción abierta bloqueaba a los agentes
@@ -2083,11 +2091,6 @@ def status():
 
 
 # Sin datos medidos: AV1 comprime más que H.265 y es más lento de codificar
-# Ya no hay estimaciones por defecto: sin muestras medidas se devuelve None y
-# la interfaz escribe «sin datos» (antes se enseñaban cifras inventadas).
-DEFAULT_ESTIMATE = {"av1": {}, "hevc": {}}
-
-
 def _record_stat(conn, job):
     """Guarda una muestra de una conversión terminada (sobrevive al historial)."""
     try:
