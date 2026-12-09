@@ -241,15 +241,21 @@ que llegan usan esas rutas. El agente se descarga el `presets.json` efectivo
 `WORKER_HOST` sirve para que en la web salga el nombre de la máquina (dentro
 del contenedor el hostname es el id). `TZ` ajusta la hora de los logs.
 
-En Windows lo más cómodo es Docker dentro de WSL2: monta la carpeta compartida
-en `/mnt/biblioteca` (`mount -t drvfs '\\\\NAS\\Biblioteca' /mnt/biblioteca`) y
-usa esa ruta en `LIBRARY_PATH`. Ojo: ese montaje necesita una sesión de usuario,
-así que conviene una tarea programada al iniciar sesión que monte y reinicie el
-contenedor:
+En Windows, Docker dentro de WSL2. Recomendado: dar permiso **NFS** al PC en
+el NAS y montar así (no depende de credenciales ni de la sesión de Windows):
 
-    wsl.exe -d Ubuntu -e true
-    wsl.exe -d Ubuntu -u root -e /usr/local/bin/mount-biblioteca.sh
-    wsl.exe -d Ubuntu -u root -e docker restart codec-forge-worker
+    mount -t nfs NAS:/volume1/Biblioteca /mnt/biblioteca
+
+Tres detalles que cuestan tiempo si no se saben:
+
+- El montaje va en una unidad de systemd con `Before=docker.service`
+  (`Type=oneshot`, `RemainAfterExit=yes`) para que el contenedor arranque ya con
+  la biblioteca montada.
+- **WSL2 se apaga solo al quedarse sin sesiones**, y con él el worker: hace falta
+  una tarea programada al iniciar sesión que mantenga una sesión viva
+  (`wsl.exe -d Ubuntu -u root -e tail -f /dev/null`).
+- El agente no pide trabajo si `/media` está vacío (evita marcar en error
+  trabajos por una biblioteca sin montar).
 
 Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
 (`gpus: all` con NVIDIA, o `/dev/dri` con Intel).
