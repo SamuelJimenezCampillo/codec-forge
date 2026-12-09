@@ -50,9 +50,11 @@ de HandBrake, sin tocar el compose:
   las filas cuyo original se sustituyó; los trabajos sin sustituir (errores,
   cancelados, conversiones sueltas) se conservan siempre.
 - Las medidas de tamaño y velocidad de cada conversión se guardan en la tabla
-  `stats`, aparte del historial y **por perfil**, así que borrar trabajos no
-  degrada las estimaciones: en Pendientes se usan las del perfil elegido y, si
-  aún tiene menos de dos muestras, las de todo el codec de destino.
+  `stats`, aparte del historial y **por perfil y por máquina**, así que borrar
+  trabajos no degrada las estimaciones. La velocidad depende de dónde se
+  ejecute: Pendientes tiene su propio selector de **máquina** y usa sus
+  muestras; el tamaño depende del perfil, y cada uno cae a la media general si
+  aún no tiene dos muestras.
 - **Apariencia**: tema oscuro o claro.
 
 Los ajustes se aplican al instante en los trabajos nuevos; los que ya están en

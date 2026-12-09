@@ -1605,7 +1605,7 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     target = presets[preset].get("codec")
     base_ratio = None
     if min_save > 0 and target:
-        base_ratio = estimates(conn, target, preset)["ratio"]
+        base_ratio = estimates(conn, target, preset, worker)["ratio"]
     for p in paths:
         if not p.startswith(LIBRARY_ROOT + "/"):
             continue
@@ -1812,11 +1812,11 @@ def _record_stat(conn, job):
         seconds = (job["finished"] - job["started"]) if job.get("started") and job.get("finished") else None
         conn.execute(
             "INSERT OR REPLACE INTO stats"
-            " (job_id, preset_full, preset_name, src, target, in_size, out_size, duration, seconds, finished)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " (job_id, preset_full, preset_name, src, target, in_size, out_size, duration, seconds, finished, worker)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (job["id"], job["preset_full"] or "", (job["preset_full"] or "").split("/")[-1],
              src, target, job.get("size"), job.get("out_size"), job.get("duration"),
-             seconds, job.get("finished") or time.time()),
+             seconds, job.get("finished") or time.time(), job.get("worker") or "local"),
         )
         conn.commit()
     except Exception:  # noqa: BLE001
@@ -1829,7 +1829,7 @@ def backfill_stats(conn=None):
     conn = conn or db.connect()
     try:
         rows = conn.execute(
-            "SELECT id, path, preset_full, size, out_size, duration, started, finished FROM jobs"
+            "SELECT id, path, preset_full, size, out_size, duration, started, finished, worker FROM jobs"
             " WHERE status = 'done' AND out_size IS NOT NULL"
             " AND id NOT IN (SELECT job_id FROM stats)").fetchall()
         for r in rows:
@@ -1842,32 +1842,55 @@ def backfill_stats(conn=None):
             conn.close()
 
 
-def estimates(conn, target="av1", preset=None):
-    """Velocidad y ratio de tamaño medidos. Si se pasa un perfil, usa sus
-    muestras; si aún no tiene suficientes, cae a las de todo el destino."""
+def estimates(conn, target="av1", preset=None, worker=None):
+    """Velocidad y ratio de tamaño medidos.
+
+    La velocidad depende sobre todo de la máquina: se usan las muestras de ese
+    worker. El ratio depende de los ajustes de codificación: se usan las del
+    perfil. Cada uno cae a las globales si no tiene muestras suficientes.
+    """
     target = "hevc" if str(target).lower() in ("hevc", "h265") else "av1"
     try:
         rows = conn.execute(
-            "SELECT preset_full, in_size, out_size, duration, seconds FROM stats WHERE target = ?",
-            (target,)).fetchall()
+            "SELECT preset_full, worker, in_size, out_size, duration, seconds"
+            " FROM stats WHERE target = ?", (target,)).fetchall()
     except Exception:  # noqa: BLE001
         rows = []
-    mine = [r for r in rows if (r["preset_full"] or "") == (preset or "")] if preset else []
-    use = mine if len(mine) >= 2 else rows
 
-    speed = ratio = None
-    d = w = si = so = 0
-    for r in use:
-        if r["in_size"] and r["out_size"]:
-            si += r["in_size"]
-            so += r["out_size"]
-        if r["duration"] and r["seconds"] and r["seconds"] > 0:
-            d += r["duration"]
-            w += r["seconds"]
-    if d and w:
-        speed = float(d) / float(w)
-    if si and so:
-        ratio = float(so) / float(si)
+    def agg(rs):
+        d = w = si = so = 0
+        for r in rs:
+            if r["in_size"] and r["out_size"]:
+                si += r["in_size"]
+                so += r["out_size"]
+            if r["duration"] and r["seconds"] and r["seconds"] > 0:
+                d += r["duration"]
+                w += r["seconds"]
+        return (float(d) / float(w) if d and w else None,
+                float(so) / float(si) if si and so else None, len(rs))
+
+    plain = [dict(r) for r in rows]
+    speed_rows = [r for r in plain if worker and (r["worker"] or "local") == worker]
+    if len(speed_rows) < 2:
+        speed_rows = plain
+    ratio_rows = [r for r in plain if preset and (r["preset_full"] or "") == preset]
+    if len(ratio_rows) < 2:
+        ratio_rows = plain
+
+    def agg(rs):
+        d = w = si = so = 0
+        for r in rs:
+            if r["in_size"] and r["out_size"]:
+                si += r["in_size"]
+                so += r["out_size"]
+            if r["duration"] and r["seconds"] and r["seconds"] > 0:
+                d += r["duration"]
+                w += r["seconds"]
+        return (float(d) / float(w) if d and w else None,
+                float(so) / float(si) if si and so else None, len(rs))
+
+    speed, _r1, n_speed = agg(speed_rows)
+    _sp, ratio, n_ratio = agg(ratio_rows)
 
     dflt = DEFAULT_ESTIMATE[target]
     return {
@@ -1875,8 +1898,11 @@ def estimates(conn, target="av1", preset=None):
         "speed": speed or dflt["speed"],
         "ratio": ratio if ratio is not None else dflt["ratio"],
         "measured": bool(speed and ratio),
-        "samples": len(use),
-        "preset": bool(preset) and len(mine) >= 2,
+        "samples": len(plain),
+        "speed_samples": n_speed,
+        "ratio_samples": n_ratio,
+        "preset": bool(preset) and ratio_rows is not plain,
+        "worker": bool(worker) and speed_rows is not plain,
     }
 
 # ---------------------------------------------------------------- sustituir

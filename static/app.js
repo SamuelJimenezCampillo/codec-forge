@@ -16,6 +16,7 @@ const state = {
   preset: null,
   worker: "local",
   workers: [],
+  pendingWorker: "",
   pendingScope: "pending",
   pendingTarget: "av1",
   pendingPreset: null,
@@ -44,6 +45,8 @@ const I18N = {
     "empty": "No hay ficheros de vídeo que coincidan.", "more": "Cargar más",
     "pending.title": "Pendientes de convertir", "pending.target": "Formato:", "pending.profile": "Perfil:",
     "pending.target.title": "Codec de destino de la conversión", "pending.profile.title": "Perfil de HandBrake que se usará",
+    "pending.machine": "Máquina:",
+    "pending.machine.title": "Dónde se ejecutará: la velocidad estimada depende de la máquina",
     "pending.enqueueAll": "Encolar todo",
     "queue.title": "Cola de conversión", "queue.subtitle": "Los trabajos se ejecutan de uno en uno.",
     "queue.selectall": "Seleccionar todo", "queue.selectall.title": "Marcar o desmarcar todos los trabajos de la lista",
@@ -76,6 +79,8 @@ const I18N = {
     "empty": "No video files match.", "more": "Load more",
     "pending.title": "Pending conversions", "pending.target": "Format:", "pending.profile": "Profile:",
     "pending.target.title": "Target codec", "pending.profile.title": "HandBrake profile to use",
+    "pending.machine": "Machine:",
+    "pending.machine.title": "Where it will run: the estimated speed depends on the machine",
     "pending.enqueueAll": "Enqueue all",
     "queue.title": "Conversion queue", "queue.subtitle": "Jobs run one at a time.",
     "queue.selectall": "Select all", "queue.selectall.title": "Check or uncheck every job in the list",
@@ -451,6 +456,7 @@ async function loadWorkers() {
     d = await (await fetch("/api/workers")).json();
   } catch (e) { return; }
   state.workers = d.workers || [];
+  fillPendingWorker();
   const sel = $("#worker");
   if (!sel) return;
   const prev = sel.value || state.worker;
@@ -966,6 +972,7 @@ function pendingQuery(target) {
     path: state.path, codecs: [...state.codecs].join(","), q: state.q,
     scope: state.pendingScope || "pending", target,
     preset: state.pendingPreset || "",
+    worker: state.pendingWorker || state.worker || "local",
   }).toString();
 }
 
@@ -982,6 +989,23 @@ async function loadPending() {
   state.pending = d;
   state.pendingOther = other;
   renderPending(d, other);
+}
+
+function fillPendingWorker() {
+  const sel = $("#pendingworker");
+  if (!sel) return;
+  const list = state.workers.length ? state.workers.map((w) => w.name) : ["local"];
+  if (!state.pendingWorker) state.pendingWorker = state.worker || list[0];
+  sel.innerHTML = list.map((n) =>
+    `<option value="${esc(n)}" ${n === state.pendingWorker ? "selected" : ""}>${esc(n === "local" ? L("este servidor", "this server") : n)}</option>`).join("");
+  if (!sel.dataset.bound) {
+    sel.addEventListener("change", () => {
+      state.pendingWorker = sel.value;
+      state.worker = sel.value;
+      loadPending();
+    });
+    sel.dataset.bound = "1";
+  }
 }
 
 function fillPendingPresets() {
@@ -1026,7 +1050,6 @@ function renderPending(d, other) {
   $("#pendinginfo").textContent = L(
     `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ≈${t.hours} h de conversión · ${ahorro}`,
     `${t.count} files in ${what} · ${fmtSize(t.size)} · ≈${t.hours} h of conversion · ${ahorro}`) +
-    (est.measured ? L(" (medido en tus conversiones)", " (measured from your conversions)") : L(" (initial estimate)", " (initial estimate)")) +
     (d.recompress
       ? (t.saving < 0 ? L(" · warning: this change saves nothing, AV1 is more efficient than H.265", " · warning: this saves nothing, AV1 is more efficient than H.265")
                       : L(" · recompressing an already modern codec saves much less", " · recompressing an already modern codec saves much less"))
@@ -1036,9 +1059,10 @@ function renderPending(d, other) {
       ? L(` · ${d.below_threshold} no compensan (ahorro < ${d.min_saving_pct} %)`, ` · ${d.below_threshold} not worth it (saving < ${d.min_saving_pct} %)`)
       : "") +
     (d.est_samples
-      ? (d.est_by_preset
-        ? L(` · estimación con ${d.est_samples} conversiones de este perfil`, ` · estimate from ${d.est_samples} jobs of this profile`)
-        : L(` · estimación con ${d.est_samples} conversiones de ${TARGET_LABEL[d.target] || d.target}`, ` · estimate from ${d.est_samples} ${TARGET_LABEL[d.target] || d.target} jobs`))
+      ? (d.est_by_worker
+        ? L(` · ${d.est_speed} fps en ${d.est_worker}`, ` · ${d.est_speed} fps on ${d.est_worker}`)
+        : L(` · ${d.est_speed} fps (media de todas las máquinas, sin medidas en ${d.est_worker})`,
+            ` · ${d.est_speed} fps (average across all machines, none measured on ${d.est_worker})`))
       : L(" · estimación inicial", " · initial estimate"));
   const cmp = $("#pendingcompare");
   if (cmp && scope !== "pending") {
@@ -1098,7 +1122,7 @@ async function bulkEnqueue(folder) {
     codecs: [...state.codecs].join(","),
     q: state.q,
     preset,
-    worker: state.worker,
+    worker: state.pendingWorker || state.worker,
     limit: 2000,
     scope,
     target,

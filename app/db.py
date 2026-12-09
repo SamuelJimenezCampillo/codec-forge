@@ -92,6 +92,7 @@ MIGRATIONS = [
     ("jobs", "ssim", "REAL"),
     ("jobs", "ssim_at", "REAL"),
     ("jobs", "replaced", "INTEGER"),
+    ("stats", "worker", "TEXT"),
     ("jobs", "replaced_at", "REAL"),
     ("jobs", "duration", "REAL"),
     ("jobs", "paused_sec", "REAL"),
