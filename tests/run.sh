@@ -1,6 +1,6 @@
 #!/bin/sh
-# Lanza las pruebas (no tocan la biblioteca: usan una base y un presets.json
-# temporales).
+# Lanza todas las pruebas. No tocan la biblioteca ni convierten nada: usan una
+# base, unos perfiles y unos ficheros temporales (ver tests/__init__.py).
 set -e
 cd "$(dirname "$0")/.."
-exec python3 -m unittest -v tests.test_core
+exec python3 -m unittest -v tests.test_core tests.test_jobs tests.test_api tests.test_worker "$@"

@@ -358,10 +358,25 @@ Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
 
 ## Seguridad
 
-La app **no tiene autenticación**: está pensada para una red de confianza. Si la
-vas a exponer fuera de tu LAN, ponla detrás de un proxy con autenticación o de
-una VPN, y no publiques el puerto directamente en Internet. El `.env` contiene
-el token del bot: no lo subas al repositorio (ya está en `.gitignore`).
+Por defecto la app **no pide acceso**: está pensada para una red de confianza.
+En **Ajustes → Acceso** puedes activar usuario y contraseña (guarda la clave con
+PBKDF2 y una cookie firmada; los agentes quedan fuera para que sigan trabajando).
+Aun así, para exponerla fuera de tu LAN es mejor un proxy con autenticación o una
+VPN, y no publiques el puerto directamente en Internet. El `.env` contiene el
+token del bot: no lo subas al repositorio (ya está en `.gitignore`).
+
+## Pruebas
+
+```sh
+./tests/run.sh
+```
+
+No tocan tu biblioteca ni convierten nada: crean una base, unos perfiles y unos
+ficheros de vídeo falsos en un directorio temporal. Cubren ajustes, control de
+acceso, estimaciones por máquina y resolución, cola (orden, mover, cambiar de
+máquina, cancelar), cierre de trabajos (terminado / prueba / cancelado / error),
+la sustitución del original con su deshacer, los filtros de la API y el agente.
+En cada push, GitHub Actions las ejecuta y publica la cobertura.
 
 ## Licencia
 
@@ -370,8 +385,8 @@ MIT. Ver `LICENSE`.
 ## Notas
 
 - El escaneo y la navegación usan `/media` montado `:ro`. La única escritura
-  posible en la biblioteca es la sustitución aprobada (`/library`), que además
-  deja siempre copia en `_Originales`.
+  posible en la biblioteca es la sustitución aprobada (`/library`), que deja
+  copia en `_Originales` si tienes «guardar originales» activado.
 - Los `.iso` (imágenes de Blu-ray) se excluyen: ffprobe no puede leerlos.
 - Archivos sin pista de vídeo salen como "Sin pista de vídeo".
 - El rescan manual (botón) solo analiza ficheros nuevos o modificados

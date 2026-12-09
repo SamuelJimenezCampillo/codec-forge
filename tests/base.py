@@ -1,0 +1,69 @@
+"""Base común de las pruebas: base de datos limpia y ayudantes."""
+import os
+import time
+import unittest
+
+from app import db, jobs, settings
+
+LIB = os.environ["LIBRARY_ROOT"]
+OUT = os.environ["OUTPUT_ROOT"]
+PRESET = "AV1 Prueba"
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init()
+
+    def setUp(self):
+        settings.update({"auth_enabled": False, "auth_user": "", "auth_pass": "",
+                         "auth_secret": "", "retention_days": 0,
+                         "keep_originals": False, "lang": "es"})
+        self.conn = db.connect()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.execute("DELETE FROM stats")
+        self.conn.execute("DELETE FROM files")
+        self.conn.commit()
+
+    def tearDown(self):
+        try:
+            self.conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ---------------------------------------------------------------- ayudantes
+    def add_job(self, name="Peli.mkv", status="queued", worker="local", **extra):
+        """Inserta un trabajo y devuelve su id."""
+        fields = {
+            "path": os.path.join(LIB, "Peliculas", name),
+            "rel": "Peliculas/" + name,
+            "name": name, "size": 2048, "duration": 3600.0,
+            "preset": PRESET, "preset_full": "My Presets/" + PRESET,
+            "status": status, "created": time.time(), "worker": worker,
+        }
+        fields.update(extra)
+        cols = ", ".join(fields)
+        marks = ", ".join("?" * len(fields))
+        cur = self.conn.execute(f"INSERT INTO jobs ({cols}) VALUES ({marks})",
+                                list(fields.values()))
+        self.conn.commit()
+        return cur.lastrowid
+
+    def job(self, job_id):
+        row = self.conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def write(path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    @staticmethod
+    def digest(path):
+        with open(path, "rb") as fh:
+            return fh.read()
+
+
+__all__ = ["Base", "LIB", "OUT", "PRESET", "jobs"]

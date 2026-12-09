@@ -622,7 +622,8 @@ LOCAL_WORKER = "local"
 def _next_queued(conn):
     row = conn.execute(
         "SELECT * FROM jobs WHERE status = 'queued' "
-        "AND COALESCE(worker, ?) = ? ORDER BY id LIMIT 1", (LOCAL_WORKER, LOCAL_WORKER)
+        "AND COALESCE(worker, ?) = ? ORDER BY COALESCE(priority, id), id LIMIT 1",
+        (LOCAL_WORKER, LOCAL_WORKER)
     ).fetchone()
     return dict(row) if row else None
 
@@ -713,6 +714,8 @@ def _maintenance_loop(interval=6 * 3600):
 
 
 def start_worker():
+    if os.environ.get("CF_NO_WORKER") == "1":    # pruebas: nada de convertir
+        return
     if _state.get("thread"):
         return
     orphans = _recover()

@@ -1,0 +1,23 @@
+name: pruebas
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dependencias
+        run: pip install --quiet fastapi pydantic httpx coverage
+
+      - name: Pruebas
+        run: |
+          coverage run --source=app,worker -m unittest \
+            tests.test_core tests.test_jobs tests.test_api tests.test_worker
+          coverage report -m

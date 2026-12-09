@@ -7,24 +7,7 @@ import time
 import unittest
 
 from app import auth, db, jobs, settings
-
-LIB = os.environ["LIBRARY_ROOT"]
-PRESET = "AV1 Prueba"
-
-
-class Base(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        db.init()
-
-    def setUp(self):
-        settings.update({"auth_enabled": False, "auth_user": "", "auth_pass": "",
-                         "auth_secret": "", "retention_days": 0})
-        self.conn = db.connect()
-        self.conn.execute("DELETE FROM jobs")
-        self.conn.execute("DELETE FROM stats")
-        self.conn.execute("DELETE FROM files")
-        self.conn.commit()
+from tests.base import LIB, PRESET, Base
 
 
 class TestSettings(Base):

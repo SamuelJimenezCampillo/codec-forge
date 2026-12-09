@@ -30,4 +30,6 @@ os.environ.update({
     "TELEGRAM_CHAT_ID": "",
     "JELLYFIN_URL": "",
     "JELLYFIN_API_KEY": "",
+    "SCAN_ON_START": "0",
+    "CF_NO_WORKER": "1",        # las pruebas no lanzan HandBrake
 })

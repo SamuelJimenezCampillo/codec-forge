@@ -1,0 +1,208 @@
+"""Cola, cierre de trabajos y sustitución del original (con ficheros de verdad,
+pero en directorios temporales: nunca toca la biblioteca)."""
+import os
+import sqlite3
+import time
+import unittest
+from unittest import mock
+
+from app import jobs, settings
+from tests.base import LIB, OUT, PRESET, Base
+
+
+class TestCola(Base):
+    def test_orden_por_prioridad(self):
+        a = self.add_job("a.mkv")
+        b = self.add_job("b.mkv")
+        c = self.add_job("c.mkv")
+        conn = self.conn
+        self.assertEqual(jobs._next_queued(conn)["id"], a)
+        conn.execute("UPDATE jobs SET priority = -1 WHERE id = ?", (c,))
+        conn.commit()
+        self.assertEqual(jobs._next_queued(conn)["id"], c)
+        self.assertEqual(jobs._next_queued(conn)["id"], c)   # no cambia nada
+
+    def test_claim_respeta_prioridad(self):
+        a = self.add_job("a.mkv")
+        b = self.add_job("b.mkv")
+        with mock.patch.object(jobs, "_build_cmd",
+                               return_value=(["true"], "/tmp/salida.mkv", "")):
+            self.assertEqual(jobs.claim("local")["job_id"], a)
+            self.assertEqual(jobs.claim("local")["job_id"], b)
+            self.assertIsNone(jobs.claim("local"))
+
+    def test_mover_en_la_cola(self):
+        a = self.add_job("a.mkv")
+        b = self.add_job("b.mkv")
+        c = self.add_job("c.mkv")
+        self.assertTrue(jobs.move_job(c, "up")[0])
+        self.assertEqual(jobs._next_queued(self.conn)["id"], a)
+        self.assertEqual(
+            [r["id"] for r in self.conn.execute(
+                "SELECT id FROM jobs ORDER BY COALESCE(priority, id), id")], [a, c, b])
+        ok, err = jobs.move_job(a, "up")                 # ya está el primero
+        self.assertFalse(ok)
+        self.assertIn("extremo", err)
+
+    def test_mover_solo_en_cola(self):
+        jid = self.add_job("a.mkv", status="running")
+        ok, err = jobs.move_job(jid, "up")
+        self.assertFalse(ok)
+        self.assertIn("cola", err)
+
+    def test_cambiar_de_maquina(self):
+        jobs.touch_worker("pcsamuel")            # la máquina tiene que existir
+        jid = self.add_job("a.mkv", worker="local")
+        self.assertTrue(jobs.set_job_worker(jid, "pcsamuel")[0])
+        self.assertEqual(self.job(jid)["worker"], "pcsamuel")
+        ok, err = jobs.set_job_worker(jid, "inexistente")
+        self.assertFalse(ok)
+        self.assertIn("desconocida", err)
+        self.conn.execute("UPDATE jobs SET status = 'running' WHERE id = ?", (jid,))
+        self.conn.commit()
+        ok, err = jobs.set_job_worker(jid, "local")
+        self.assertFalse(ok)
+        self.assertIn("cola", err)
+
+    def test_cancelar_no_borra_el_original(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "a.mkv"), b"original")
+        jid = self.add_job("a.mkv")
+        self.assertTrue(jobs.cancel(jid))
+        self.assertEqual(self.job(jid)["status"], "canceled")
+        self.assertTrue(os.path.exists(src))
+
+    def test_encolar_dos_veces_no_duplica(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "b.mkv"), b"x")
+        first, _ = jobs.enqueue([src], PRESET, "otra")
+        second, _ = jobs.enqueue([src], PRESET, "otra")
+        self.assertEqual(len(first), 1)
+        self.assertEqual(second, [])
+
+
+class TestCierre(Base):
+    def close(self, job_id, **kw):
+        job = self.job(job_id)
+        args = dict(rc=0, out_path=os.path.join(OUT, "Peliculas", "x.mkv"),
+                    note="", log_lines=["linea"], canceled=False,
+                    jf_interrupt=False, pausado=0.0)
+        args.update(kw)
+        conn = jobs.db.connect()
+        jobs._close_job(conn, job, args["rc"], args["out_path"], args["note"],
+                        args["log_lines"], args["canceled"], args["jf_interrupt"],
+                        args["pausado"])
+        self.assertRaises(sqlite3.ProgrammingError, conn.execute, "SELECT 1")
+
+    def test_terminado_y_verificado(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "a.mkv"), b"A" * 10)
+        out = self.write(os.path.join(OUT, "Peliculas", "a.mkv"), b"B" * 7)
+        jid = self.add_job("a.mkv", status="running")
+        with mock.patch.object(jobs, "verify_output",
+                               return_value=[{"label": "códec", "ok": True}]):
+            self.close(jid, out_path=out)
+        job = self.job(jid)
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["out_size"], 7)
+        self.assertEqual(job["verify_ok"], 1)
+        self.assertIn("verificado", job["message"])
+        self.assertTrue(os.path.exists(src))
+
+    def test_terminado_sin_verificar(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "a.mkv"), b"B" * 7)
+        jid = self.add_job("a.mkv", status="running")
+        with mock.patch.object(jobs, "verify_output",
+                               return_value=[{"label": "códec", "ok": False, "detail": "h264"}]):
+            self.close(jid, out_path=out)
+        job = self.job(jid)
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["verify_ok"], 0)
+        self.assertIn("revisar", job["message"])
+
+    def test_prueba_de_velocidad_no_deja_basura(self):
+        out = self.write(os.path.join(OUT, "bench", "x.mkv"), b"B" * 7)
+        jid = self.add_job("bench.mkv", status="running", kind="bench")
+        self.close(jid, out_path=out)
+        job = self.job(jid)
+        self.assertEqual(job["status"], "done")
+        self.assertIsNone(job["out_path"])
+        self.assertFalse(os.path.exists(out))
+
+    def test_cancelado_borra_el_parcial(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "a.mkv"), b"B" * 7)
+        jid = self.add_job("a.mkv", status="running")
+        self.close(jid, rc=-15, out_path=out, canceled=True)
+        job = self.job(jid)
+        self.assertEqual(job["status"], "canceled")
+        self.assertFalse(os.path.exists(out))
+
+    def test_error(self):
+        jid = self.add_job("a.mkv", status="running")
+        self.close(jid, rc=1, out_path=None)
+        job = self.job(jid)
+        self.assertEqual(job["status"], "error")
+        self.assertIn("código 1", job["message"])
+
+
+class TestSustitucion(Base):
+    def setUp(self):
+        super().setUp()
+        self.orig = self.write(os.path.join(LIB, "Peliculas", "Peli.mkv"), b"A" * 2048)
+        self.out = self.write(os.path.join(OUT, "Peliculas", "Peli.mkv"), b"B" * 1024)
+        self.jid = self.add_job("Peli.mkv", status="done", out_path=self.out,
+                                verify_ok=1, size=2048)
+
+    def run_replace(self, jid):
+        ids, errors = jobs.replace_many([jid])
+        self.assertTrue(ids, errors)
+        for _ in range(600):                      # la sustitución va en un hilo
+            if jobs._state.get("replacing") is None:
+                break
+            time.sleep(0.05)
+        self.assertIsNone(jobs._state.get("replacing"), "no terminó la sustitución")
+
+    def test_dry_run_no_toca_nada(self):
+        antes = (self.digest(self.orig), self.digest(self.out))
+        items, errors = jobs.validate_replace([self.jid])
+        self.assertEqual(errors, [])
+        self.assertEqual(items[0]["path"], self.orig)
+        self.assertEqual((self.digest(self.orig), self.digest(self.out)), antes)
+        self.assertIsNone(self.job(self.jid)["replaced"])
+
+    def test_sustituir_borrando_el_original(self):
+        settings.update({"keep_originals": False})
+        self.run_replace(self.jid)
+        self.assertEqual(self.digest(self.orig), b"B" * 1024)
+        self.assertFalse(os.path.exists(self.out))
+        self.assertFalse(os.path.exists(os.path.join(LIB, jobs.ORIGINALS_NAME)))
+        self.assertIsNotNone(self.job(self.jid)["replaced"])
+        ok, err = jobs.replace_many([self.jid])[0], None       # ya no se repite
+        self.assertFalse(ok)
+
+    def test_sustituir_guardando_original_y_deshacer(self):
+        settings.update({"keep_originals": True})
+        self.run_replace(self.jid)
+        backup = os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas", "Peli.mkv")
+        self.assertEqual(self.digest(self.orig), b"B" * 1024)
+        self.assertEqual(self.digest(backup), b"A" * 2048)
+
+        ok, err = jobs.undo_replace(self.jid)
+        self.assertTrue(ok, err)
+        self.assertEqual(self.digest(self.orig), b"A" * 2048)
+        self.assertEqual(self.digest(self.out), b"B" * 1024)
+        self.assertFalse(self.job(self.jid)["replaced"])
+
+    def test_no_sustituye_sin_verificacion(self):
+        self.conn.execute("UPDATE jobs SET verify_ok = 0 WHERE id = ?", (self.jid,))
+        self.conn.commit()
+        items, errors = jobs.validate_replace([self.jid])
+        self.assertEqual(items, [])
+        self.assertIn("verificación", errors[0]["error"])
+
+    def test_no_sustituye_si_falta_la_conversion(self):
+        os.remove(self.out)
+        items, errors = jobs.validate_replace([self.jid])
+        self.assertEqual(items, [])
+        self.assertIn("disco", errors[0]["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()
