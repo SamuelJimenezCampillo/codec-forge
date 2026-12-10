@@ -381,7 +381,12 @@ cola conservan el comando con el que se crearon.
 - Tabla ordenable: nombre, codec, resolución, bits, HDR/DV, audio, tamaño,
   fecha de modificación y de creación. Clic en una fila = detalle (perfil,
   pix_fmt, fps, bitrate, ruta completa).
-- Buscador por nombre y exportación a CSV de la vista actual.
+- Buscador por nombre (solo en la biblioteca) y exportación a CSV de la vista
+  actual.
+- **Ficheros de subcarpetas**: casilla de la cabecera que añade a la tabla los
+  ficheros que hay dentro de las subcarpetas, no solo los de la carpeta actual;
+  las carpetas siguen ahí para entrar. Solo aparece en la pestaña Biblioteca:
+  en las demás no sirve de nada y se oculta (igual que el buscador).
 
 ## Variables de entorno
 
@@ -518,6 +523,8 @@ Solo aparece en trabajos **terminados y verificados**. Al pulsarlo:
 3. Con respaldo, el botón cambia a **Deshacer sustitución**, que lo revierte todo.
 
 Nada se sustituye automáticamente: es siempre un clic tuyo con confirmación.
+También se puede hacer desde el móvil con el comando `/sustituir` del bot (ver
+«Bot de Telegram»), con el mismo paso de confirmación.
 
 ### Sustituir varios a la vez
 
@@ -688,7 +695,12 @@ pausa manual usa el mismo mecanismo (`SIGSTOP`), así que tampoco pierde progres
 Si Jellyfin está transcodificando no deja reanudar (el aviso lo explica); en
 cuanto termine, se reanuda solo. Cancelar funciona también en pausa.
 
-## Avisos por Telegram
+## Bot de Telegram (avisos y comandos)
+
+El bot hace dos cosas: **manda avisos** de lo que pasa y **contesta a dos
+comandos** en el chat: `/status` (estado de la cola) y `/sustituir` (poner las
+conversiones en el sitio del original, con selección y confirmación). Están
+registrados en Telegram, así que se autocompletan al escribir «/».
 
 Cada conversión terminada muestra en su tarjeta **dos tiempos**: el de reloj
 (de principio a fin) y el **efectivo** (descontando las pausas por Jellyfin o
@@ -700,9 +712,10 @@ Los trabajos en curso muestran cuánto llevan. El aviso de Telegram lleva las
 mismas cifras. Las conversiones anteriores a esta versión no tienen pausas
 registradas, así que ahí ambos tiempos coinciden.
 
-Cada conversión terminada (o fallida) manda un mensaje con el ahorro y el
-resultado de la verificación, más un enlace a la cola. Sale por el bot
-el bot que configures, al chat de `TELEGRAM_CHAT_ID`. Las credenciales van en el
+Cada conversión terminada (o fallida) manda un mensaje con el ahorro, la lista
+de comprobaciones (✓/✗ y el detalle de cada una, igual que en la web) y un
+enlace a la cola. Sale por el bot que configures, al chat de
+`TELEGRAM_CHAT_ID`. Las credenciales van en el
 `.env` (permisos 600, fuera del control de versiones). En **Ajustes → Avisos e
 histórico**, junto a la casilla de Telegram, está **Probar aviso**: manda un
 mensaje de prueba para validar token y destino, y el texto de al lado dice si el
@@ -717,8 +730,8 @@ se duplica el aviso.
 
 ### Comando `/status`
 
-El bot también escucha: escribe **`/status`** (o `/estado`, o `/cola`) en el chat
-y contesta con el estado de la cola:
+Escribe **`/status`** (o `/estado`, o `/cola`) en el chat y contesta con el
+estado de la cola:
 
 - qué se está convirtiendo, con su **porcentaje**, los fps, la máquina y el
   tiempo que le queda;
@@ -728,18 +741,15 @@ y contesta con el estado de la cola:
   medidas todavía lo dice en vez de inventar la cifra;
 - si la cola está **en pausa** (a mano o porque Jellyfin está transcodificando).
 
-Los comandos se registran con `setMyCommands` al arrancar, así que Telegram los
-**autocompleta** al escribir «/» y enseña el botón de menú (si acabas de
-actualizar, cierra y abre el chat para que el cliente refresque la lista).
-
 ### Comando `/sustituir`
 
 Para dejar las conversiones en el sitio del original desde el móvil, sin abrir la
 web. Escribe **`/sustituir`** y sale la lista de trabajos **terminados,
 verificados y sin sustituir**, de **5 en 5**:
 
-- cada fila es un botón `⬜ nombre`; al pulsarlo se marca (`✅`) o se desmarca, y
-  el mensaje se repinta con el recuento;
+- cada fichero es un botón `⬜ 1. nombre` (el nombre sale **una sola vez**, ahí,
+  no repetido en el texto); al pulsarlo se marca (`✅`) o se desmarca, y el
+  mensaje se repinta con el recuento;
 - `◀` y `▶` cambian de página;
 - con algo marcado aparece **✅ Sustituir N**, que **no sustituye todavía**:
   primero enseña la lista exacta de ficheros que se tocarán (y los que se
@@ -754,8 +764,10 @@ es independiente de la que tengas en la web.
 Solo contesta al chat de `TELEGRAM_CHAT_ID`: un mensaje o un botón de otro chat se
 ignora.
 El bot no abre puertos, pregunta él a Telegram (`getUpdates`), y al arrancar se
-salta los mensajes viejos que hubiera sin leer. `/start` y `/help` explican lo
-poco que hay.
+salta los mensajes viejos que hubiera sin leer. `/start` y `/ayuda` explican lo
+poco que hay (y `setMyCommands` deja la lista en Telegram para el autocompletado
+y el botón de menú; si acabas de actualizar, cierra y abre el chat para que el
+cliente la refresque).
 
 ## Convertir en otra máquina (agente)
 
