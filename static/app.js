@@ -1279,6 +1279,7 @@ function gotoPending(path) {
 
 document.addEventListener("change", async (e) => {
   const sel = e.target;
+  if (sel && sel.id === "setbenchworker") { loadPerformance(); return; }
   if (!sel || sel.dataset.act !== "jworker") return;
   const r = await fetch(`/api/jobs/${sel.dataset.id}/worker`, {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -1378,12 +1379,19 @@ const AUDIO_FALLBACK = {
 async function loadPerformance() {
   const box = $("#perfbox");
   if (!box) return;
+  const sel = $("#setbenchworker");
+  const maquina = (sel && sel.value) || "local";
+  const nombre = (w) => (w === "local" ? L("este servidor", "this server") : w);
   let d = {};
   try { d = await (await fetch("/api/performance")).json(); } catch (e) { box.textContent = "—"; return; }
-  const rows = d.rows || [];
+  const todas = d.rows || [];
+  const rows = todas.filter((r) => (r.worker || "local") === maquina);
   if (!rows.length) {
-    box.textContent = L("Todavía no hay medidas. Usa «Probar ahora».",
-                        "No measurements yet. Use “Test now”.");
+    box.textContent = todas.length
+      ? L(`Todavía no hay medidas de ${nombre(maquina)}. Usa «Probar ahora» con esa máquina.`,
+          `No measurements for ${nombre(maquina)} yet. Use “Test now” on that machine.`)
+      : L("Todavía no hay medidas. Usa «Probar ahora».",
+          "No measurements yet. Use “Test now”.");
     return;
   }
   box.innerHTML = `<table class="perftable">
@@ -1520,6 +1528,7 @@ function renderSettings() {
               `<option value="${esc(p.full)}" ${p.full === (st.default_preset || (presets[0] || {}).full) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
             <button class="btn tiny" id="setbenchgo">${L("Probar ahora", "Test now")}</button>
           </div>
+          <div id="benchprog" class="benchprog"></div>
           <div class="dim small" style="margin:8px 0 4px">${L("Vídeos de prueba: una URL por línea (720p, 1080p, 4K). Se descarga solo un trozo de 30 s la primera vez.", "Test videos: one URL per line (720p, 1080p, 4K). Only a 30 s chunk is downloaded the first time.")}</div>
           <textarea id="setbenchs" rows="3" spellcheck="false">${esc(st.bench_urls || "")}</textarea>
           <div class="dim small" id="setbenchinfo">${L("Convierte 52 s de Sintel (Creative Commons) en cada resolución para medir velocidad y tamaño reales. Se descargan una sola vez. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts 52 s of Sintel (Creative Commons) at each resolution to measure real speed and size. Downloaded once. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
@@ -1563,51 +1572,99 @@ function renderSettings() {
       </div>
     </div>`;
   loadPerformance();
+  syncBench();
 }
 
 let benchTimer = null;
 
 async function runBenchmark() {
   const info = $("#setbenchinfo");
-  const preset = $("#setbenchpreset").value;
+  const prog = $("#benchprog");
+  const presetSel = $("#setbenchpreset");
+  const preset = presetSel.value;
+  const presetNombre = presetSel.options[presetSel.selectedIndex] ? presetSel.options[presetSel.selectedIndex].textContent : preset;
   const worker = $("#setbenchworker").value;
+  const nombre = worker === "local" ? L("este servidor", "this server") : worker;
   if (!preset) { toast(L("Elige un perfil", "Pick a profile"), "bad"); return; }
-  info.textContent = L("Descargando los vídeos de prueba (solo la primera vez)…",
-                       "Downloading the test videos (first time only)…");
+  if (prog) prog.innerHTML = `<div class="dim small">${L(
+    `Descargando los vídeos de prueba y preparando los trabajos en ${nombre}… (la primera vez tarda un poco)`,
+    `Downloading the test videos and preparing the jobs on ${nombre}… (takes a while the first time)`)}</div>`;
   const r = await fetch("/api/benchmark", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ worker, preset }),
   });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) { info.textContent = d.detail || L("No se pudo empezar", "Could not start"); return; }
+  if (!r.ok) {
+    if (prog) prog.innerHTML = `<div class="bpct bad">${esc(d.detail || L("No se pudo empezar", "Could not start"))}</div>`;
+    return;
+  }
   clearTimeout(benchTimer);
-  const local = worker === "local";
-  const tick = async () => {
-    const st = await (await fetch("/api/benchmark/status")).json();
-    const items = st.items || [];
-    if (!items.length) { info.textContent = L("Empezando…", "Starting…"); benchTimer = setTimeout(tick, 2000); return; }
-    const lineas = items.map((it) => {
-      const res = (it.name.match(/(720p|1080p|4K)/) || [, it.name])[1];
-      if (it.status === "queued") return `${res}: ${L("en cola", "queued")}`;
-      if (it.status === "running") return `${res}: ${Math.round(it.progress || 0)} %`;
-      if (it.status === "error") return `${res}: ${L("falló", "failed")}`;
-      if (it.status === "done") {
+  benchTick(worker, presetNombre);
+}
+
+// Pinta el estado de las pruebas (y sigue sondeando) para una máquina.
+async function benchTick(worker, presetNombre) {
+  const nombre = worker === "local" ? L("este servidor", "this server") : worker;
+  const paso = async () => {
+    const caja = $("#benchprog");
+    if (!caja) return;                      // se salió de Ajustes
+    let st = {};
+    try { st = await (await fetch("/api/benchmark/status")).json(); } catch (e) { /* reintenta */ }
+    const items = (st.items || []).filter((x) => (x.worker || "local") === worker);
+    if (!items.length) {
+      caja.innerHTML = `<div class="dim small">${L("Empezando…", "Starting…")}</div>`;
+      benchTimer = setTimeout(paso, 2000);
+      return;
+    }
+    const filas = items.map((it) => {
+      const res = it.label || (it.name.match(/(720p|1080p|4K)/) || [, "?"])[1];
+      const pct = it.status === "done" ? 100 : Math.max(0, Math.min(100, Math.round(it.progress || 0)));
+      let texto = "", cls = "dim";
+      if (it.status === "queued") {
+        if (it.online === false) { texto = L("máquina sin conexión", "machine offline"); cls = "bad"; }
+        else if (it.running_now) { texto = L("esperando: la máquina está convirtiendo", "waiting: machine is busy"); }
+        else if (it.queue_ahead) { texto = L(`en cola · ${it.queue_ahead} por delante`, `queued · ${it.queue_ahead} ahead`); }
+        else { texto = L("en cola", "queued"); }
+      } else if (it.status === "running") {
+        texto = `${pct} %`; cls = "";
+      } else if (it.status === "done") {
         const partes = [];
         if (it.fps) partes.push(`≈${it.fps} fps`);
         if (it.ratio) partes.push(L(`${Math.round(it.ratio * 100)} % del original`, `${Math.round(it.ratio * 100)}% of original`));
-        return `${res}: ${partes.join(" · ") || "ok"}`;
-      }
-      return `${res}: ${it.status}`;
-    });
-    const hechos = items.filter((x) => x.status === "done" || x.status === "error").length;
-    info.textContent = (hechos === items.length)
-      ? L(`Listo. ${lineas.join(" · ")}. Ya cuentan para las estimaciones.`,
-          `Done. ${lineas.join(" · ")}. They now count for the estimates.`)
-      : L(`${local ? "este servidor" : worker} · ${lineas.join(" · ")}`,
-          `${local ? "this server" : worker} · ${lineas.join(" · ")}`);
-    if (hechos < items.length) benchTimer = setTimeout(tick, 2500);
+        texto = partes.join(" · ") || L("hecho", "done"); cls = "ok";
+      } else if (it.status === "error") { texto = L("falló", "failed"); cls = "bad"; }
+      else if (it.status === "canceled") { texto = L("cancelada", "cancelled"); cls = "dim"; }
+      else { texto = it.status; }
+      return `<div class="bprog">
+        <span class="bres">${esc(res)}</span>
+        <span class="bbar"><i class="${cls}" style="width:${pct}%"></i></span>
+        <span class="bpct ${cls}">${esc(texto)}</span></div>`;
+    }).join("");
+    const hechos = items.filter((x) => ["done", "error", "canceled"].includes(x.status)).length;
+    const cabecera = `<div class="dim small bhead">${L("Prueba en", "Test on")} <b>${esc(nombre)}</b>`
+      + (presetNombre ? ` · ${esc(presetNombre)}` : "")
+      + (hechos === items.length ? L(" · terminada", " · finished") : "") + "</div>";
+    caja.innerHTML = cabecera + filas;
+    if (hechos < items.length) {
+      benchTimer = setTimeout(paso, 2000);
+    } else {
+      const info = $("#setbenchinfo");
+      if (info) info.textContent = L("Listo: las medidas ya cuentan para las estimaciones.",
+                                     "Done: the measurements now count for the estimates.");
+      loadPerformance();
+    }
   };
-  tick();
+  paso();
+}
+
+// Al abrir Ajustes: si hay una prueba a medias, seguir enseñándola.
+async function syncBench() {
+  let st = {};
+  try { st = await (await fetch("/api/benchmark/status")).json(); } catch (e) { return; }
+  const activos = (st.items || []).filter((x) => ["queued", "running"].includes(x.status));
+  if (!activos.length || !$("#benchprog")) return;
+  clearTimeout(benchTimer);
+  benchTick(activos[0].worker || "local", null);
 }
 
 document.addEventListener("click", (e) => {

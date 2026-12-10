@@ -354,3 +354,19 @@ body.browsing #folders .folder{cursor:progress}
   border-bottom:1px solid var(--line)}
 .perftable td{padding:4px 10px 4px 0;border-bottom:1px solid var(--line)}
 .perftable .num{text-align:right}
+
+/* ---------- progreso de las pruebas de velocidad ---------- */
+.benchprog{margin-top:10px;display:flex;flex-direction:column;gap:6px}
+.benchprog:empty{display:none}
+.bhead{margin-bottom:2px}
+.bprog{display:grid;grid-template-columns:56px minmax(120px,1fr) auto;align-items:center;gap:10px;font-size:12px}
+.bres{color:var(--dim);font-variant-numeric:tabular-nums}
+.bbar{display:block;height:6px;background:var(--panel2);border-radius:99px;overflow:hidden;
+  border:1px solid var(--line)}
+.bbar i{display:block;height:100%;background:var(--acc);border-radius:99px;transition:width .4s}
+.bbar i.ok{background:var(--ok,#3aa76d)}
+.bbar i.bad{background:var(--bad,#c94f4f)}
+.bpct{white-space:nowrap;font-variant-numeric:tabular-nums}
+.bpct.dim{color:var(--dim)}
+.bpct.ok{color:var(--ok,#3aa76d)}
+.bpct.bad{color:var(--bad,#c94f4f)}

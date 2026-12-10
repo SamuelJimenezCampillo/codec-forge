@@ -1883,6 +1883,12 @@ def start_benchmark(worker, preset):
     return ids
 
 
+def _bench_label_of(name):
+    """'Prueba de velocidad 1080p (Sintel…)' → '1080p'."""
+    m = re.search(r"(720p|1080p|4K)", name or "")
+    return m.group(1) if m else (name or "?")
+
+
 def bench_status():
     """Estado (y resultado) de las pruebas de velocidad en curso o últimas."""
     conn = db.connect()
@@ -1893,7 +1899,20 @@ def bench_status():
             j = dict(r)
             st = conn.execute("SELECT * FROM stats WHERE job_id = ?", (j["id"],)).fetchone()
             item = {"id": j["id"], "name": j["name"], "status": j["status"],
-                    "worker": j.get("worker"), "progress": j.get("progress")}
+                    "worker": j.get("worker"), "progress": j.get("progress"),
+                    "label": _bench_label_of(j["name"])}
+            if j["status"] in ("queued", "running"):
+                w = j.get("worker") or LOCAL_WORKER
+                seen = conn.execute("SELECT last_seen FROM workers WHERE name = ?", (w,)).fetchone()
+                item["online"] = bool(seen and time.time() - (seen["last_seen"] or 0) < 90)
+                item["queue_ahead"] = conn.execute(
+                    "SELECT COUNT(*) FROM jobs WHERE COALESCE(worker, ?) = ? AND status <> 'done'"
+                    " AND status <> 'error' AND status <> 'canceled' AND status <> 'running'"
+                    " AND (COALESCE(priority, id), id) < (COALESCE(?, id), ?)",
+                    (LOCAL_WORKER, w, j.get("priority"), j["id"])).fetchone()[0]
+                item["running_now"] = conn.execute(
+                    "SELECT COUNT(*) FROM jobs WHERE COALESCE(worker, ?) = ? AND status = 'running'",
+                    (LOCAL_WORKER, w)).fetchone()[0]
             if st and st["seconds"]:
                 item["speed"] = round(st["duration"] / st["seconds"], 2) if st["duration"] else None
                 item["ratio"] = round(st["out_size"] / st["in_size"], 3) if (st["out_size"] and st["in_size"]) else None
