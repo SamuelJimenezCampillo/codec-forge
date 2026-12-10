@@ -1537,17 +1537,22 @@ async function loadPerformance() {
     return;
   }
   const res = (w, h) => (w && h ? `${w}×${h}` : "—");
+  // codec de origen de la muestra: H.264 y H.265 se miden por separado
+  const srcName = (c) => (c === "h265" ? "H.265" : c === "h264" ? "H.264"
+    : c === "av1" ? "AV1" : c ? String(c).toUpperCase() : "—");
   const costeHora = rows[0] && rows[0].cost_hour;
   box.innerHTML = `<div class="dim small" style="margin-bottom:2px">${esc(nombre(maquina))} · ${esc(perfilNombre)}${costeHora
     ? ` · ${esc(fmtEur(costeHora))} ${L("por hora de conversión", "per hour of conversion")}` : ""}</div>
     <table class="perftable">
     <thead><tr>
+      <th>${L("Origen", "Source")}</th>
       <th>${L("Entrada", "Input")}</th>
       <th>${L("Salida", "Output")}</th>
       <th class="num">fps</th><th class="num">${L("Tamaño", "Size")}</th>
       <th class="num">${L("Muestras", "Samples")}</th>
       <th class="num">${L("Última", "Last")}</th></tr></thead>
     <tbody>${rows.map((r) => `<tr>
+      <td class="dim"${r.label ? ` title="${esc(L("Clip de prueba", "Test clip") + " " + r.label)}"` : ""}>${srcName(r.src)}</td>
       <td class="dim"${r.label ? ` title="${esc(L("Clip de prueba", "Test clip") + " " + r.label)}"` : ""}>${res(r.in_width, r.in_height)}</td>
       <td class="dim">${r.width}×${r.height}</td>
       <td class="num">${r.fps}</td>
@@ -1555,8 +1560,8 @@ async function loadPerformance() {
       <td class="num dim">${r.samples}</td>
       <td class="num dim">${hace(r.last)}</td></tr>`).join("")}</tbody></table>
     <div class="dim small" style="margin-top:6px">${L(
-      "Entrada es la resolución del vídeo original y salida la del fichero convertido. Si no coinciden, lo más probable es que el original tuviera bandas negras y HandBrake las haya recortado.",
-      "Input is the source video resolution and output the converted file’s. If they differ, the most likely reason is that the source had black bars and HandBrake cropped them.")}</div>`;
+      "Origen es el codec del vídeo de partida: H.264 y H.265 se miden por separado porque un H.265 ya comprimido se queda mucho más grande que un H.264 al pasar a AV1. Entrada es la resolución del vídeo original y salida la del fichero convertido; si no coinciden, lo más probable es que el original tuviera bandas negras y HandBrake las haya recortado.",
+      "Source is the starting codec: H.264 and H.265 are measured separately because an already-compressed H.265 stays much larger than an H.264 when converted to AV1. Input is the source resolution and output the converted file’s; if they differ, the most likely reason is that the source had black bars and HandBrake cropped them.")}</div>`;
 }
 
 function applyTheme(theme) {

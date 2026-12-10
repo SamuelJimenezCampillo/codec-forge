@@ -657,6 +657,14 @@ class TestPruebasDeVelocidad(Base):
         self.assertIsNotNone(self.conn.execute(
             "SELECT * FROM stats WHERE job_id = 999").fetchone())
 
+    def test_la_tabla_de_rendimiento_separa_por_codec(self):
+        self._stat(1, "My Presets/" + PRESET, "h264", 1000, 550)
+        self._stat(2, "My Presets/" + PRESET, "h265", 1000, 750)
+        filas = [f for f in jobs.performance() if f["preset_full"] == "My Presets/" + PRESET]
+        self.assertEqual(len(filas), 2)          # una por codec, no mezcladas
+        self.assertEqual({f["src"] for f in filas}, {"h264", "h265"})
+        self.assertAlmostEqual(min(f["ratio"] for f in filas), 0.55, places=3)
+
     def test_el_ratio_se_mide_por_codec_de_origen(self):
         self._stat(1, "My Presets/" + PRESET, "h264", 1000, 550)     # 0,55
         self._stat(2, "My Presets/" + PRESET, "h265", 1000, 750)     # 0,75
