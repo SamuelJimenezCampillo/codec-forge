@@ -1546,7 +1546,8 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 out_path=None, out_size=size, message="prueba de velocidad",
                 log="\n".join(log_lines[-8:]))
         try:
-            _record_stat(conn, dict(job, out_size=size, finished=time.time()))
+            _record_stat(conn, dict(job, out_size=size, finished=time.time(),
+                                    label=_bench_label_of(job.get("name"))))
         except Exception:  # noqa: BLE001
             pass
         conn.commit()
@@ -2136,12 +2137,12 @@ def _record_stat(conn, job):
         conn.execute(
             "INSERT OR REPLACE INTO stats"
             " (job_id, preset_full, preset_name, src, target, in_size, out_size, duration, seconds,"
-            " finished, worker, width, height, fps)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " finished, worker, width, height, fps, label)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job["id"], job["preset_full"] or "", (job["preset_full"] or "").split("/")[-1],
              src, target, job.get("size"), job.get("out_size"), job.get("duration"),
              seconds, job.get("finished") or time.time(), job.get("worker") or "local",
-             w, h, f),
+             w, h, f, job.get("label")),
         )
         conn.commit()
     except Exception:  # noqa: BLE001
@@ -2748,7 +2749,7 @@ def performance():
     try:
         rows = [dict(r) for r in conn.execute(
             "SELECT worker, width, height, fps, duration, seconds, in_size, out_size, finished,"
-            " preset_name, preset_full FROM stats")]
+            " preset_name, preset_full, label FROM stats")]
     finally:
         conn.close()
     grupos = {}
@@ -2763,7 +2764,8 @@ def performance():
                                       "seg": 0.0, "frames": 0.0, "size_in": 0,
                                       "size_out": 0, "last": 0,
                                       "preset": r["preset_name"] or r["preset_full"],
-                                      "preset_full": r["preset_full"] or ""})
+                                      "preset_full": r["preset_full"] or "",
+                                      "label": r.get("label") or ""})
         g["n"] += 1
         g["dur"] += r["duration"] or 0
         g["frames"] += (r["duration"] or 0) * (r["fps"] or 24)
@@ -2781,7 +2783,7 @@ def performance():
             "fps": round(fps_src, 1),
             "ratio": round(g["size_out"] / g["size_in"], 3) if g["size_in"] and g["size_out"] else None,
             "samples": g["n"], "last": int(g["last"]), "preset": g["preset"],
-            "preset_full": g["preset_full"],
+            "preset_full": g["preset_full"], "label": g["label"],
         })
     return sorted(out, key=lambda x: (x["worker"] != "local", x["worker"],
                                       x["preset_full"], x["height"]))

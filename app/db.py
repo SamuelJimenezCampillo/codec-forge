@@ -107,6 +107,7 @@ MIGRATIONS = [
     ("jobs", "claimed_at", "REAL"),
     ("jobs", "cmd", "TEXT"),
     ("jobs", "cancel_requested", "INTEGER"),
+    ("stats", "label", "TEXT"),
 ]
 
 

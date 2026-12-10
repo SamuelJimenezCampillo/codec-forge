@@ -1417,18 +1417,24 @@ async function loadPerformance() {
     box.textContent = aviso;
     return;
   }
+  const conEtiqueta = rows.some((r) => r.label);
   box.innerHTML = `<div class="dim small" style="margin-bottom:2px">${esc(nombre(maquina))} · ${esc(perfilNombre)}</div>
     <table class="perftable">
-    <thead><tr><th>${L("Resolución", "Resolution")}</th>
-      <th class="num">fps</th><th class="num">${L("Salida", "Output")}</th>
+    <thead><tr>${conEtiqueta ? `<th>${L("Prueba", "Test")}</th>` : ""}
+      <th>${L("Salida", "Output")}</th>
+      <th class="num">fps</th><th class="num">${L("Tamaño", "Size")}</th>
       <th class="num">${L("Muestras", "Samples")}</th>
       <th class="num">${L("Última", "Last")}</th></tr></thead>
     <tbody>${rows.map((r) => `<tr>
+      ${conEtiqueta ? `<td class="dim">${esc(r.label || "—")}</td>` : ""}
       <td class="dim">${r.width}×${r.height}</td>
       <td class="num">${r.fps}</td>
       <td class="num">${r.ratio ? Math.round(r.ratio * 100) + " %" : "—"}</td>
       <td class="num dim">${r.samples}</td>
-      <td class="num dim">${hace(r.last)}</td></tr>`).join("")}</tbody></table>`;
+      <td class="num dim">${hace(r.last)}</td></tr>`).join("")}</tbody></table>
+    <div class="dim small" style="margin-top:6px">${L(
+      "La salida es lo que mide de verdad el fichero convertido: el perfil recorta las bandas negras y ajusta al máximo. Los clips de prueba son cine (2.35:1), así que un 720p sale a 1220×544 y no a 1280×720.",
+      "Output is the real size of the converted file: the profile crops the black bars and fits the maximum. The test clips are widescreen (2.35:1), so a “720p” comes out at 1220×544 rather than 1280×720.")}</div>`;
 }
 
 function applyTheme(theme) {

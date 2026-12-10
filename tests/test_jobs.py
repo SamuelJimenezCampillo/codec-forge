@@ -142,6 +142,37 @@ class TestCierre(Base):
         self.assertIn("código 1", job["message"])
 
 
+class TestRendimiento(Base):
+    """La tabla de Ajustes: una fila por perfil y resolución, no mezclados."""
+
+    def add_stat(self, job_id, preset_full, segundos, etiqueta=None):
+        self.conn.execute(
+            "INSERT INTO stats (job_id, preset_full, preset_name, in_size, out_size,"
+            " duration, seconds, finished, worker, width, height, fps, label)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (job_id, preset_full, preset_full.split("/")[-1], 1000, 500, 30.0, segundos,
+             time.time(), "pcsamuel", 1220, 544, 24.0, etiqueta))
+        self.conn.commit()
+
+    def test_separa_por_perfil(self):
+        self.add_stat(1, "My Presets/AV1 Pelis", 30.0, "720p")
+        self.add_stat(2, "Importados/AV1 One Piece", 60.0, "720p")
+        rows = jobs.performance()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sorted(r["preset"] for r in rows), ["AV1 One Piece", "AV1 Pelis"])
+        pelis = [r for r in rows if r["preset"] == "AV1 Pelis"][0]
+        self.assertEqual(pelis["fps"], 24.0)          # 30 s de vídeo en 30 s
+        self.assertEqual(pelis["label"], "720p")
+
+    def test_una_sola_muestra_no_se_promedia_con_otra_resolucion(self):
+        self.add_stat(3, "My Presets/AV1 Pelis", 30.0, "720p")
+        self.conn.execute("UPDATE stats SET width = 1794, height = 816 WHERE job_id = 3")
+        self.conn.commit()
+        rows = jobs.performance()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["width"], rows[0]["height"]), (1794, 816))
+
+
 class TestSustitucion(Base):
     def setUp(self):
         super().setUp()
