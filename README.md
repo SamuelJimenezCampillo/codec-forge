@@ -157,8 +157,13 @@ Al terminar, el job se comprueba solo y muestra **✓ verificado** o **⚠ revis
 
 Además, botón **Analizar calidad**: calcula **SSIM** entre el original y la salida
 (primeros 60 s, escalados a la misma resolución). 1.0 = idéntico; por debajo de
-~0.95 conviene revisar el perfil. Tarda 1-3 min y no se puede lanzar mientras hay
-una conversión en curso.
+~0.95 conviene revisar el perfil.
+
+El análisis lo hace **la máquina que hizo la conversión**: si el trabajo salió de
+otro equipo, su agente lo analiza en cuanto está libre (y avisa del resultado por
+el mismo canal). En este servidor, si hay una conversión en curso el análisis
+queda en cola y se hace al terminar, en vez de rechazarse. Los agentes necesitan
+`ffmpeg` (ya va en `Dockerfile.worker`).
 
 ## Sustituir el original (con tu aprobación)
 
