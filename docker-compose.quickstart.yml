@@ -10,7 +10,7 @@
 services:
   codec-forge:
     build: .
-    container_name: codec-forge
+    container_name: ${NAME:-codec-forge}
     restart: unless-stopped
     ports:
       - "8099:8080"

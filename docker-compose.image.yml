@@ -11,7 +11,8 @@
 services:
   codec-forge:
     image: ghcr.io/samueljimenezcampillo/codec-forge:${TAG:-latest}
-    container_name: codec-forge
+    # el nombre se puede cambiar si ya tienes otra instancia
+    container_name: ${NAME:-codec-forge}
     restart: unless-stopped
     ports:
       - "${PORT:-8099}:8080"
