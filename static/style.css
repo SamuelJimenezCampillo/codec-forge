@@ -369,6 +369,14 @@ body.browsing #folders .folder{cursor:progress}
   border-bottom:1px solid var(--line)}
 .perftable td{padding:4px 10px 4px 0;border-bottom:1px solid var(--line)}
 .perftable .num{text-align:right}
+/* una fila de Ajustes con etiqueta encima: la tabla necesita todo el ancho */
+.setrow.stack{flex-direction:column;align-items:stretch;gap:4px}
+.setrow.stack>label{flex:0 0 auto;padding-top:0}
+/* la tabla de rendimiento: 4 filas y el resto con scroll; cabecera fija */
+.perfscroll{max-height:136px;overflow-y:auto;overscroll-behavior:contain}
+.perfscroll .perftable{margin-top:0}
+.perfscroll .perftable thead th{position:sticky;top:0;z-index:1;background:var(--panel);
+  box-shadow:inset 0 -1px 0 var(--line)}
 
 /* ---------- progreso de las pruebas de velocidad ---------- */
 .benchprog{margin-top:10px;display:flex;flex-direction:column;gap:6px}
