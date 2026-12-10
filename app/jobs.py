@@ -1852,7 +1852,11 @@ def list_jobs(limit=200):
     rows = [dict(r) for r in conn.execute(
         "SELECT * FROM jobs WHERE COALESCE(kind,'') != 'bench'"
         " ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1"
-        " ELSE 2 END, id DESC LIMIT ?", (limit,)
+        " ELSE 2 END,"
+        # los encolados, en el orden en que van a salir (el mismo que usa el
+        # agente al reclamar); el resto, del más reciente al más antiguo
+        " CASE WHEN status = 'queued' THEN COALESCE(priority, id) ELSE 0 END,"
+        " id DESC LIMIT ?", (limit,)
     ).fetchall()]
     cache = {}
     try:
