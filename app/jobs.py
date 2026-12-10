@@ -592,6 +592,35 @@ def speed_choices(encoder):
     return []
 
 
+def count_preset_stats(full):
+    """Muestras guardadas de un perfil (tabla `stats`, por ruta exacta)."""
+    if not (full or "").strip():
+        return 0
+    conn = db.connect()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM stats WHERE preset_full = ?",
+                            (full.strip(),)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def clear_preset_stats(full):
+    """Borra las muestras de ESE perfil. Devuelve cuántas se borraron.
+
+    Solo `stats` (tiempos, tamaños y resoluciones medidos): el historial de
+    trabajos y los ficheros no se tocan.
+    """
+    if not (full or "").strip():
+        return 0
+    conn = db.connect()
+    try:
+        cur = conn.execute("DELETE FROM stats WHERE preset_full = ?", (full.strip(),))
+        conn.commit()
+        return cur.rowcount or 0
+    finally:
+        conn.close()
+
+
 def edit_preset(full, quality=None, speed=None, name=None):
     """Cambia el CRF y/o la velocidad de un perfil y lo guarda.
 
@@ -662,9 +691,13 @@ def edit_preset(full, quality=None, speed=None, name=None):
     os.replace(tmp, IMPORT_FILE)
     _merge_cache["key"] = None
     _presets_cache["mtime"] = None
-    return {"full": f"Importados/{nuevo}", "name": nuevo,
+    full_nuevo = f"Importados/{nuevo}"
+    return {"full": full_nuevo, "name": nuevo,
             "quality": original.get("VideoQualitySlider"),
-            "speed": original.get("VideoPreset")}, None
+            "speed": original.get("VideoPreset"),
+            # muestras del perfil resultante: si el cambio es en su sitio,
+            # son de antes del cambio y las estimaciones mezclarían ajustes
+            "samples": count_preset_stats(full_nuevo)}, None
 
 
 def clear_imported():

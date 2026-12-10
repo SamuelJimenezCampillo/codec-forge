@@ -1961,7 +1961,21 @@ async function renderPresetsList() {
     const g = presetGroup(p);
     (groups[g] = groups[g] || []).push(p);
   }
-  box.innerHTML = Object.entries(groups).map(([g, items]) => `
+  const ask = state.presetAsk;
+  const aviso = ask ? `<div class="plask">
+      <div><b>${L("Perfil guardado", "Profile saved")}</b>: ${esc(ask.full)}</div>
+      <div class="dim small">${L(
+        `Hay ${ask.samples} conversión(es) medidas con este perfil y son de antes del cambio. Si las conservas, el tiempo y el tamaño que estime la app mezclarán los dos ajustes (CRF/velocidad antiguos y nuevos).`,
+        `There are ${ask.samples} measured conversion(s) for this profile, all from before the change. If you keep them, the time and size the app estimates will mix both settings (old and new CRF/speed).`)}</div>
+      <div class="dim small">${L(
+        "Solo se borran las medidas de este perfil (tiempos, tamaños y resoluciones). El historial de trabajos y los ficheros no se tocan.",
+        "Only this profile's measurements are deleted (times, sizes and resolutions). Job history and files are untouched.")}</div>
+      <div class="pleditfoot">
+        <button class="btn tiny" data-stats-clear="${esc(ask.full)}">${L(`Borrar las ${ask.samples} muestras`, `Delete those ${ask.samples} samples`)}</button>
+        <button class="btn tiny ghost" data-stats-keep="1">${L("Conservarlas", "Keep them")}</button>
+      </div>
+    </div>` : "";
+  box.innerHTML = aviso + (Object.entries(groups).map(([g, items]) => `
     <div class="plgroup">
       <div class="plgt">${esc(g)} <span class="dim small">(${items.length})</span></div>
       ${items.map((p) => {
@@ -1974,10 +1988,33 @@ async function renderPresetsList() {
           <button class="btn tiny ghost" data-edit="${esc(p.full)}">${L("Editar", "Edit")}</button>
         </div>${abierto ? presetEditor(p) : ""}`;
       }).join("")}
-    </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`;
+    </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
 }
 
 $("#presetslist").addEventListener("click", async (e) => {
+  if (e.target.closest("[data-stats-keep]")) {
+    state.presetAsk = null;
+    renderPresetsList();
+    return;
+  }
+  const st = e.target.closest("[data-stats-clear]");
+  if (st) {
+    st.disabled = true;
+    const r = await fetch("/api/presets/stats/clear", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full: st.dataset.statsClear }),
+    });
+    const d = await r.json().catch(() => ({}));
+    st.disabled = false;
+    if (!r.ok) { toast(d.detail || L("No se pudo borrar", "Could not delete"), "bad"); return; }
+    state.presetAsk = null;
+    toast(L(`${d.deleted} muestras borradas: las estimaciones de ese perfil se calcularán de nuevo.`,
+            `${d.deleted} samples deleted: that profile's estimates will be recalculated.`), "ok");
+    renderPresetsList();
+    if (state.view === "settings") renderSettings();
+    if (state.view === "pending") loadPending();
+    return;
+  }
   const ed = e.target.closest("[data-edit]");
   if (ed) {
     state.presetEdit = state.presetEdit === ed.dataset.edit ? null : ed.dataset.edit;
@@ -2009,6 +2046,8 @@ $("#presetslist").addEventListener("click", async (e) => {
   sv.disabled = false;
   if (!r.ok) { toast(d.detail || L("No se pudo guardar", "Could not save"), "bad"); return; }
   state.presetEdit = null;
+  // si el perfil ya tenía medidas, son de antes del cambio: se pregunta
+  state.presetAsk = d.samples > 0 ? { full: d.full, samples: d.samples } : null;
   toast(L(`Perfil guardado: ${d.full}`, `Profile saved: ${d.full}`), "ok");
   await loadPresets();                    // todos los selectores, no solo este
   await renderPresetsList();

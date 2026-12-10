@@ -538,6 +538,33 @@ class TestEditarPerfil(Base):
         self.assertIsNone(err)
         self.assertNotEqual(res["name"], "AV1 Prueba")
 
+    def _stat(self, preset_full, job_id):
+        self.conn.execute(
+            "INSERT INTO stats (job_id, preset_full, preset_name, src, target, in_size,"
+            " out_size, duration, seconds, finished, width, height, fps, label)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (job_id, preset_full, "x", "h264", "av1", 1000, 550, 60.0, 30.0,
+             time.time(), 1920, 1080, 24.0, "1080p"))
+        self.conn.commit()
+
+    def test_dice_cuantas_muestras_habia_para_poder_preguntar(self):
+        jobs.edit_preset("AV1 Prueba", quality=30)        # crea la copia
+        self._stat("Importados/AV1 Prueba (editado)", 1)
+        res, err = jobs.edit_preset("Importados/AV1 Prueba (editado)", quality=28)
+        self.assertIsNone(err)
+        self.assertEqual(res["samples"], 1)               # medidas de antes del cambio
+        # una copia nueva de la GUI no arrastra medidas
+        res, _ = jobs.edit_preset("H265 Prueba", quality=22)
+        self.assertEqual(res["samples"], 0)
+
+    def test_borrar_muestras_solo_de_ese_perfil(self):
+        self._stat("My Presets/AV1 Prueba", 1)
+        self._stat("Importados/Otro", 2)
+        self.assertEqual(jobs.clear_preset_stats("My Presets/AV1 Prueba"), 1)
+        self.assertEqual(jobs.count_preset_stats("My Presets/AV1 Prueba"), 0)
+        self.assertEqual(jobs.count_preset_stats("Importados/Otro"), 1)
+        self.assertEqual(jobs.clear_preset_stats(""), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

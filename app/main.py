@@ -500,6 +500,17 @@ def presets_edit(body: PresetEdit):
     return res
 
 
+class PresetStats(BaseModel):
+    full: str = ""
+
+
+@app.post("/api/presets/stats/clear")
+def presets_stats_clear(body: PresetStats):
+    """Borra las medidas de ESE perfil (tiempos y pesos). El historial no se toca."""
+    deleted = jobs.clear_preset_stats(body.full)
+    return {"deleted": deleted}
+
+
 @app.get("/api/jobs")
 def job_list():
     return {"jobs": jobs.list_jobs(), "system": jobs.status()}

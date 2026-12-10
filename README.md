@@ -421,6 +421,12 @@ próximas conversiones.
 - El nombre nuevo no puede coincidir con uno de la GUI (HandBrake busca por
   nombre): si coincide se guarda como «nombre (importado)», y si ya existe otro
   importado se numera.
+- **Si el perfil ya tenía medidas** (conversiones hechas antes del cambio), al
+  guardar la app pregunta: **Borrar esas muestras** o **Conservarlas**. Solo
+  borra las de ese perfil (tiempos, tamaños y resoluciones de `stats`); el
+  historial de trabajos y los ficheros no se tocan. Si se conservan, las
+  estimaciones de tiempo y peso seguirán saliendo pero mezclarán los ajustes
+  antiguos y los nuevos.
 
 ## Verificación de cada conversión
 

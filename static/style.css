@@ -292,6 +292,9 @@ body.browsing #folders .folder{cursor:progress}
 .pleditrow input[type=number]{width:90px}
 .pleditrow input[type=text]{width:min(280px,100%)}
 .pleditfoot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px}
+/* tras guardar un perfil con medidas antiguas: preguntar si se borran */
+.plask{background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--h264);
+  border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
 
 /* ---------- arrastrar perfiles ---------- */
 .dropzone{border:1.5px dashed #2c4a6b;border-radius:10px;padding:14px;text-align:center;
