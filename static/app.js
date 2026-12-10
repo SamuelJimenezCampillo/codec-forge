@@ -786,7 +786,17 @@ function renderJobs() {
           b.textContent = L("Analizar calidad", "Check quality");
           return;
         }
-        toast(L("Analizando calidad (1-3 min)…", "Checking quality (1-3 min)…"));
+        const info = await r.json().catch(() => ({}));
+        const quien = info.worker && info.worker !== "local" ? info.worker : null;
+        if (info.queued && quien) {
+          toast(L(`Análisis en cola en ${quien}: lo hará en cuanto esté libre…`,
+                  `Quality check queued on ${quien}: it will run when free…`));
+        } else if (info.queued) {
+          toast(L("Análisis en cola: se hará en cuanto termine la conversión en curso…",
+                  "Quality check queued: it will run when the current job finishes…"));
+        } else {
+          toast(L("Analizando calidad (1-3 min)…", "Checking quality (1-3 min)…"));
+        }
         watchSsim(id);
         return;
       }

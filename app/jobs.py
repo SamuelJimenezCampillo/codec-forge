@@ -727,6 +727,8 @@ def start_worker():
                      name="codec-forge-maintenance").start()
     threading.Thread(target=_watchdog_loop, daemon=True,
                      name="codec-forge-watchdog").start()
+    threading.Thread(target=_ssim_loop, daemon=True,
+                     name="codec-forge-ssim").start()
 
 
 def _recover():
@@ -1171,47 +1173,141 @@ def compute_ssim(src, out, seconds=60):
     return float(m[-1])
 
 
-def request_ssim(job_id):
+def _ssim_available(job):
+    """¿Se puede analizar? Devuelve (ok, error)."""
+    if job.get("status") != "done":
+        return False, "solo se puede analizar un trabajo terminado"
+    out = job.get("out_path") or ""
+    if not out or not os.path.exists(out):
+        return False, "la conversión ya no está en disco"
+    if not os.path.exists(job.get("path") or ""):
+        return False, "no encuentro el original"
+    return True, None
+
+
+def save_ssim(job_id, value, error=None):
+    """Guarda el resultado (lo use este servidor o un agente) y avisa si es bajo."""
     conn = db.connect()
-    row = conn.execute(
-        "SELECT * FROM jobs WHERE id = ? AND status = 'done'", (job_id,)
-    ).fetchone()
+    try:
+        row = conn.execute("SELECT name FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        name = row["name"] if row else f"job {job_id}"
+        if error:
+            _update(conn, job_id, message=f"SSIM: {error}"[:200], ssim_requested=0)
+        else:
+            _update(conn, job_id, ssim=value, ssim_at=time.time(), ssim_requested=0)
+        conn.commit()
+    finally:
+        conn.close()
+    if value is None or error:
+        return
+    try:
+        umbral = float(cfg.get("ssim_min") or 0.95)
+        if value < umbral:
+            notify_event("done", _T(f"⚠ <b>Calidad baja</b>\n<i>{name[:80]}</i>\n"
+                                    f"SSIM {value:.4f} (umbral {umbral:.2f})",
+                                    f"⚠ <b>Low quality</b>\n<i>{name[:80]}</i>\n"
+                                    f"SSIM {value:.4f} (threshold {umbral:.2f})"))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _ssim_job(job):
+    """Analiza en este servidor y guarda el resultado."""
+    try:
+        val = compute_ssim(job["path"], job["out_path"])
+        save_ssim(job["id"], val)
+    except Exception as e:  # noqa: BLE001
+        save_ssim(job["id"], None, f"{type(e).__name__}: {e}")
+    finally:
+        with _lock:
+            _state["ssim_running"] = False
+
+
+def _mark_ssim(job_id):
+    conn = db.connect()
+    try:
+        _update(conn, job_id, ssim_requested=1)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def request_ssim(job_id):
+    """Analiza la calidad. Si el trabajo lo hizo otra máquina, lo hace ella.
+
+    Devuelve (ok, error). `ok` con el trabajo en otra máquina solo significa que
+    queda en su cola: el agente lo analiza en cuanto esté libre y el resultado
+    aparece en la fila (la interfaz va mirando).
+    """
+    conn = db.connect()
+    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     conn.close()
     if not row:
-        return False, "solo se puede analizar un trabajo terminado"
-    with _lock:
-        if _state.get("job_id"):
-            return False, "hay una conversión en curso"
-        if _state.get("ssim_running"):
-            return False, "ya hay un análisis en curso"
-        _state["ssim_running"] = True
-
+        return False, "no existe ese trabajo"
     job = dict(row)
+    ok, err = _ssim_available(job)
+    if not ok:
+        return False, err
 
-    def work():
+    worker = job.get("worker") or LOCAL_WORKER
+    if worker != LOCAL_WORKER:
+        # lo analiza la máquina que lo convirtió: tiene los ficheros montados y
+        # no compite con la conversión de este servidor
+        _mark_ssim(job_id)
+        return True, None
+
+    with _lock:
+        if _state.get("ssim_running") or _state.get("job_id"):
+            _mark_ssim(job_id)          # se hará en cuanto quede libre
+            return True, None
+        _state["ssim_running"] = True
+    threading.Thread(target=_ssim_job, args=(job,), daemon=True, name="ssim").start()
+    return True, None
+
+
+def pending_ssim(worker, limit=3):
+    """Análisis que le tocan a una máquina (los pide su agente)."""
+    conn = db.connect()
+    try:
+        # si la máquina tiene trabajo esperando, primero convierte
+        pendientes = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'queued' AND COALESCE(worker, ?) = ?",
+            (LOCAL_WORKER, worker)).fetchone()[0]
+        if pendientes:
+            return []
+        rows = conn.execute(
+            "SELECT id, path, out_path, name FROM jobs"
+            " WHERE ssim_requested = 1 AND status = 'done'"
+            " AND COALESCE(worker, ?) = ? AND out_path IS NOT NULL"
+            " ORDER BY id LIMIT ?", (LOCAL_WORKER, worker, limit)).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def _ssim_loop(interval=15):
+    """Recoge los análisis que quedaron pendientes en este servidor."""
+    while True:
+        time.sleep(interval)
+        if _state.get("job_id") or _state.get("ssim_running"):
+            continue
         try:
-            val = compute_ssim(job["path"], job["out_path"])
-            c = db.connect()
-            _update(c, job_id, ssim=val, ssim_at=time.time())
-            c.close()
-            try:
-                umbral = float(cfg.get("ssim_min") or 0.95)
-                if val is not None and val < umbral:
-                    notify_event("done", _T(f"⚠ <b>Calidad baja</b>\n<i>{job['name'][:80]}</i>\n"
-                                            f"SSIM {val:.4f} (umbral {umbral:.2f})",
-                                            f"⚠ <b>Low quality</b>\n<i>{job['name'][:80]}</i>\n"
-                                            f"SSIM {val:.4f} (threshold {umbral:.2f})"))
-            except Exception:  # noqa: BLE001
-                pass
-        except Exception as e:  # noqa: BLE001
-            c = db.connect()
-            _update(c, job_id, message=f"SSIM: {type(e).__name__}: {e}"[:200])
-            c.close()
-        finally:
-            with _lock:
-                _state["ssim_running"] = False
-
-    threading.Thread(target=work, daemon=True, name="ssim").start()
+            conn = db.connect()
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE ssim_requested = 1 AND status = 'done'"
+                " AND COALESCE(worker, ?) = ? AND out_path IS NOT NULL"
+                " ORDER BY id LIMIT 1", (LOCAL_WORKER, LOCAL_WORKER)).fetchone()
+            conn.close()
+        except Exception:  # noqa: BLE001
+            continue
+        if not row:
+            continue
+        with _lock:
+            if _state.get("ssim_running") or _state.get("job_id"):
+                continue
+            _state["ssim_running"] = True
+        threading.Thread(target=_ssim_job, args=(dict(row),), daemon=True,
+                         name="ssim").start()
     return True, None
 
 
@@ -1740,6 +1836,15 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     if created and (worker or LOCAL_WORKER) == LOCAL_WORKER:
         start_worker()
     return created, skipped
+
+
+def get_job(job_id):
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else None
 
 
 def list_jobs(limit=200):

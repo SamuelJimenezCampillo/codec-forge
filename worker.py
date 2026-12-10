@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 SERVER = os.environ.get("WORKER_SERVER", "").rstrip("/")
@@ -55,6 +56,16 @@ def post(path, payload, timeout=30):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         body = r.read()
     return json.loads(body or b"{}")
+
+
+def get(path, params=None, timeout=30):
+    """GET al servidor (para pedir tareas de análisis)."""
+    url = SERVER + path
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"User-Agent": "codec-forge-worker"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8") or "{}")
 
 
 def fetch_presets():
@@ -280,6 +291,52 @@ def _hard_kill(pid):
         pass
 
 
+def _video_size(path):
+    """Resolución del vídeo (ffmpeg -i y a leer lo que escupe)."""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", path],
+                       capture_output=True, text=True, timeout=180)
+    m = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", r.stderr or "", re.S)
+    return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+
+def run_ssim(task):
+    """Compara los primeros 60 s del original y de la conversión."""
+    src, out = task.get("path"), task.get("out_path")
+    w, h = _video_size(src)
+    if not (w and h):
+        raise RuntimeError("no pude leer la resolución del original")
+    lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format=yuv420p[a];"
+             f"[1:v]scale={w}:{h}:flags=bicubic,format=yuv420p[b];[a][b]ssim")
+    r = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostats", "-t", "60", "-i", src,
+         "-t", "60", "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
+        capture_output=True, text=True, timeout=3600,
+    )
+    m = re.findall(r"All:([\d.]+)", r.stderr or "")
+    if not m:
+        raise RuntimeError("SSIM no disponible: " + (r.stderr or "")[-160:])
+    return float(m[-1])
+
+
+def do_tasks():
+    """Análisis de calidad que el servidor le tiene asignados a esta máquina."""
+    try:
+        ans = get("/api/worker/tasks", {"worker": NAME})
+    except Exception:  # noqa: BLE001
+        return
+    for t in (ans.get("tasks") or [])[:1]:      # de uno en uno
+        jid = t.get("id")
+        log("analizando la calidad del trabajo %d" % jid)
+        try:
+            val = run_ssim(t)
+            post("/api/worker/%d/ssim" % jid, {"worker": NAME, "ssim": val})
+            log("calidad del trabajo %d: SSIM %.4f" % (jid, val))
+        except Exception as e:  # noqa: BLE001
+            post("/api/worker/%d/ssim" % jid,
+                 {"worker": NAME, "error": "%s: %s" % (type(e).__name__, e)})
+            log("no pude analizar el trabajo %d: %s" % (jid, e))
+
+
 def library_ready():
     try:
         return bool(os.listdir("/media"))
@@ -302,6 +359,7 @@ def main():
                 log("biblioteca sin montar en /media; no pido trabajo")
             time.sleep(POLL)
             continue
+        do_tasks()
         try:
             ans = post("/api/worker/claim",
                        {"worker": NAME, "host": HOST, "version": VERSION})

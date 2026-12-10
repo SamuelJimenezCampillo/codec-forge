@@ -177,6 +177,67 @@ class TestRendimiento(Base):
         self.assertEqual((rows[0]["width"], rows[0]["height"]), (1794, 816))
 
 
+class TestCalidad(Base):
+    """El análisis de calidad lo hace la máquina que convirtió el fichero."""
+
+    def setUp(self):
+        super().setUp()
+        self.orig = self.write(os.path.join(LIB, "Peliculas", "Q.mkv"), b"A" * 100)
+        self.out = self.write(os.path.join(OUT, "Peliculas", "Q.mkv"), b"B" * 100)
+
+    def add_done(self, worker, **kw):
+        return self.add_job("Q.mkv", status="done", worker=worker,
+                            out_path=self.out, **kw)
+
+    def test_trabajo_de_otra_maquina_queda_en_su_cola(self):
+        jid = self.add_done("pcsamuel")
+        with mock.patch.object(jobs, "compute_ssim") as falso:
+            ok, err = jobs.request_ssim(jid)
+            self.assertTrue(ok, err)
+            falso.assert_not_called()          # no se analiza aquí
+        self.assertEqual(self.job(jid)["ssim_requested"], 1)
+        tareas = jobs.pending_ssim("pcsamuel")
+        self.assertEqual([t["id"] for t in tareas], [jid])
+        self.assertEqual(jobs.pending_ssim("otra"), [])
+
+    def test_no_se_analiza_si_la_maquina_tiene_trabajo(self):
+        jid = self.add_done("pcsamuel")
+        self.assertTrue(jobs.request_ssim(jid)[0])
+        self.add_job("otra.mkv", status="queued", worker="pcsamuel")
+        self.assertEqual(jobs.pending_ssim("pcsamuel"), [])
+
+    def test_guardar_resultado_limpia_la_peticion(self):
+        jid = self.add_done("pcsamuel")
+        jobs.request_ssim(jid)
+        jobs.save_ssim(jid, 0.9812)
+        job = self.job(jid)
+        self.assertAlmostEqual(job["ssim"], 0.9812)
+        self.assertEqual(job["ssim_requested"], 0)
+        self.assertIsNotNone(job["ssim_at"])
+
+    def test_guardar_error_lo_deja_escrito(self):
+        jid = self.add_done("pcsamuel")
+        jobs.request_ssim(jid)
+        jobs.save_ssim(jid, None, "ffmpeg: falló")
+        job = self.job(jid)
+        self.assertIn("SSIM: ffmpeg", job["message"])
+        self.assertEqual(job["ssim_requested"], 0)
+
+    def test_local_en_marcha_queda_en_cola(self):
+        jid = self.add_done("local")
+        with mock.patch.object(jobs, "_state", {"job_id": 7, "ssim_running": False}):
+            ok, err = jobs.request_ssim(jid)
+        self.assertTrue(ok, err)
+        self.assertEqual(self.job(jid)["ssim_requested"], 1)
+
+    def test_sin_fichero_no_se_puede(self):
+        jid = self.add_done("pcsamuel")
+        os.remove(self.out)
+        ok, err = jobs.request_ssim(jid)
+        self.assertFalse(ok)
+        self.assertIn("disco", err)
+
+
 class TestSustitucion(Base):
     def setUp(self):
         super().setUp()

@@ -9,7 +9,7 @@ ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
     PRESETS_FILE=/data/presets.json
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends handbrake-cli tini \
+ && apt-get install -y --no-install-recommends handbrake-cli tini ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

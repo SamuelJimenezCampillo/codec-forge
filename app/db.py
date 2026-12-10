@@ -110,6 +110,7 @@ MIGRATIONS = [
     ("stats", "label", "TEXT"),
     ("stats", "in_width", "INTEGER"),
     ("stats", "in_height", "INTEGER"),
+    ("jobs", "ssim_requested", "INTEGER"),
 ]
 
 

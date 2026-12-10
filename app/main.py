@@ -328,6 +328,24 @@ def worker_progress(job_id: int, req: WorkerProgress):
     return jobs.worker_progress(job_id, req.pct, req.fps, req.eta, req.message)
 
 
+@app.get("/api/worker/tasks")
+def worker_tasks(worker: str):
+    """Lo que ese agente puede hacer mientras está libre (análisis de calidad)."""
+    return {"tasks": jobs.pending_ssim(worker)}
+
+
+class SsimIn(BaseModel):
+    worker: str = ""
+    ssim: float | None = None
+    error: str = ""
+
+
+@app.post("/api/worker/{job_id}/ssim")
+def worker_ssim(job_id: int, body: SsimIn):
+    jobs.save_ssim(job_id, body.ssim, (body.error or None))
+    return {"ok": True}
+
+
 @app.post("/api/worker/{job_id}/finish")
 def worker_finish(job_id: int, req: WorkerFinish):
     jobs.touch_worker(req.worker)
@@ -504,7 +522,9 @@ def job_ssim(job_id: int):
     ok, err = jobs.request_ssim(job_id)
     if not ok:
         raise HTTPException(409, err or "no se pudo analizar")
-    return {"ok": True}
+    j = jobs.get_job(job_id) or {}
+    return {"ok": True, "queued": bool(j.get("ssim_requested")),
+            "worker": j.get("worker") or "local"}
 
 
 class Confirm(BaseModel):
