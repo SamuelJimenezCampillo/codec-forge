@@ -1289,12 +1289,9 @@ def pending_ssim(worker, limit=3):
     """Análisis que le tocan a una máquina (los pide su agente)."""
     conn = db.connect()
     try:
-        # si la máquina tiene trabajo esperando, primero convierte
-        pendientes = conn.execute(
-            "SELECT COUNT(*) FROM jobs WHERE status = 'queued' AND COALESCE(worker, ?) = ?",
-            (LOCAL_WORKER, worker)).fetchone()[0]
-        if pendientes:
-            return []
+        # se le dan aunque tenga trabajo en cola: el agente los pide al acabar
+        # cada trabajo y son unos segundos (60 s de vídeo); con la cola por
+        # delante, el análisis no se hacía nunca
         rows = conn.execute(
             "SELECT id, path, out_path, name FROM jobs"
             " WHERE ssim_requested = 1 AND status = 'done'"

@@ -319,12 +319,21 @@ def run_ssim(task):
 
 
 def do_tasks():
-    """Análisis de calidad que el servidor le tiene asignados a esta máquina."""
-    try:
-        ans = get("/api/worker/tasks", {"worker": NAME})
-    except Exception:  # noqa: BLE001
-        return
-    for t in (ans.get("tasks") or [])[:1]:      # de uno en uno
+    """Análisis de calidad que el servidor le tiene asignados a esta máquina.
+
+    Se hacen entre trabajo y trabajo. Se encadenan mientras queden y no se pase
+    del tope: con 6 episodios en cola, de uno por hueco tardarían horas.
+    """
+    limite = time.time() + 120
+    while time.time() < limite:
+        try:
+            ans = get("/api/worker/tasks", {"worker": NAME})
+        except Exception:  # noqa: BLE001
+            return
+        tareas = ans.get("tasks") or []
+        if not tareas:
+            return
+        t = tareas[0]
         jid = t.get("id")
         log("analizando la calidad del trabajo %d" % jid)
         try:

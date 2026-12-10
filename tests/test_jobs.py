@@ -241,11 +241,14 @@ class TestCalidad(Base):
         self.assertEqual([t["id"] for t in tareas], [jid])
         self.assertEqual(jobs.pending_ssim("otra"), [])
 
-    def test_no_se_analiza_si_la_maquina_tiene_trabajo(self):
+    def test_se_analiza_aunque_tenga_trabajo_en_cola(self):
+        # el agente pide el análisis al terminar cada trabajo: si se esperase a
+        # que la cola estuviera vacía, con 6 episodios encolados no se analiza
+        # nunca (le pasó a Samuel)
         jid = self.add_done("pcsamuel")
         self.assertTrue(jobs.request_ssim(jid)[0])
         self.add_job("otra.mkv", status="queued", worker="pcsamuel")
-        self.assertEqual(jobs.pending_ssim("pcsamuel"), [])
+        self.assertEqual([t["id"] for t in jobs.pending_ssim("pcsamuel")], [jid])
 
     def test_guardar_resultado_limpia_la_peticion(self):
         jid = self.add_done("pcsamuel")
