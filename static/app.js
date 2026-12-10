@@ -1417,24 +1417,25 @@ async function loadPerformance() {
     box.textContent = aviso;
     return;
   }
-  const conEtiqueta = rows.some((r) => r.label);
+  const res = (w, h) => (w && h ? `${w}×${h}` : "—");
   box.innerHTML = `<div class="dim small" style="margin-bottom:2px">${esc(nombre(maquina))} · ${esc(perfilNombre)}</div>
     <table class="perftable">
-    <thead><tr>${conEtiqueta ? `<th>${L("Prueba", "Test")}</th>` : ""}
+    <thead><tr>
+      <th>${L("Entrada", "Input")}</th>
       <th>${L("Salida", "Output")}</th>
       <th class="num">fps</th><th class="num">${L("Tamaño", "Size")}</th>
       <th class="num">${L("Muestras", "Samples")}</th>
       <th class="num">${L("Última", "Last")}</th></tr></thead>
     <tbody>${rows.map((r) => `<tr>
-      ${conEtiqueta ? `<td class="dim">${esc(r.label || "—")}</td>` : ""}
+      <td class="dim"${r.label ? ` title="${esc(L("Clip de prueba", "Test clip") + " " + r.label)}"` : ""}>${res(r.in_width, r.in_height)}</td>
       <td class="dim">${r.width}×${r.height}</td>
       <td class="num">${r.fps}</td>
       <td class="num">${r.ratio ? Math.round(r.ratio * 100) + " %" : "—"}</td>
       <td class="num dim">${r.samples}</td>
       <td class="num dim">${hace(r.last)}</td></tr>`).join("")}</tbody></table>
     <div class="dim small" style="margin-top:6px">${L(
-      "La salida es lo que mide de verdad el fichero convertido: el perfil recorta las bandas negras y ajusta al máximo. Los clips de prueba son cine (2.35:1), así que un 720p sale a 1220×544 y no a 1280×720.",
-      "Output is the real size of the converted file: the profile crops the black bars and fits the maximum. The test clips are widescreen (2.35:1), so a “720p” comes out at 1220×544 rather than 1280×720.")}</div>`;
+      "Entrada es la resolución del original y salida la del fichero convertido: el perfil recorta las bandas negras y ajusta al máximo que permite. Los clips de prueba son cine (2.35:1), por eso 1280×720 sale a 1220×544.",
+      "Input is the original resolution and output the converted file: the profile crops the black bars and fits its maximum. The test clips are widescreen (2.35:1), so 1280×720 comes out at 1220×544.")}</div>`;
 }
 
 function applyTheme(theme) {

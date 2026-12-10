@@ -2127,7 +2127,8 @@ def _record_stat(conn, job):
         else:
             # el vídeo de prueba no está en la biblioteca: se mira al vuelo
             w, h, f = _probe_stream(job["path"])
-        # si el perfil recorta la resolución, lo que cuenta es la de salida
+        # resolución del original y, si el perfil recorta, la de salida
+        in_w, in_h = w, h
         cap_w, cap_h = _preset_size(job["preset_full"] or "")
         if cap_w or cap_h:
             ow, oh, of = _probe_stream(job.get("out_path") or "")
@@ -2137,12 +2138,12 @@ def _record_stat(conn, job):
         conn.execute(
             "INSERT OR REPLACE INTO stats"
             " (job_id, preset_full, preset_name, src, target, in_size, out_size, duration, seconds,"
-            " finished, worker, width, height, fps, label)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " finished, worker, width, height, fps, label, in_width, in_height)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job["id"], job["preset_full"] or "", (job["preset_full"] or "").split("/")[-1],
              src, target, job.get("size"), job.get("out_size"), job.get("duration"),
              seconds, job.get("finished") or time.time(), job.get("worker") or "local",
-             w, h, f, job.get("label")),
+             w, h, f, job.get("label"), in_w, in_h),
         )
         conn.commit()
     except Exception:  # noqa: BLE001
@@ -2749,7 +2750,7 @@ def performance():
     try:
         rows = [dict(r) for r in conn.execute(
             "SELECT worker, width, height, fps, duration, seconds, in_size, out_size, finished,"
-            " preset_name, preset_full, label FROM stats")]
+            " preset_name, preset_full, label, in_width, in_height FROM stats")]
     finally:
         conn.close()
     grupos = {}
@@ -2765,7 +2766,8 @@ def performance():
                                       "size_out": 0, "last": 0,
                                       "preset": r["preset_name"] or r["preset_full"],
                                       "preset_full": r["preset_full"] or "",
-                                      "label": r.get("label") or ""})
+                                      "label": r.get("label") or "",
+                                      "in_w": r.get("in_width"), "in_h": r.get("in_height")})
         g["n"] += 1
         g["dur"] += r["duration"] or 0
         g["frames"] += (r["duration"] or 0) * (r["fps"] or 24)
@@ -2773,6 +2775,8 @@ def performance():
         g["size_in"] += r["in_size"] or 0
         g["size_out"] += r["out_size"] or 0
         g["last"] = max(g["last"], r["finished"] or 0)
+        if not g["in_w"] and r.get("in_width"):
+            g["in_w"], g["in_h"] = r["in_width"], r["in_height"]
     out = []
     for g in grupos.values():
         if not g["seg"]:
@@ -2784,6 +2788,7 @@ def performance():
             "ratio": round(g["size_out"] / g["size_in"], 3) if g["size_in"] and g["size_out"] else None,
             "samples": g["n"], "last": int(g["last"]), "preset": g["preset"],
             "preset_full": g["preset_full"], "label": g["label"],
+            "in_width": g["in_w"], "in_height": g["in_h"],
         })
     return sorted(out, key=lambda x: (x["worker"] != "local", x["worker"],
                                       x["preset_full"], x["height"]))

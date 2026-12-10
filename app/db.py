@@ -108,6 +108,8 @@ MIGRATIONS = [
     ("jobs", "cmd", "TEXT"),
     ("jobs", "cancel_requested", "INTEGER"),
     ("stats", "label", "TEXT"),
+    ("stats", "in_width", "INTEGER"),
+    ("stats", "in_height", "INTEGER"),
 ]
 
 
