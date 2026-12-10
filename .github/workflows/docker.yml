@@ -1,0 +1,48 @@
+name: imagen
+
+# Publica la imagen en GitHub Container Registry al empujar una etiqueta (v1.0.0
+# → ghcr.io/samueljimenezcampillo/codec-forge:1.0.0) y deja :latest.
+# También se puede lanzar a mano desde la pestaña Actions.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Etiquetas
+        id: etiquetas
+        run: |
+          etiqueta="${GITHUB_REF_NAME#v}"
+          echo "tag=${etiqueta}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/samueljimenezcampillo/codec-forge:${{ steps.etiquetas.outputs.tag }}
+            ghcr.io/samueljimenezcampillo/codec-forge:latest
+          labels: |
+            org.opencontainers.image.title=Codec Forge
+            org.opencontainers.image.description=Auditoría de codecs y conversión de la biblioteca con HandBrake (AV1/H.265)
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT

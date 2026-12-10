@@ -47,6 +47,22 @@ Abrir `http://IP-DEL-SERVIDOR:8099`. Todo lo demás —idioma, audio, Jellyfin,
 avisos de Telegram, acceso con contraseña— se configura en **Ajustes** y se
 guarda en `./data`.
 
+### Sin clonar nada (imagen publicada)
+
+Si no quieres el código en tu equipo, basta con un fichero:
+
+    mkdir codec-forge && cd codec-forge
+    curl -O https://raw.githubusercontent.com/SamuelJimenezCampillo/codec-forge/main/docker-compose.image.yml
+    mv docker-compose.image.yml docker-compose.yml
+    mkdir -p convertidos data
+    ln -s /ruta/a/tu/biblioteca ./biblioteca
+    cp -r ~/.config/ghb ./presets
+    docker compose up -d
+
+La imagen (`ghcr.io/samueljimenezcampillo/codec-forge`) se publica en cada
+versión para `amd64` y `arm64`. Por defecto baja `latest`; para fijar una
+versión, `TAG=1.0.0 docker compose up -d`.
+
 ### Con rutas propias
 
     cp docker-compose.example.yml docker-compose.yml

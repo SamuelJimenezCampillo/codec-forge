@@ -1,0 +1,41 @@
+# Codec Forge · solo con este fichero (imagen publicada, sin clonar nada)
+#
+#   1. mkdir codec-forge && cd codec-forge
+#   2. guarda este fichero como docker-compose.yml
+#   3. mete tu biblioteca en ./biblioteca y la carpeta de HandBrake en ./presets
+#   4. docker compose up -d
+#   5. http://IP-DEL-SERVIDOR:8099
+#
+# La imagen se publica en GHCR en cada versión: ghcr.io/samueljimenezcampillo/codec-forge
+
+services:
+  codec-forge:
+    image: ghcr.io/samueljimenezcampillo/codec-forge:${TAG:-latest}
+    container_name: codec-forge
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8099}:8080"
+    environment:
+      - LIBRARY_ROOT=/media
+      - LIBRARY_RW=/library
+      - OUTPUT_ROOT=/output
+      - PRESETS_FILE=/presets/presets.json
+      - DB_PATH=/data/library.db
+      - TZ=${TZ:-Europe/Madrid}
+      # dueño de los ficheros generados: si tu usuario no es el 1000,
+      # define FILE_UID/FILE_GID (con `id -u` y `id -g`)
+      - FILE_UID=${FILE_UID:-1000}
+      - FILE_GID=${FILE_GID:-1000}
+      # opcional: avisos por Telegram y pausa si Jellyfin transcodifica
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - JELLYFIN_URL=${JELLYFIN_URL:-}
+      - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
+      # opcional: token de los agentes (mismo valor en cada agente)
+      - WORKER_TOKEN=${WORKER_TOKEN:-}
+    volumes:
+      - ./biblioteca:/media:ro
+      - ./biblioteca:/library
+      - ./convertidos:/output
+      - ./presets:/presets:ro
+      - ./data:/data
