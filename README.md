@@ -699,8 +699,10 @@ registradas, así que ahí ambos tiempos coinciden.
 Cada conversión terminada (o fallida) manda un mensaje con el ahorro y el
 resultado de la verificación, más un enlace a la cola. Sale por el bot
 el bot que configures, al chat de `TELEGRAM_CHAT_ID`. Las credenciales van en el
-`.env` (permisos 600, fuera del control de versiones). Botón **Probar aviso** en
-la pestaña Cola para validar token y destino.
+`.env` (permisos 600, fuera del control de versiones). En **Ajustes → Avisos e
+histórico**, junto a la casilla de Telegram, está **Probar aviso**: manda un
+mensaje de prueba para validar token y destino, y el texto de al lado dice si el
+bot está configurado o falta algo.
 
 ## Convertir en otra máquina (agente)
 
@@ -840,7 +842,7 @@ Pon el mismo en los dos y reinicia el agente.
 
 **No llegan los avisos de Telegram.** El bot tiene que haber recibido un
 `/start` de ese chat; comprueba `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` y usa
-**Probar aviso** en la cola para descartar.
+**Probar aviso** en **Ajustes → Avisos e histórico** para descartar.
 
 **En Windows, el agente se para solo.** WSL2 apaga la máquina virtual al
 quedarse sin sesiones: hace falta la tarea que mantiene una viva (ver

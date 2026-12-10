@@ -2663,6 +2663,8 @@ def status():
             "pause_manual": bool(_state.get("manual")),
             "jellyfin_api": bool(jf_url() and jf_key()),
             "keep_originals": keep_originals(),
+            # solo si hay bot Y chat: nunca el token, que no salga al navegador
+            "notify": bool(TG_TOKEN and TG_CHAT),
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None

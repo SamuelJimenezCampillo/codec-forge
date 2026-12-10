@@ -61,7 +61,7 @@ const I18N = {
     "pending.enqueueAll": "Encolar todo",
     "queue.title": "Cola de conversión", "queue.subtitle": "Los trabajos se ejecutan de uno en uno.",
     "queue.selectall": "Seleccionar todo", "queue.selectall.title": "Marcar o desmarcar todos los trabajos de la lista",
-    "queue.test": "Probar aviso", "queue.empty": "No hay conversiones en la cola.",
+    "queue.empty": "No hay conversiones en la cola.",
     "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
     "settings.title": "Ajustes",
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
@@ -95,7 +95,7 @@ const I18N = {
     "pending.enqueueAll": "Enqueue all",
     "queue.title": "Conversion queue", "queue.subtitle": "Jobs run one at a time.",
     "queue.selectall": "Select all", "queue.selectall.title": "Check or uncheck every job in the list",
-    "queue.test": "Test notification", "queue.empty": "The queue is empty.",
+    "queue.empty": "The queue is empty.",
     "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
     "settings.title": "Settings",
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
@@ -1055,16 +1055,22 @@ async function pollJobs() {
   } catch (e) { /* red caída: reintenta */ }
 }
 
-$("#testnotify").addEventListener("click", async () => {
-  $("#testnotify").disabled = true;
+async function testNotify(btn) {
+  if (btn) btn.disabled = true;
   try {
     const r = await fetch("/api/notify/test", { method: "POST" });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { toast(d.detail || L("No se pudo enviar", "Could not send"), "bad"); return; }
     toast(L(`Enviado con @${d.bot || "?"}`, `Sent with @${d.bot || "?"}`), "ok");
   } finally {
-    $("#testnotify").disabled = false;
+    if (btn) btn.disabled = false;
   }
+}
+
+// Ajustes se repinta cada poco: se escucha en el documento en vez de en el botón
+document.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest("#setnotify");
+  if (b) testNotify(b);
 });
 
 async function watchSsim(id) {
@@ -1767,6 +1773,15 @@ function renderSettings() {
       ${check("setnerror", st.notify_error, L("Avisar de errores", "Notify errors"))}
       ${check("setnreplace", st.notify_replace, L("Avisar de sustituciones", "Notify replacements"))}
       ${check("setnworkers", st.notify_workers, L("Avisar si una máquina se cae o vuelve", "Notify when a machine goes offline or comes back"))}
+      <div class="setrow">
+        <label>Telegram</label>
+        <div>
+          <button class="btn tiny ghost" id="setnotify">${L("Probar aviso", "Test notification")}</button>
+          <div class="dim small">${(state.system && state.system.notify)
+            ? L("El bot está configurado (TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env). Manda un mensaje de prueba al chat para comprobar que llega.", "The bot is set up (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env). Sends a test message to the chat to check it arrives.")
+            : L("Sin configurar: define TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env y reinicia el contenedor. El bot tiene que haber recibido un /start de ese chat.", "Not set up: define TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env and restart the container. The bot must have received a /start from that chat.")}</div>
+        </div>
+      </div>
       <div class="setrow">
         <label for="setretention">${L("Borrar del historial los trabajos sustituidos tras (días)", "Delete replaced jobs from history after (days)")}</label>
         <div>
