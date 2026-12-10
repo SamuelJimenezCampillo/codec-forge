@@ -8,6 +8,26 @@ sustitución del original y cálculo de ahorro.
 - La UI lee de la caché, así que navegar es instantáneo aunque el NAS sea NFS.
 - Rescaneo incremental al arrancar y cada N horas (configurable en Ajustes).
 
+## Capturas
+
+Biblioteca, con el codec, la resolución y el tamaño de cada fichero:
+
+![Biblioteca](docs/screenshots/biblioteca.png)
+
+Vista «Pendientes»: qué falta por convertir, cuánto tarda y cuánto se ahorra,
+antes de encolar nada:
+
+![Pendientes](docs/screenshots/pendientes.png)
+
+Cola con el progreso real de cada trabajo:
+
+![Cola](docs/screenshots/cola.png)
+
+**Ajustes → Estimaciones**: rendimiento medido de cada máquina, con la prueba
+usada y la resolución real de entrada y salida:
+
+![Estimaciones](docs/screenshots/estimaciones.png)
+
 ## Puesta en marcha
 
 Requisitos: Docker con Compose y una biblioteca de vídeo en el host (local o NFS
@@ -396,6 +416,52 @@ comando que no sea `HandBrakeCLI` sobre rutas de `/media`, `/output`, `/data` o
 Aun así, para exponerla fuera de tu LAN es mejor un proxy con autenticación o una
 VPN, y no publiques el puerto directamente en Internet. El `.env` contiene el
 token del bot: no lo subas al repositorio (ya está en `.gitignore`).
+
+## Problemas frecuentes
+
+**El agente no aparece o la cola no avanza.** Mira `docker logs
+codec-forge-worker` en esa máquina. Casi siempre es una de estas: `/media` está
+vacío o sin montar (el agente no pide trabajo si no ve la biblioteca),
+`WORKER_SERVER` no apunta al servidor, o el token no coincide con el del
+servidor (la API responde 401 y el agente no reclama nada).
+
+**No salen mis perfiles de HandBrake.** El `presets.json` de la GUI va montado
+en `/presets` en solo lectura. Suele estar en `~/.config/ghb/presets.json`
+(Linux), `%APPDATA%\HandBrake\presets.json` (Windows) o dentro del perfil de
+Snap/Flatpak. Tras copiarlo, pulsa **Recargar** en Perfiles.
+
+**Los tiempos y el ahorro dicen «sin datos».** No hay ninguna conversión medida
+todavía. Lanza la prueba de velocidad en **Ajustes → Estimaciones** (720p, 1080p
+y 4K por máquina) o espera a que termine la primera conversión.
+
+**La conversión pesa más que el original.** El perfil no encaja con ese
+contenido: un CRF muy bajo en material ya comprimido puede crecer. Mira el
+ratio medido del perfil en la tabla de rendimiento y sube el CRF.
+
+**Jellyfin no ve los cambios o no puede escribir.** La biblioteca tiene que
+estar montada en la **misma ruta** en el servidor y en los agentes (`/media`),
+y los ficheros generados salen con el dueño de `FILE_UID`/`FILE_GID`: si tu
+usuario no es el 1000, defínelos con `id -u` y `id -g`.
+
+**Error de permisos al sustituir el original.** La carpeta de la biblioteca se
+monta en `/library` con escritura; comprueba que el montaje no es `:ro` y que
+el usuario del contenedor puede escribir ahí.
+
+**La app no arranca y `docker logs` no dice nada.** Al arrancar imprime una
+línea con la versión de Python; si no aparece, el contenedor se está cayendo
+antes (mira `docker logs` sin filtros y que `./data` exista y sea escribible).
+
+**401 en la API de los agentes.** Tienes token en el servidor
+(`WORKER_TOKEN` o `data/worker_token`) y no en el agente, o con otro valor.
+Pon el mismo en los dos y reinicia el agente.
+
+**No llegan los avisos de Telegram.** El bot tiene que haber recibido un
+`/start` de ese chat; comprueba `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` y usa
+**Probar aviso** en la cola para descartar.
+
+**En Windows, el agente se para solo.** WSL2 apaga la máquina virtual al
+quedarse sin sesiones: hace falta la tarea que mantiene una viva (ver
+«Convertir en otra máquina»).
 
 ## Pruebas
 
