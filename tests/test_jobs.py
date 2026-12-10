@@ -156,6 +156,20 @@ class TestRendimiento(Base):
              entrada[0], entrada[1]))
         self.conn.commit()
 
+    def test_guarda_los_segundos_aunque_la_fila_venga_sin_ellos(self):
+        # claim lee la fila antes de escribir "started": si la muestra se
+        # quedara sin segundos, no habría velocidad ni estimaciones nunca
+        jid = self.add_job("Local.mkv", status="running")
+        self.conn.execute("UPDATE jobs SET started = ?, finished = ? WHERE id = ?",
+                          (time.time() - 120, time.time(), jid))
+        self.conn.commit()
+        row = self.conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
+        sin_tiempos = dict(row, started=None, finished=None, out_size=1000)
+        jobs._record_stat(self.conn, sin_tiempos)
+        st = self.conn.execute("SELECT seconds FROM stats WHERE job_id = ?", (jid,)).fetchone()
+        self.assertIsNotNone(st["seconds"])
+        self.assertGreater(st["seconds"], 100)
+
     def test_separa_por_perfil(self):
         self.add_stat(1, "My Presets/AV1 Pelis", 30.0, "720p")
         self.add_stat(2, "Importados/AV1 One Piece", 60.0, "720p")

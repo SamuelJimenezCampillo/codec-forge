@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 
-from app import auth, db, jobs, settings
+from app import auth, db, jobs, scanner, settings
 from tests.base import LIB, PRESET, Base
 
 
@@ -73,6 +73,19 @@ class TestSettings(Base):
         # _Originales (se puede deshacer) y la calidad se mide sola
         self.assertIs(settings.get("keep_originals"), True)
         self.assertIs(settings.get("ssim_auto"), True)
+
+
+class TestEscaneo(Base):
+    def test_no_escanea_la_carpeta_de_originales(self):
+        import tempfile
+        base = tempfile.mkdtemp(prefix="scan-")
+        os.makedirs(os.path.join(base, "_Originales", "x"), exist_ok=True)
+        open(os.path.join(base, "a.mkv"), "wb").close()
+        open(os.path.join(base, "_Originales", "x", "b.mkv"), "wb").close()
+        with mock.patch.object(scanner, "ROOT", base):
+            rutas = list(scanner._walk())
+        self.assertTrue(any(p.endswith("a.mkv") for p in rutas))
+        self.assertFalse(any("_Originales" in p for p in rutas))
 
 
 class TestAvisosPorTipo(Base):

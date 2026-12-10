@@ -2246,6 +2246,14 @@ def _record_stat(conn, job):
     """Guarda una muestra de una conversión terminada (sobrevive al historial)."""
     try:
         job = dict(job)          # sqlite3.Row no tiene .get()
+        # los tiempos se leen de la base: cuando el trabajo sale de claim, la
+        # fila se leyó antes de escribir "started" y llegaría vacío (y sin
+        # segundos no hay velocidad ni estimaciones)
+        fila = conn.execute("SELECT started, finished FROM jobs WHERE id = ?",
+                            (job["id"],)).fetchone()
+        if fila:
+            job["started"] = fila["started"] or job.get("started")
+            job["finished"] = fila["finished"] or job.get("finished")
         target = _encoder_codec(job["preset_full"] or "")
         src = w = h = f = None
         row = conn.execute("SELECT vcodec, width, height, fps FROM files WHERE path = ?",

@@ -18,8 +18,13 @@ VIDEO_EXT = {
     ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".mts", ".webm",
     ".wmv", ".flv", ".mpg", ".mpeg", ".ogv", ".divx", ".vob", ".rmvb",
 }
+# la carpeta de originales guardados no es biblioteca: si se escaneara, la app
+# propondría volver a convertir las copias de seguridad
+ORIGINALS_NAME = os.environ.get("ORIGINALS_DIR", "_Originales")
+
 SKIP_DIRS = {"@eadir", "#recycle", "@tmp", "@recycle", ".trash-1000", ".trash",
-             ".git", "lost+found", "system volume information"}
+             ".git", "lost+found", "system volume information",
+             ORIGINALS_NAME.lower()}
 
 # codec_name de ffprobe -> etiqueta normalizada
 CODEC_MAP = {
