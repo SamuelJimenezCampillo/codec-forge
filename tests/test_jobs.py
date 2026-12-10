@@ -400,5 +400,82 @@ class TestCosteElectrico(Base):
         self.assertIsNone(row["cost"])               # ni empezó
 
 
+class TestPausaJellyfinRemota(Base):
+    """Los encodes de otras máquinas se pausan sin tocar el agente."""
+
+    def setUp(self):
+        super().setUp()
+        ahora = time.time()
+        self.remoto = self.add_job("remoto.mkv", status="running", worker="pcsamuel",
+                                   started=ahora - 600)
+        self.local = self.add_job("aqui.mkv", status="running", worker="local",
+                                  started=ahora - 600)
+
+    def test_pausa_solo_las_remotas_y_avisa_una_vez(self):
+        avisos = jobs._jellyfin_auto(self.conn, True, "Ana ve «X»", "suspend")
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("pcsamuel", avisos[0])
+        r = self.job(self.remoto)
+        self.assertEqual(r["pause_requested"], 1)
+        self.assertEqual(r["pause_auto"], 1)
+        self.assertEqual(r["pause_manual"], 0)
+        self.assertIsNotNone(r["pause_since"])
+        self.assertIn("Jellyfin transcodificando", r["message"])
+        # la de este servidor la congela _pause_monitor, no esta bandera
+        self.assertFalse(self.job(self.local)["pause_requested"])
+        # no repite el aviso en cada vuelta
+        self.assertEqual(jobs._jellyfin_auto(self.conn, True, "x", "suspend"), [])
+
+    def test_reanuda_y_cuenta_la_pausa(self):
+        jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        self.conn.execute("UPDATE jobs SET pause_since = ? WHERE id = ?",
+                          (time.time() - 120, self.remoto))
+        self.conn.commit()
+        avisos = jobs._jellyfin_auto(self.conn, False, None, "suspend")
+        self.assertEqual(len(avisos), 1)
+        r = self.job(self.remoto)
+        self.assertEqual(r["pause_requested"], 0)
+        self.assertEqual(r["pause_auto"], 0)
+        self.assertIsNone(r["pause_since"])
+        self.assertGreaterEqual(r["paused_sec"], 120)
+
+    def test_la_pausa_manual_no_se_reanuda_sola(self):
+        jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        # el usuario pulsa Pausar mientras dura la de Jellyfin
+        self.conn.execute("UPDATE jobs SET pause_manual = 1 WHERE id = ?", (self.remoto,))
+        self.conn.commit()
+        jobs._jellyfin_auto(self.conn, False, None, "suspend")
+        r = self.job(self.remoto)
+        self.assertEqual(r["pause_requested"], 1)     # sigue en pausa
+        self.assertIsNotNone(r["pause_since"])        # no se cerró la pausa
+
+    def test_modo_requeue_marca_la_cancelacion(self):
+        jobs._jellyfin_auto(self.conn, True, "x", "requeue")
+        r = self.job(self.remoto)
+        self.assertEqual(r["cancel_requested"], 1)
+        self.assertEqual(r["requeue_after_jf"], 1)
+        self.assertEqual(r["pause_requested"], 0)
+        self.assertEqual(jobs._jellyfin_auto(self.conn, True, "x", "requeue"), [])
+        self.assertFalse(self.job(self.local)["cancel_requested"])
+
+    def test_claim_no_entrega_nada_mientras_transcodifica(self):
+        self.add_job("esperando.mkv", status="queued", worker="pcsamuel")
+        with mock.patch.object(jobs, "jf_pause", return_value=True), \
+             mock.patch.object(jobs, "jellyfin_state",
+                               return_value={"busy": True, "why": "x"}):
+            self.assertIsNone(jobs.claim("pcsamuel"))
+        with mock.patch.object(jobs, "jf_pause", return_value=True), \
+             mock.patch.object(jobs, "jellyfin_state",
+                               return_value={"busy": False, "why": None}), \
+             mock.patch.object(jobs, "_build_cmd",
+                               return_value=(["true"], "/tmp/salida.mkv", "")):
+            self.assertIsNotNone(jobs.claim("pcsamuel"))
+
+    def test_los_segundos_en_pausa_se_suman(self):
+        self.assertEqual(jobs._sum_paused({"paused_sec": 30, "pause_since": None}), 30)
+        self.assertAlmostEqual(
+            jobs._sum_paused({"paused_sec": 30, "pause_since": 100}, now=160), 90)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -305,6 +305,9 @@ de HandBrake, sin tocar el compose:
   ninguna) y si se prefiere la pista más ligera entre las del mismo idioma.
 - **Conversión**: perfil por defecto y guardar copia del original al sustituir.
 - **Calidad**: analizar SSIM automáticamente al terminar y umbral para avisar.
+- **Estimaciones**: precio de la luz (€/kWh) y vatios de cada máquina, para
+  estimar lo que cuesta convertir (en la cola, en Pendientes y en la tabla de
+  rendimiento). Sin precio o sin vatios no se enseña coste: no se inventa.
 - **Jellyfin**: URL y clave de API (la clave no se devuelve al navegador),
   pausar si transcodifica vídeo o también audio, y si al pausar se congela
   HandBrake o se devuelve a la cola.
@@ -551,6 +554,16 @@ Dos modos, en este orden:
 
 En ambos casos HandBrake corre con `nice 19` + `ionice idle`, así que Jellyfin
 tiene prioridad.
+
+**Vale para todas las máquinas.** El servidor es el único que consulta Jellyfin;
+basta con que llegue a su URL (o, sin API, con que él mismo esté en el equipo de
+Jellyfin, porque el método `/proc` solo ve sus propios procesos). A las máquinas
+que convierten no hay que configurarles nada: cuando Jellyfin transcodifica, el
+servidor marca el trabajo como pausado y el agente congela su HandBrake
+(`SIGSTOP`) en el siguiente reporte de progreso; al terminar, lo descongela. En
+el modo «devolver a la cola», el agente cancela y el trabajo vuelve a la cola
+sin perder la plaza. Mientras Jellyfin está transcodificando no se entrega
+trabajo nuevo a ninguna máquina: espera a que termine.
 
 **Control manual:** cada trabajo en curso tiene botón **Pausar / Reanudar**. La
 pausa manual usa el mismo mecanismo (`SIGSTOP`), así que tampoco pierde progreso.

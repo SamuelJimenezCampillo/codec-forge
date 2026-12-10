@@ -806,6 +806,8 @@ def start_worker():
                      name="codec-forge-watchdog").start()
     threading.Thread(target=_ssim_loop, daemon=True,
                      name="codec-forge-ssim").start()
+    threading.Thread(target=_jellyfin_auto_loop, daemon=True,
+                     name="codec-forge-jellyfin").start()
 
 
 def _recover():
@@ -1480,8 +1482,8 @@ def _pause_monitor(pid, job_id):
 def pause(job_id):
     """Pausa manual: SIGSTOP si es local, bandera si el trabajo está en otra máquina."""
     conn = db.connect()
-    row = conn.execute("SELECT id, status, worker FROM jobs WHERE id = ?",
-                       (job_id,)).fetchone()
+    row = conn.execute("SELECT id, status, worker, paused_sec, pause_since"
+                       " FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row:
         conn.close()
         return False, "no existe ese trabajo"
@@ -1490,7 +1492,8 @@ def pause(job_id):
         conn.close()
         return False, "ese trabajo no está en ejecución"
     if (job.get("worker") or LOCAL_WORKER) != LOCAL_WORKER:
-        _update(conn, job_id, pause_requested=1,
+        _update(conn, job_id, pause_requested=1, pause_manual=1,
+                pause_since=job.get("pause_since") or time.time(),
                 message="⏸ pausa pedida a %s" % job["worker"])
         conn.close()
         return True, None
@@ -1515,13 +1518,21 @@ def pause(job_id):
 def resume(job_id):
     """Reanuda el trabajo pausado (SIGCONT o bandera, según dónde corra)."""
     conn = db.connect()
-    row = conn.execute("SELECT id, status, worker FROM jobs WHERE id = ?",
-                       (job_id,)).fetchone()
+    row = conn.execute("SELECT id, status, worker, paused_sec, pause_since"
+                       " FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if row:
         job = dict(row)
         if (job.get("worker") or LOCAL_WORKER) != LOCAL_WORKER and \
                 job["status"] == "running":
-            _update(conn, job_id, pause_requested=0,
+            # igual que en local: si Jellyfin sigue transcodificando, no se
+            # reanuda (el agente volvería a congelarse en el siguiente reporte)
+            if jf_pause() and jf_action() == "suspend":
+                cache = jellyfin_state(2)
+                if cache["busy"]:
+                    conn.close()
+                    return False, f'no se puede reanudar: {cache["why"]}'
+            _update(conn, job_id, pause_requested=0, pause_manual=0, pause_auto=0,
+                    paused_sec=_sum_paused(job), pause_since=None,
                     message="▶ reanudando en %s" % job["worker"])
             conn.close()
             return True, None
@@ -1546,6 +1557,82 @@ def resume(job_id):
     _update(conn, job_id, message="▶ reanudado")
     conn.close()
     return True, None
+
+
+def _sum_paused(job, now=None):
+    """Segundos en pausa acumulados, más la pausa que esté abierta."""
+    total = float(job.get("paused_sec") or 0)
+    since = job.get("pause_since")
+    if since:
+        total += max(0.0, (now or time.time()) - float(since))
+    return total
+
+
+def _jellyfin_auto(conn, busy, why=None, action="suspend", now=None):
+    """Pausa o devuelve a la cola los trabajos de las OTRAS máquinas.
+
+    Los de este servidor los congela `_pause_monitor` en su propio proceso. Un
+    agente remoto no puede consultar Jellyfin (puede estar en otro equipo), así
+    que la bandera la escribe el servidor y el agente congela su HandBrake al
+    verla en el siguiente reporte de progreso. Devuelve los avisos a mandar,
+    que se envían fuera de la conexión.
+    """
+    ahora = now or time.time()
+    avisos = []
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, name, worker, pause_requested, pause_manual, pause_auto,"
+        " paused_sec, pause_since, cancel_requested, requeue_after_jf"
+        " FROM jobs WHERE status = 'running'"
+        " AND worker IS NOT NULL AND worker != ?", (LOCAL_WORKER,))]
+    for job in rows:
+        nombre = _tg((job.get("name") or "")[:80])
+        quien = _tg(job.get("worker") or "")
+        if busy and action == "requeue":
+            if job.get("cancel_requested") or job.get("requeue_after_jf"):
+                continue
+            _update(conn, job["id"], cancel_requested=1, requeue_after_jf=1,
+                    pause_requested=0, pause_auto=0,
+                    paused_sec=_sum_paused(job, ahora), pause_since=None,
+                    message="reencolado: Jellyfin empezó a transcodificar")
+            # el aviso lo manda _close_job al devolverlo a la cola
+        elif busy:
+            if job.get("pause_requested"):
+                continue        # ya pausado (por el usuario o por Jellyfin)
+            _update(conn, job["id"], pause_requested=1, pause_auto=1,
+                    pause_since=job.get("pause_since") or ahora,
+                    message=f"⏸ pausado: Jellyfin transcodificando — {why}")
+            avisos.append(_T(
+                f"⏸ <b>Conversión pausada</b>\n<i>{nombre}</i> en <b>{quien}</b>\n{_tg(why or '')}\nSe reanuda sola al terminar.",
+                f"⏸ <b>Conversion paused</b>\n<i>{nombre}</i> on <b>{quien}</b>\n{_tg(why or '')}\nIt resumes by itself when done."))
+        elif job.get("pause_auto") and not job.get("pause_manual"):
+            _update(conn, job["id"], pause_requested=0, pause_auto=0,
+                    paused_sec=_sum_paused(job, ahora), pause_since=None,
+                    message="▶ reanudado")
+            avisos.append(_T(
+                f"▶️ <b>Conversión reanudada</b>\n<i>{nombre}</i> en <b>{quien}</b>",
+                f"▶️ <b>Conversion resumed</b>\n<i>{nombre}</i> on <b>{quien}</b>"))
+    return avisos
+
+
+def _jellyfin_auto_loop(interval=15):
+    """Vigila Jellyfin y pausa los encodes de las otras máquinas."""
+    while True:
+        time.sleep(interval)
+        try:
+            if jf_pause():
+                cache = jellyfin_state(8)
+                busy, why = cache["busy"], cache["why"]
+            else:
+                busy, why = False, None
+            conn = db.connect()
+            try:
+                avisos = _jellyfin_auto(conn, busy, why, jf_action())
+            finally:
+                conn.close()
+            for texto in avisos:
+                notify(texto)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _build_cmd(job):
@@ -1767,8 +1854,12 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             pass
     elif canceled and jf_interrupt:
         _drop_outputs(out_base)
+        # al volver a la cola se limpian las banderas: si no, el siguiente
+        # cierre volvería a reencolarlo y el agente lo cancelaría en bucle
         _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
-                started=None, out_path=None,
+                started=None, out_path=None, pid=None,
+                cancel_requested=0, requeue_after_jf=0, pause_requested=0,
+                pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0,
                 message="reencolado: Jellyfin empezó a transcodificar")
         notify(_T(f"⏸ <b>Conversión pausada</b>\nJellyfin está transcodificando, así que "
                   f"<i>{_tg(job['name'][:80])}</i> vuelve a la cola.",
@@ -2872,6 +2963,12 @@ def workers_status():
 
 def claim(worker_name):
     """Entrega a una máquina el siguiente trabajo suyo (atómico)."""
+    # con Jellyfin transcodificando no se arranca nada nuevo en ninguna máquina:
+    # el agente vuelve a preguntar en la siguiente vuelta
+    if jf_pause():
+        cache = jellyfin_state(8)
+        if cache["busy"]:
+            return None
     conn = db.connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -2892,7 +2989,8 @@ def claim(worker_name):
             return {"error": "error al preparar el trabajo"}
         _update(conn, job["id"], status="running", started=time.time(),
                 claimed_at=time.time(), progress=0.0, out_path=out_path,
-                cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0, pid=None,
+                cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0,
+                pause_auto=0, pause_manual=0, pause_since=None, pid=None,
                 message=f"en marcha en {worker_name}")
         conn.commit()
         return {"job_id": job["id"], "name": job["name"], "cmd": cmd,
@@ -3022,7 +3120,9 @@ def worker_progress(job_id, pct=None, fps=None, eta=None, message=None):
         fields["fps"] = float(fps)
     if eta is not None:
         fields["eta"] = int(eta)
-    if message:
+    # el agente, mientras está en pausa, solo repite «⏸ en pausa»: el motivo lo
+    # escribe el servidor y no se puede perder en cada vuelta
+    if message and message.strip() != "⏸ en pausa":
         fields["message"] = message[:200]
     if fields:
         _update(conn, job_id, **fields)
@@ -3063,7 +3163,9 @@ def worker_finish(job_id, rc, log_text=""):
     canceled = bool(job.get("cancel_requested"))
     if not canceled and rc == 0:
         _wait_for_output(job.get("out_path"))
-    _close_job(conn, job, rc, job.get("out_path"), "", logs, canceled, False, 0.0)
+    # tiempo en pausa: el agente no lo cuenta, lo acumula el servidor
+    _close_job(conn, job, rc, job.get("out_path"), "", logs, canceled,
+               bool(job.get("requeue_after_jf")), _sum_paused(job))
     conn.close()
     return True, None
 
