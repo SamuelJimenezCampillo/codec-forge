@@ -47,8 +47,8 @@ const I18N = {
     "title": "Codec Forge · Biblioteca",
     "tab.library": "Biblioteca", "tab.pending": "Pendientes", "tab.queue": "Cola", "tab.settings": "Ajustes",
     "search": "Buscar por nombre…",
-    "recursive": "Subcarpetas",
-    "recursive.title": "Lista también los ficheros de todas las subcarpetas; las carpetas siguen visibles para navegar",
+    "recursive": "Ficheros de subcarpetas",
+    "recursive.title": "Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.",
     "rescan": "Rescanear", "presets.button": "Perfiles",
     "selectall": "Seleccionar los visibles",
     "col.name": "Archivo", "col.codec": "Codec", "col.res": "Resolución", "col.bits": "Bits",
@@ -81,8 +81,8 @@ const I18N = {
     "title": "Codec Forge · Library",
     "tab.library": "Library", "tab.pending": "Pending", "tab.queue": "Queue", "tab.settings": "Settings",
     "search": "Search by name…",
-    "recursive": "Subfolders",
-    "recursive.title": "Also list files from every subfolder; folder cards stay visible for browsing",
+    "recursive": "Files in subfolders",
+    "recursive.title": "Also lists the files inside subfolders, not just this folder’s. The folders are still there to go into.",
     "rescan": "Rescan", "presets.button": "Profiles",
     "selectall": "Select visible files",
     "col.name": "File", "col.codec": "Codec", "col.res": "Resolution", "col.bits": "Bits",
@@ -1095,6 +1095,8 @@ function setView(v) {
   $("#tab-pending").classList.toggle("on", v === "pending");
   $("#tab-settings").classList.toggle("on", v === "settings");
   $("#search").style.display = v === "lib" ? "" : "none";
+  // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
+  $("#reclabel").style.display = v === "lib" ? "" : "none";
   if (v === "queue") pollJobs();
   if (v === "pending") { updateScopeLabels(); loadPending(); }
   if (v === "settings") renderSettings();

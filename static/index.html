@@ -23,9 +23,10 @@
       <button class="tab" id="tab-settings" data-i18n="tab.settings">Ajustes</button>
     </nav>
     <input id="search" type="search" data-i18n-placeholder="search" placeholder="Buscar por nombre…" autocomplete="off">
-    <label class="dim small" style="display:flex;align-items:center;gap:6px;cursor:pointer"
-           data-i18n-title="recursive.title" title="Lista también los ficheros de todas las subcarpetas; las carpetas siguen visibles para navegar">
-      <input type="checkbox" id="recursive"> <span data-i18n="recursive">Subcarpetas</span>
+    <label class="dim small" id="reclabel" style="display:flex;align-items:center;gap:6px;cursor:pointer"
+           data-i18n-title="recursive.title"
+           title="Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.">
+      <input type="checkbox" id="recursive"> <span data-i18n="recursive">Ficheros de subcarpetas</span>
     </label>
     <a id="export" class="btn ghost" href="/api/export">CSV</a>
     <button id="presetsbtn" class="btn ghost" data-i18n="presets.button">Perfiles</button>
