@@ -1,0 +1,32 @@
+# Codec Forge · agente solo con este fichero (imagen publicada, sin clonar nada)
+#
+#   docker compose -f docker-compose.worker.yml up -d      (con los valores abajo)
+#
+# Antes de arrancarlo, en el servidor:
+#   - la biblioteca tiene que estar accesible aquí en la MISMA ruta que allí
+#     (se monta en /media y la carpeta de salida en /output)
+#   - si el servidor tiene token de agentes, pon el mismo WORKER_TOKEN
+#
+# Ejemplo:
+#   WORKER_SERVER=http://192.168.1.10:8099 WORKER_NAME=mi-pc \
+#   LIBRARY_PATH=/ruta/a/la/biblioteca OUTPUT_PATH=/ruta/a/convertidos \
+#   docker compose up -d
+
+services:
+  worker:
+    image: ghcr.io/samueljimenezcampillo/codec-forge-worker:${TAG:-latest}
+    container_name: ${NAME:-codec-forge-worker}
+    restart: unless-stopped
+    environment:
+      - WORKER_SERVER=${WORKER_SERVER:-http://192.168.1.10:8099}
+      - WORKER_NAME=${WORKER_NAME:-mi-pc}
+      # nombre que se ve en la web (dentro del contenedor el hostname es el id)
+      - WORKER_HOST=${WORKER_HOST:-}
+      - WORKER_TOKEN=${WORKER_TOKEN:-}
+      - TZ=${TZ:-Europe/Madrid}
+      - WORKER_POLL=10
+      - PRESETS_FILE=/data/presets.json
+    volumes:
+      - ${LIBRARY_PATH:-/ruta/a/la/biblioteca}:/media:ro
+      - ${OUTPUT_PATH:-/ruta/a/la/biblioteca/HandBrake/Convertidos}:/output
+      - ./worker-data:/data

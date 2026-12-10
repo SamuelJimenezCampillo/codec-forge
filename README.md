@@ -366,6 +366,15 @@ montada. El agente no abre puertos: pide trabajo cada `WORKER_POLL` segundos.
     cp .env.example .env       # ajusta WORKER_SERVER/WORKER_NAME abajo
     docker compose -f docker-compose.worker.yml up -d --build
 
+Si en esa máquina no quieres el código, igual que el servidor: solo el fichero y
+la imagen publicada.
+
+    curl -O https://raw.githubusercontent.com/SamuelJimenezCampillo/codec-forge/main/docker-compose.worker.image.yml
+    mv docker-compose.worker.image.yml docker-compose.yml
+    WORKER_SERVER=http://192.168.1.10:8099 WORKER_NAME=mi-pc \
+    LIBRARY_PATH=/ruta/a/la/biblioteca OUTPUT_PATH=/ruta/a/convertidos \
+    docker compose up -d
+
 Variables del agente (`docker-compose.worker.yml`):
 
 | Variable | Descripción |
