@@ -302,6 +302,10 @@ body.browsing #folders .folder{cursor:progress}
 .settings input[type=text]{width:min(340px,100%)}
 .settings input[type=number]{width:90px;min-width:0}
 @media(max-width:620px){.setrow{flex-direction:column;gap:6px}.setrow>label{flex:auto;padding-top:0}}
+/* consumo por máquina: una fila por máquina, nombre a la izquierda */
+.wrow{display:flex;align-items:center;gap:10px;margin:4px 0}
+.wrow .wlabel{flex:0 0 150px;font-size:13px;color:var(--dim)}
+.wrow input[type=number]{width:90px}
 
 .jfoff{color:var(--h264);font-weight:600}
 

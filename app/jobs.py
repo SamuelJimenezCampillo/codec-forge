@@ -56,6 +56,56 @@ def keep_originals():
         return bool(cfg.get("keep_originals"))
     except Exception:  # noqa: BLE001
         return KEEP_ORIGINALS
+
+
+# ------------------------------------------------------------ coste eléctrico
+def watts_map(raw=None):
+    """Vatios por máquina desde los ajustes («local=45», una línea por máquina)."""
+    if raw is None:
+        try:
+            raw = cfg.get("worker_watts") or ""
+        except Exception:  # noqa: BLE001
+            raw = ""
+    out = {}
+    for ln in str(raw).splitlines():
+        if "=" not in ln:
+            continue
+        nombre, _, vatios = ln.partition("=")
+        nombre = nombre.strip()
+        try:
+            w = float(vatios.strip().replace(",", "."))
+        except ValueError:
+            continue
+        if nombre and w > 0:
+            out[nombre] = w
+    return out
+
+
+def price_kwh():
+    try:
+        return float(cfg.get("price_kwh") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def cost_for(seconds, worker, watts=None, kwh=None):
+    """Coste eléctrico de convertir durante `seconds` en esa máquina.
+
+    Sin vatios de esa máquina o sin precio configurado devuelve None: no se
+    inventa una cifra (igual que con las estimaciones de tiempo y peso).
+    """
+    if not seconds or seconds <= 0:
+        return None
+    if kwh is None:
+        kwh = price_kwh()
+    if not kwh:
+        return None
+    if watts is None:
+        watts = watts_map().get(worker or "local")
+    if not watts:
+        return None
+    return float(seconds) / 3600.0 * float(watts) / 1000.0 * float(kwh)
+
 HOST_PROC = os.environ.get("HOST_PROC", "/host/proc")
 # los valores efectivos viven en los ajustes (settings.py); estas variables de
 # entorno solo se usan como valor inicial
@@ -1912,6 +1962,26 @@ def list_jobs(limit=200):
         pass
     finally:
         conn.close()
+    # coste eléctrico: estimado para lo que está en cola y real (tiempo de
+    # reloj, pausas incluidas) para lo que está en marcha o ya terminó
+    try:
+        st = cfg.get_all()
+        kwh = float(st.get("price_kwh") or 0)
+        watts = watts_map(st.get("worker_watts") or "")
+        ahora = time.time()
+        for j in rows:
+            w = j.get("worker") or LOCAL_WORKER
+            vatios = watts.get(w)
+            j["watts"] = vatios
+            j["est_cost"] = cost_for(j.get("est_seconds"), w, vatios, kwh)
+            seg = None
+            if j.get("started"):
+                fin = j.get("finished") or (ahora if j.get("status") == "running" else None)
+                if fin and fin >= j["started"]:
+                    seg = fin - j["started"]
+            j["cost"] = cost_for(seg, w, vatios, kwh)
+    except Exception:  # noqa: BLE001
+        pass
     return rows
 
 
@@ -2915,10 +2985,13 @@ def performance():
         if not g["in_w"] and r.get("in_width"):
             g["in_w"], g["in_h"] = r["in_width"], r["in_height"]
     out = []
+    kwh = price_kwh()
+    watts = watts_map()
     for g in grupos.values():
         if not g["seg"]:
             continue
         fps_src = g["frames"] / g["seg"]
+        vatios = watts.get(g["worker"])
         out.append({
             "worker": g["worker"], "width": g["width"], "height": g["height"],
             "fps": round(fps_src, 1),
@@ -2926,6 +2999,10 @@ def performance():
             "samples": g["n"], "last": int(g["last"]), "preset": g["preset"],
             "preset_full": g["preset_full"], "label": g["label"],
             "in_width": g["in_w"], "in_height": g["in_h"],
+            # lo que cuesta tener esa máquina convirtiendo una hora (sin IVA ni
+            # el resto del consumo del equipo: solo los vatios configurados)
+            "watts": vatios,
+            "cost_hour": (vatios / 1000.0 * kwh) if (vatios and kwh) else None,
         })
     return sorted(out, key=lambda x: (x["worker"] != "local", x["worker"],
                                       x["preset_full"], x["height"]))

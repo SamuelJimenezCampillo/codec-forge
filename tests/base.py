@@ -19,6 +19,8 @@ class Base(unittest.TestCase):
         settings.update({"auth_enabled": False, "auth_user": "", "auth_pass": "",
                          "auth_secret": "", "retention_days": 0,
                          "keep_originals": False, "lang": "es",
+                         # coste eléctrico: sin configurar, cada prueba decide
+                         "price_kwh": 0, "worker_watts": "",
                          # los avisos no se tocan entre pruebas: cada una parte
                          # del valor por defecto
                          "notify_done": True, "notify_error": True,

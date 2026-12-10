@@ -176,6 +176,13 @@ function fmtDur(s) {
   if (m) return `${m} min`;
   return `${Math.round(s)} s`;
 }
+// euros con dos decimales; por debajo de un céntimo se dice así, no «0,00 €»
+function fmtEur(v) {
+  if (v == null) return "—";
+  if (v > 0 && v < 0.01) return L("<0,01 €", "<€0.01");
+  const txt = Number(v).toFixed(2);
+  return L(txt.replace(".", ",") + " €", "€" + txt);
+}
 // los importados cuentan como propios: se agrupan en "Mis perfiles"
 const presetGroup = (p) => (p.mine || p.imported ? "Mis perfiles" : (p.folder || "Otros"));
 
@@ -579,6 +586,7 @@ function queuedEstimate(j) {
   const parts = [];
   if (j.est_seconds) parts.push(`≈${fmtDur(j.est_seconds)}`);
   if (j.est_size) parts.push(`≈${fmtSize(j.est_size)}`);
+  if (j.est_cost != null) parts.push(`≈${fmtEur(j.est_cost)}`);
   const head = L("en espera", "waiting");
   if (!parts.length) return L("en espera · estimación: sin datos", "waiting · estimate: no data");
   return `${head} · ${parts.join(" · ")}`;
@@ -586,15 +594,19 @@ function queuedEstimate(j) {
 
 function queuedEstimateTip(j) {
   const maquina = (j.worker || "local") === "local" ? L("este servidor", "this server") : j.worker;
+  const coste = j.est_cost != null
+    ? L(` Coste eléctrico: ${j.watts} W en ${maquina} al precio del kWh de Ajustes. Cuenta el tiempo de reloj, pausas incluidas.`,
+        ` Electricity: ${j.watts} W on ${maquina} at the price per kWh set in Settings. It counts wall time, pauses included.`)
+    : "";
   if (!j.est_seconds && !j.est_size) {
     return L(`Todavía no hay conversiones medidas para este perfil en ${maquina}.`,
              `No measured conversions for this profile on ${maquina} yet.`);
   }
-  return j.est_worker
+  return (j.est_worker
     ? L(`Estimado con las conversiones medidas en ${maquina} y el ratio del perfil.`,
         `Estimated from measured conversions on ${maquina} and the profile ratio.`)
     : L("Estimado con la media de todas las máquinas (esta todavía no tiene muestras de este perfil) y el ratio del perfil.",
-        "Estimated from the average of all machines (this one has no samples for this profile yet) and the profile ratio.");
+        "Estimated from the average of all machines (this one has no samples for this profile yet) and the profile ratio.")) + coste;
 }
 
 function renderJobs() {
@@ -675,10 +687,12 @@ function renderJobs() {
       const efectivo = Math.max(0, seg - pausa);
       const veces = j.duration ? L(` · ${(efectivo / j.duration).toFixed(2)}× la duración`, ` · ${(efectivo / j.duration).toFixed(2)}× the duration`) : "";
       const pausaTxt = pausa >= 60 ? L(` · <b>${fmtDur(pausa)}</b> en pausa`, ` · <b>${fmtDur(pausa)}</b> paused`) : "";
-      tiempo = `<div class="dim small">⏱ ${L("reloj", "wall")} <b>${fmtDur(seg)}</b> · ${L("efectivo", "effective")} <b>${fmtDur(efectivo)}</b>${veces}${pausaTxt}</div>`;
+      const luzTxt = j.cost != null ? ` · ≈<b>${fmtEur(j.cost)}</b>` : "";
+      tiempo = `<div class="dim small">⏱ ${L("reloj", "wall")} <b>${fmtDur(seg)}</b> · ${L("efectivo", "effective")} <b>${fmtDur(efectivo)}</b>${veces}${pausaTxt}${luzTxt}</div>`;
     } else if (j.status === "running" && j.started) {
       const seg = Math.max(0, Date.now() / 1000 - j.started);
-      tiempo = `<div class="dim small">⏱ ${L("lleva", "running")} <b>${fmtDur(seg)}</b>${pausedNow ? L(" (en pausa)", " (paused)") : ""}</div>`;
+      const luzTxt = j.cost != null ? ` · ≈<b>${fmtEur(j.cost)}</b>` : "";
+      tiempo = `<div class="dim small">⏱ ${L("lleva", "running")} <b>${fmtDur(seg)}</b>${pausedNow ? L(" (en pausa)", " (paused)") : ""}${luzTxt}</div>`;
     }
     const canCancel = j.status === "running" || j.status === "queued";
     let verifyHtml = "";
@@ -1183,9 +1197,12 @@ function renderPending(d, other) {
   const tiempo = t.hours == null
     ? L("tiempo: sin datos", "time: no data")
     : L(`≈${t.hours} h de conversión`, `≈${t.hours} h of conversion`);
+  const coste = t.cost == null ? ""
+    : L(` · ≈${fmtEur(t.cost)} de luz`, ` · ≈${fmtEur(t.cost)} of power`);
   $("#pendinginfo").textContent = L(
     `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`,
     `${t.count} file${t.count === 1 ? "" : "s"} in ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`) +
+    coste +
     (d.recompress && t.saving != null
       ? (t.saving < 0 ? L(" · aviso: este cambio no ahorra nada, AV1 es más eficiente que H.265", " · warning: this saves nothing, AV1 is more efficient than H.265")
                       : L(" · recomprimir un codec ya moderno ahorra mucho menos", " · recompressing an already modern codec saves much less"))
@@ -1208,6 +1225,10 @@ function renderPending(d, other) {
         "As soon as the first conversion finishes, the estimated time and size will show up: speed is measured on the chosen machine, size with the profile ratio.");
   const pi = $("#pendinginfo");
   const vel = d.est_fps ? `${d.est_fps} fps` : `${d.est_speed}×`;
+  const tipCoste = t.cost == null ? "" : L(
+    ` Coste eléctrico: ${d.watts} W en ${d.est_worker} al precio del kWh de Ajustes, aplicado a las horas estimadas. Si esa máquina está encendida igualmente, es lo que cuesta el rato de conversión, no el consumo total del equipo.`,
+    ` Electricity: ${d.watts} W on ${d.est_worker} at the price per kWh set in Settings, applied to the estimated hours. If that machine is on anyway, this is what the conversion stint costs, not the whole machine's consumption.`);
+  const tipTodo = tip + tipCoste;
   const estTxt = (d.est_samples && d.est_speed)
     ? (d.est_by_worker
       ? L(` · ${vel} a 1080p en ${d.est_worker}${d.est_samples === 1 ? " (1 muestra)" : ""}`,
@@ -1215,11 +1236,11 @@ function renderPending(d, other) {
       : L(` · ${vel} a 1080p de media${d.est_samples === 1 ? " (1 muestra)" : ` (${d.est_samples} muestras)`}`,
           ` · ${vel} at 1080p on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
     : L(" · sin datos todavía", " · no data yet");
-  pi.dataset.tip = tip;              // toda la línea responde al ratón
+  pi.dataset.tip = tipTodo;              // toda la línea responde al ratón
   const sp = document.createElement("span");
   sp.className = "tipper";
   sp.textContent = `${estTxt} ⓘ`;
-  sp.dataset.tip = tip;
+  sp.dataset.tip = tipTodo;
   pi.appendChild(sp);
   const cmp = $("#pendingcompare");
   if (cmp && scope !== "pending") {
@@ -1271,6 +1292,7 @@ function renderPending(d, other) {
                       "No measured conversions yet: the duration can't be estimated.");
   const tipNoSaving = L("Todavía no hay conversiones medidas: no se puede estimar cuánto espacio se ahorrará.",
                         "No measured conversions yet: the saving can't be estimated.");
+  const showCost = t.cost != null;
   const rows = folders.map((f) => `
     <tr>
       <td>${f.self ? `<span class="fname dim">${L("(esta carpeta)", "(this folder)")}</span>`
@@ -1279,13 +1301,14 @@ function renderPending(d, other) {
       <td class="num">${fmtSize(f.size)}</td>
       <td class="num dim"${f.hours == null ? ` data-tip="${esc(tipNoTime)}"` : ""}>${f.hours == null ? nodata : `≈${f.hours} h`}</td>
       <td class="num${f.saving == null ? " tip-r" : ""}"${f.saving == null ? ` data-tip="${esc(tipNoSaving)}" style="color:var(--dim)"` : ` style="color:${f.saving < 0 ? "var(--other)" : "var(--h265)"}"`}>${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}</td>
+      ${showCost ? `<td class="num${f.cost == null ? " dim" : ""}">${f.cost == null ? nodata : "≈" + fmtEur(f.cost)}</td>` : ""}
     </tr>`).join("");
 
   $("#pendingbox").innerHTML = `
     <table class="ptable">
-      <colgroup><col><col style="width:90px"><col style="width:130px"><col style="width:120px"><col style="width:130px"></colgroup>
-      <thead><tr><th>${L("Carpeta", "Folder")}</th><th class="num">${L("Archivos", "Files")}</th><th class="num">${L("Tamaño", "Size")}</th><th class="num">${L("Tiempo", "Time")}</th><th class="num">${L("Ahorro", "Saved")}</th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="5" class="dim">${L("Nada pendiente por aquí.", "Nothing pending here.")}</td></tr>`}</tbody>
+      <colgroup><col><col style="width:90px"><col style="width:130px"><col style="width:120px"><col style="width:130px">${showCost ? `<col style="width:110px">` : ""}</colgroup>
+      <thead><tr><th>${L("Carpeta", "Folder")}</th><th class="num">${L("Archivos", "Files")}</th><th class="num">${L("Tamaño", "Size")}</th><th class="num">${L("Tiempo", "Time")}</th><th class="num">${L("Ahorro", "Saved")}</th>${showCost ? `<th class="num">${L("Coste", "Cost")}</th>` : ""}</tr></thead>
+      <tbody>${rows || `<tr><td colspan="${showCost ? 6 : 5}" class="dim">${L("Nada pendiente por aquí.", "Nothing pending here.")}</td></tr>`}</tbody>
     </table>
     <div class="codelist">${d.by_codec.map((c) =>
       `<span class="chip on" style="cursor:default"><span class="dot" style="background:${dotColor(c.codec)}"></span>
@@ -1502,7 +1525,9 @@ async function loadPerformance() {
     return;
   }
   const res = (w, h) => (w && h ? `${w}×${h}` : "—");
-  box.innerHTML = `<div class="dim small" style="margin-bottom:2px">${esc(nombre(maquina))} · ${esc(perfilNombre)}</div>
+  const costeHora = rows[0] && rows[0].cost_hour;
+  box.innerHTML = `<div class="dim small" style="margin-bottom:2px">${esc(nombre(maquina))} · ${esc(perfilNombre)}${costeHora
+    ? ` · ${esc(fmtEur(costeHora))} ${L("por hora de conversión", "per hour of conversion")}` : ""}</div>
     <table class="perftable">
     <thead><tr>
       <th>${L("Entrada", "Input")}</th>
@@ -1635,6 +1660,32 @@ function renderSettings() {
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Estimaciones", "Estimates")}</div>
+      <div class="setrow">
+        <label for="setprice">${L("Precio de la luz (€/kWh)", "Electricity price (€/kWh)")}</label>
+        <div>
+          <input id="setprice" type="number" min="0" max="2" step="0.001" value="${Number(st.price_kwh || 0)}">
+          <div class="dim small">${L("Con el precio y los vatios de cada máquina se estima lo que cuesta convertir. 0 = no se enseña coste.", "With the price and each machine's watts the app estimates what a conversion costs. 0 = no cost shown.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label>${L("Consumo de cada máquina", "Consumption per machine")}</label>
+        <div id="setwatts">
+          ${(() => {
+            const guardados = {};
+            String(st.worker_watts || "").split("\n").forEach((ln) => {
+              const i = ln.indexOf("=");
+              if (i > 0) guardados[ln.slice(0, i).trim()] = ln.slice(i + 1).trim();
+            });
+            const lista = [...new Set(["local", ...(state.workers || []).map((w) => w.name), ...Object.keys(guardados)])];
+            return lista.map((m) => `<div class="wrow">
+              <span class="wlabel">${esc(m === "local" ? L("este servidor", "this server") : m)}</span>
+              <input data-watts="${esc(m)}" type="number" min="0" max="5000" step="1" placeholder="—" value="${esc(guardados[m] ?? "")}">
+              <span class="dim small">W</span>
+            </div>`).join("");
+          })()}
+          <div class="dim small">${L("Vatios que consume la máquina mientras convierte (de pared, si lo tienes medido). En blanco = esa máquina no cuenta para el coste.", "Watts the machine draws while converting (wall power, if you measured it). Blank = that machine isn't counted.")}</div>
+        </div>
+      </div>
       <div class="setrow">
         <label>${L("Medir una máquina", "Measure a machine")}</label>
         <div>
@@ -1801,6 +1852,7 @@ $("#settingssave").addEventListener("click", async () => {
     audio_prefer_lightest: $("#setlightest").checked,
     default_preset: $("#setpreset").value,
     keep_originals: $("#setkeep").checked,
+    price_kwh: Number(String($("#setprice").value).replace(",", ".") || 0),
     ssim_auto: $("#setssimauto").checked,
     ssim_min: Number($("#setssimmin").value || 0.95),
     jellyfin_url: $("#setjfurl").value,
@@ -1819,6 +1871,12 @@ $("#settingssave").addEventListener("click", async () => {
     notify_workers: $("#setnworkers").checked,
     retention_days: Number($("#setretention").value || 0),
   };
+  const wattsOff = [];
+  document.querySelectorAll("#setwatts [data-watts]").forEach((el) => {
+    const v = Number(String(el.value).replace(",", ".").trim());
+    if (v > 0) wattsOff.push(`${el.dataset.watts}=${v}`);
+  });
+  values.worker_watts = wattsOff.join("\n");
   const key = $("#setjfkey").value.trim();
   if (key) values.jellyfin_key = key;
   const pw = $("#setauthpass").value;

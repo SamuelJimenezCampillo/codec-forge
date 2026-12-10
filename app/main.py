@@ -722,17 +722,25 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
 
     recompress = scope in ("other", "recompress") or (scope == "h265" and est["target"] == "av1")
 
+    # coste eléctrico con los vatios de la máquina elegida (uno solo para todo)
+    _kwh = jobs.price_kwh()
+    _watts = jobs.watts_map().get(worker or jobs.LOCAL_WORKER)
+
     def enrich(d):
         d["hours"] = round(d["sec"] / 3600, 1) if d.get("sec_known") and d.get("sec") else None
         # si falta alguna medida, el ahorro no es un total: no se falsea
         d["saving"] = d["saving"] if d["known"] == d["count"] else None
         d["unknown"] = d["count"] - d["known"]
+        d["cost"] = (jobs.cost_for(d.get("sec"), worker or jobs.LOCAL_WORKER, _watts, _kwh)
+                     if d.get("sec_known") else None)
         return d
 
     return {
         "path": rel,
         "scope": scope,
         "target": est["target"],
+        "watts": _watts,
+        "price_kwh": _kwh,
         "recompress": recompress,
         "est_samples": est["samples"],
         "est_by_preset": est["preset"],

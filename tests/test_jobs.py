@@ -358,5 +358,47 @@ class TestSustitucion(Base):
         self.assertIn("disco", errors[0]["error"])
 
 
+class TestCosteElectrico(Base):
+    """Consumo por máquina × precio del kWh: cifras reales, nada inventado."""
+
+    def test_formula(self):
+        # 1 h a 100 W con la luz a 0,20 €/kWh = 0,1 kWh = 0,02 €
+        self.assertAlmostEqual(jobs.cost_for(3600, "local", 100, 0.20), 0.02, places=6)
+
+    def test_sin_datos_no_se_inventa(self):
+        self.assertIsNone(jobs.cost_for(3600, "local", None, 0.20))   # sin vatios
+        self.assertIsNone(jobs.cost_for(3600, "local", 100, 0))       # sin precio
+        self.assertIsNone(jobs.cost_for(0, "local", 100, 0.20))       # sin tiempo
+
+    def test_parsea_los_vatios_por_maquina(self):
+        w = jobs.watts_map("local=45\npcsamuel = 350,5\nbasura\nsin= x\n=30\ncero=0")
+        self.assertEqual(w["local"], 45.0)
+        self.assertEqual(w["pcsamuel"], 350.5)     # admite coma decimal
+        for malo in ("basura", "sin", "cero", ""):
+            self.assertNotIn(malo, w)
+
+    def test_los_ajustes_validan_y_limpian(self):
+        st = settings.update({"price_kwh": "0,21",
+                              "worker_watts": "local=45\npcsamuel=abc\ntv=100"})
+        self.assertAlmostEqual(st["price_kwh"], 0.21, places=4)
+        # la línea mala se descarta, las buenas se quedan
+        self.assertEqual(jobs.watts_map(st["worker_watts"]),
+                         {"local": 45.0, "tv": 100.0})
+
+    def test_la_cola_lleva_el_coste_de_lo_terminado(self):
+        settings.update({"price_kwh": 0.20, "worker_watts": "local=100\npcsamuel=300"})
+        self.add_job("hecho.mkv", status="done", started=1000.0, finished=4600.0)
+        rows = jobs.list_jobs()
+        self.assertAlmostEqual(rows[0]["cost"], 0.02, places=6)
+        self.assertEqual(rows[0]["watts"], 100)
+
+    def test_sin_medidas_no_hay_coste_estimado(self):
+        settings.update({"price_kwh": 0.20, "worker_watts": "local=100"})
+        self.add_job("cola.mkv")                     # sin muestras en stats
+        row = jobs.list_jobs()[0]
+        self.assertIsNone(row["est_cost"])
+        self.assertIsNone(row["cost"])               # ni empezó
+
+
 if __name__ == "__main__":
     unittest.main()
