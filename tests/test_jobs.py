@@ -1,6 +1,7 @@
 """Cola, cierre de trabajos y sustitución del original (con ficheros de verdad,
 pero en directorios temporales: nunca toca la biblioteca)."""
 import os
+import shutil
 import sqlite3
 import time
 import unittest
@@ -330,6 +331,50 @@ class TestSustitucion(Base):
         self.assertIsNotNone(self.job(self.jid)["replaced"])
         ok, err = jobs.replace_many([self.jid])[0], None       # ya no se repite
         self.assertFalse(ok)
+
+    def test_deshacer_devuelve_la_conversion_a_su_sitio(self):
+        """Tras sustituir un .mp4 por un .mkv, deshacer tiene que devolver la
+        conversión a SU ruta (.mkv en convertidos): si vuelve con el nombre del
+        original, el trabajo se queda sin fichero y no se puede volver a
+        sustituir."""
+        orig = os.path.join(LIB, "Peliculas", "Otra.mp4")
+        en_biblioteca = self.write(os.path.join(LIB, "Peliculas", "Otra.mkv"), b"C" * 1024)
+        os.makedirs(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas"), exist_ok=True)
+        self.write(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas", "Otra.mp4"),
+                   b"O" * 4096)
+        out = os.path.join(OUT, "Peliculas", "Otra.mkv")
+        jid = self.add_job("Otra.mp4", status="done", out_path=out, verify_ok=1,
+                           size=4096, replaced=1)
+        settings.update({"keep_originals": True})
+
+        ok, err = jobs.undo_replace(jid)
+        self.assertTrue(ok, err)
+        self.assertTrue(os.path.exists(out), "la conversión debe volver a convertidos/Otra.mkv")
+        self.assertEqual(self.digest(out), b"C" * 1024)
+        self.assertEqual(self.digest(orig), b"O" * 4096)
+        self.assertFalse(os.path.exists(en_biblioteca))
+        self.assertFalse(self.job(jid)["replaced"])
+        self.assertEqual(jobs.validate_replace([jid])[1], [])   # se puede repetir
+        self.assertFalse(os.path.exists(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas")))
+        shutil.rmtree(os.path.join(LIB, jobs.ORIGINALS_NAME), ignore_errors=True)
+
+    def test_deshacer_reescanea_la_biblioteca(self):
+        """Al deshacer, la caché tiene que reflejarlo ya (no esperar al escaneo)."""
+        settings.update({"keep_originals": True})
+        # estado tras sustituir: el original (.mp4) está en _Originales y en la
+        # biblioteca queda la conversión, con el nombre del original y .mkv
+        en_biblioteca = self.write(os.path.join(LIB, "Peliculas", "Re.mkv"), b"C" * 1024)
+        os.makedirs(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas"), exist_ok=True)
+        self.write(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas", "Re.mp4"), b"A" * 2048)
+        jid = self.add_job("Re.mp4", status="done", out_path=os.path.join(OUT, "Peliculas", "Re.mkv"),
+                           verify_ok=1, size=2048, replaced=1)
+        llamadas = []
+        with mock.patch.object(jobs.scanner, "scan", lambda **k: llamadas.append(k)):
+            ok, err = jobs.undo_replace(jid)
+        self.assertTrue(ok, err)
+        self.assertEqual(len(llamadas), 1, "debe reescanear al deshacer")
+        self.assertFalse(os.path.exists(en_biblioteca))
+        shutil.rmtree(os.path.join(LIB, jobs.ORIGINALS_NAME), ignore_errors=True)
 
     def test_sustituir_guardando_original_y_deshacer(self):
         settings.update({"keep_originals": True})

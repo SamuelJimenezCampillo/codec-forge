@@ -1481,8 +1481,9 @@ def verify_output(src, out, preset_full):
     out_size = os.path.getsize(out)
     if src_size:
         saved = (1 - out_size / src_size) * 100
+        cuanto = f"{saved:.0f}% menos" if saved >= 0 else f"{-saved:.0f}% más"
         add("Ahorro de espacio", out_size <= src_size * 1.05,
-            f"{_fmt_bytes(src_size)} → {_fmt_bytes(out_size)} ({saved:+.0f}%)", "size")
+            f"{_fmt_bytes(src_size)} → {_fmt_bytes(out_size)} ({cuanto})", "size")
 
     return checks
 
@@ -3090,14 +3091,14 @@ def _prepare_replace(job_id):
 
     backup = None
     if keep_originals():
+        # solo se calcula la ruta: esta función es el dry-run y no debe tocar
+        # el disco (creaba _Originales/<carpeta> con solo mirar la lista)
         dest_dir = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
         backup = os.path.join(dest_dir, rel)
         n = 1
         while os.path.exists(backup):
             backup = os.path.join(dest_dir, f"{os.path.splitext(rel)[0]} ({n}){os.path.splitext(rel)[1]}")
             n += 1
-        os.makedirs(os.path.dirname(backup), exist_ok=True)
-        _fix_owner(os.path.dirname(backup))     # _Originales también, no solo el fichero
     return {"job": job, "backup": backup, "src_rw": src_rw}, None
 
 
@@ -3229,6 +3230,8 @@ def _replace_one(item, notify_item=True):
     tmp = dest + ".sustituyendo"
     try:
         if backup:
+            os.makedirs(os.path.dirname(backup), exist_ok=True)
+            _fix_owner(os.path.dirname(backup))     # _Originales también, no solo el fichero
             _move_with_progress(src_rw, backup, prog)   # original → _Originales
             moved_backup = True
             _move_with_progress(out, dest, prog)        # conversión → su sitio
@@ -3310,18 +3313,41 @@ def undo_replace(job_id):
     if not os.path.exists(backup):
         conn.close()
         return False, "no encuentro la copia de seguridad"
-    cur = src_rw if os.path.exists(src_rw) else os.path.splitext(src_rw)[0] + os.path.splitext(job["out_path"])[1]
+    # la conversión puede tener otra extensión que el original (mp4 → mkv): se
+    # devuelve a SU ruta de salida, no a la del original, o el trabajo se queda
+    # sin fichero y ya no se puede volver a sustituir
+    cur = src_rw if os.path.exists(src_rw) else os.path.splitext(src_rw)[0] + os.path.splitext(job["out_path"] or "")[1]
+    salida = job.get("out_path") or ""
+    raiz = OUTPUT_ROOT.rstrip("/") + "/"
+    if not salida.startswith(raiz):
+        salida = os.path.join(OUTPUT_ROOT,
+                              os.path.splitext(rel)[0] + os.path.splitext(job.get("out_path") or "")[1])
     try:
-        os.makedirs(os.path.dirname(os.path.join(OUTPUT_ROOT, rel)) or OUTPUT_ROOT, exist_ok=True)
-        shutil.move(cur, os.path.join(OUTPUT_ROOT, rel))
+        os.makedirs(os.path.dirname(salida) or OUTPUT_ROOT, exist_ok=True)
+        shutil.move(cur, salida)
         shutil.move(backup, src_rw)
         _fix_owner(src_rw)
+        # deja limpias las carpetas vacías que hubiera en _Originales
+        carpeta = os.path.dirname(backup)
+        raiz_orig = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
+        while carpeta.startswith(raiz_orig) and carpeta != raiz_orig:
+            try:
+                os.rmdir(carpeta)
+            except OSError:
+                break
+            carpeta = os.path.dirname(carpeta)
     except Exception as e:  # noqa: BLE001
         conn.close()
         return False, f"{type(e).__name__}: {e}"
     _update(conn, job_id, replaced=0, replaced_at=None, message="sustitución deshecha")
     conn.commit()
     conn.close()
+    # la biblioteca cambió (vuelve el original y desaparece el .mkv): sin esto
+    # la caché seguía enseñando el fichero sustituido hasta el siguiente escaneo
+    try:
+        scanner.scan(force=False)
+    except Exception:  # noqa: BLE001
+        pass
     return True, None
 
 
