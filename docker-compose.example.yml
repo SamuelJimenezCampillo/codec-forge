@@ -25,7 +25,7 @@ services:
       - JELLYFIN_PAUSE=1
       - JELLYFIN_PAUSE_ON_AUDIO=0
       - JELLYFIN_STOP_ON_PLAYBACK=suspend
-      - KEEP_ORIGINALS=${KEEP_ORIGINALS:-0}
+      - KEEP_ORIGINALS=${KEEP_ORIGINALS:-1}
       - ORIGINALS_DIR=_Originales
       - PUBLIC_URL=${PUBLIC_URL:-}
       - TZ=${TZ:-Europe/Madrid}

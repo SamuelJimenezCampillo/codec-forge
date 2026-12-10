@@ -21,7 +21,9 @@ DEFAULTS = {
     # conversión / biblioteca
     "default_preset": "",              # perfil preseleccionado (vacío = el primero de "Mis perfiles")
     "scan_interval_hours": int(os.environ.get("SCAN_INTERVAL_HOURS", "6") or 6),
-    "keep_originals": os.environ.get("KEEP_ORIGINALS", "0") == "1",
+    # 1 = el original se mueve a _Originales (se puede deshacer); por defecto
+    # sí: quien instala esto por primera vez no debería perder nada por un clic
+    "keep_originals": os.environ.get("KEEP_ORIGINALS", "1") == "1",
     # escaneo
     "scan_workers": int(os.environ.get("SCAN_WORKERS", "6") or 6),
     "scan_on_start": os.environ.get("SCAN_ON_START", "1") == "1",
@@ -32,7 +34,7 @@ DEFAULTS = {
                    "https://archive.org/download/bbb_sunflower_2160p_60fps_normal/"
                    "bbb_sunflower_2160p_60fps_normal.mp4"),
     # calidad
-    "ssim_auto": False,
+    "ssim_auto": True,                 # medir la calidad al terminar cada conversión
     "ssim_min": 0.95,
     # Jellyfin (pausa si está transcodificando)
     "jellyfin_url": os.environ.get("JELLYFIN_URL", ""),

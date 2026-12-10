@@ -28,7 +28,7 @@ ORIGINALS_NAME = os.environ.get("ORIGINALS_DIR", "_Originales")
 # 1 = al sustituir, el original se mueve a _Originales (se puede deshacer).
 # 0 = el original se BORRA definitivamente al sustituir (no ocupa espacio).
 # compatibilidad: valor inicial; el que manda es el ajuste "keep_originals"
-KEEP_ORIGINALS = os.environ.get("KEEP_ORIGINALS", "0") == "1"
+KEEP_ORIGINALS = os.environ.get("KEEP_ORIGINALS", "1") == "1"
 
 
 def jf_url():
@@ -2513,6 +2513,7 @@ def _prepare_replace(job_id):
             backup = os.path.join(dest_dir, f"{os.path.splitext(rel)[0]} ({n}){os.path.splitext(rel)[1]}")
             n += 1
         os.makedirs(os.path.dirname(backup), exist_ok=True)
+        _fix_owner(os.path.dirname(backup))     # _Originales también, no solo el fichero
     return {"job": job, "backup": backup, "src_rw": src_rw}, None
 
 

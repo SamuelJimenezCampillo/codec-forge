@@ -69,6 +69,10 @@ class TestSettings(Base):
         conn.close()
         # idioma por defecto: automático (lo resuelve el navegador)
         self.assertEqual(settings.get("lang"), "")
+        # y los valores por defecto son los seguros: el original se guarda en
+        # _Originales (se puede deshacer) y la calidad se mide sola
+        self.assertIs(settings.get("keep_originals"), True)
+        self.assertIs(settings.get("ssim_auto"), True)
 
 
 class TestAvisosPorTipo(Base):

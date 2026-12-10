@@ -97,7 +97,7 @@ cola conservan el comando con el que se crearon.
 | `OUTPUT_ROOT` | `/output` | Carpeta de las conversiones |
 | `LIBRARY_RW` | `/library` | Vista con escritura de la biblioteca (solo al sustituir) |
 | `PRESETS_FILE` | `/presets/presets.json` | `presets.json` de la GUI de HandBrake |
-| `KEEP_ORIGINALS` | `0` | `1` = al sustituir guarda copia en `_Originales`; `0` = borra el original |
+| `KEEP_ORIGINALS` | `1` | `1` = al sustituir guarda copia en `_Originales` (se puede deshacer); `0` = borra el original |
 | `FILE_UID` / `FILE_GID` | `0` | Dueño de los ficheros generados |
 | `JELLYFIN_URL` / `JELLYFIN_API_KEY` | — | API para pausar si Jellyfin transcodifica |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Avisos de conversiones |
