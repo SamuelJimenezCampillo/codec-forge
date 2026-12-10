@@ -676,8 +676,12 @@ function renderJobs() {
           ${okAll ? L("✓ verificado", "✓ verified") : L("⚠ revisar", "⚠ check")} ${checks.length ? `(${passed}/${checks.length})` : ""}
         </button>
         ${j.ssim != null
-          ? `<span class="tag ssim">SSIM ${Number(j.ssim).toFixed(4)}</span>`
-          : `<button class="btn tiny ghost" data-act="ssim" data-id="${j.id}">${L("Analizar calidad", "Check quality")}</button>`}
+          ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
+              "Similitud entre el original y la conversión, de 0 a 1: no es un porcentaje. Por encima de 0,98 no se nota; entre 0,95 y 0,98 la pérdida es fina; por debajo de 0,95 conviene revisar el perfil.",
+              "Similarity between the original and the conversion, 0 to 1: it is not a percentage. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile."))}">SSIM ${Number(j.ssim).toFixed(4)}</span>`
+          : `<button class="btn tiny ghost tip-up" data-tip="${esc(L(
+              "Compara el original con la conversión usando los primeros 60 s y calcula su similitud (SSIM). Lo hace la máquina que convirtió el fichero, en cuanto queda libre.",
+              "Compares the original with the conversion using the first 60 s and scores their similarity (SSIM). It runs on the machine that converted the file, as soon as it is free."))}" data-act="ssim" data-id="${j.id}">${L("Analizar calidad", "Check quality")}</button>`}
       </div>
       <div class="checks" id="checks-${j.id}"${state.checksOpen.has(j.id) ? "" : " hidden"}>
         ${checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
