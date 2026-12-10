@@ -58,7 +58,7 @@ const I18N = {
     "pending.enqueueAll": "Encolar todo",
     "queue.title": "Cola de conversión", "queue.subtitle": "Los trabajos se ejecutan de uno en uno.",
     "queue.selectall": "Seleccionar todo", "queue.selectall.title": "Marcar o desmarcar todos los trabajos de la lista",
-    "queue.test": "Probar aviso", "queue.clear": "Borrar terminados", "queue.empty": "No hay conversiones en la cola.",
+    "queue.test": "Probar aviso", "queue.empty": "No hay conversiones en la cola.",
     "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
     "settings.title": "Ajustes",
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
@@ -92,7 +92,7 @@ const I18N = {
     "pending.enqueueAll": "Enqueue all",
     "queue.title": "Conversion queue", "queue.subtitle": "Jobs run one at a time.",
     "queue.selectall": "Select all", "queue.selectall.title": "Check or uncheck every job in the list",
-    "queue.test": "Test notification", "queue.clear": "Clear finished", "queue.empty": "The queue is empty.",
+    "queue.test": "Test notification", "queue.empty": "The queue is empty.",
     "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
     "settings.title": "Settings",
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
@@ -1028,11 +1028,6 @@ $("#testnotify").addEventListener("click", async () => {
   } finally {
     $("#testnotify").disabled = false;
   }
-});
-
-$("#clearfinished").addEventListener("click", async () => {
-  await fetch("/api/jobs/clear", { method: "POST" });
-  pollJobs();
 });
 
 async function watchSsim(id) {

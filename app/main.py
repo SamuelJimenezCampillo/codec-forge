@@ -774,12 +774,6 @@ def job_delete(job_id: int):
     return {"ok": True}
 
 
-@app.post("/api/jobs/clear")
-def job_clear():
-    jobs.clear_finished()
-    return {"ok": True}
-
-
 @app.post("/api/scan")
 def scan(force: bool = False):
     started = scanner.scan(force=force)

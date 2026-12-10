@@ -2173,13 +2173,6 @@ def prune_finished():
         conn.close()
 
 
-def clear_finished():
-    conn = db.connect()
-    conn.execute("DELETE FROM jobs WHERE status IN ('done','error','canceled')")
-    conn.commit()
-    conn.close()
-
-
 def current():
     with _lock:
         return {"job_id": _state.get("job_id")}
