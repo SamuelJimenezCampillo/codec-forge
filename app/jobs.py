@@ -1,4 +1,5 @@
 """Cola de conversiones con HandBrakeCLI."""
+import copy
 import errno
 import hashlib
 import html
@@ -554,6 +555,118 @@ def import_presets(payload, replace=False):
             "total": len(by_name)}, None
 
 
+def _walk_preset_paths(nodes, path=None):
+    """(ruta completa, nodo hoja) de cada perfil del árbol."""
+    path = path or []
+    for p in nodes or []:
+        if not isinstance(p, dict):
+            continue
+        nombre = p.get("PresetName") or ""
+        if p.get("Folder"):
+            yield from _walk_preset_paths(p.get("ChildrenArray") or [], path + [nombre])
+        else:
+            yield "/".join(path + [nombre]), p
+
+
+# velocidades que admite HandBrake según el codificador. Lista vacía = texto libre
+SPEED_CHOICES = {
+    "svt_av1": [str(i) for i in range(14)],      # 0 = mejor/más lento · 13 = peor/rápido
+    "x26x": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium",
+             "slow", "slower", "veryslow", "placebo"],
+    "hw": ["fastest", "faster", "fast", "medium", "slow", "slower", "slowest"],
+    "vp": [str(i) for i in range(6)],
+}
+
+
+def speed_choices(encoder):
+    """Valores válidos de `VideoPreset` para ese codificador."""
+    enc = (encoder or "").lower()
+    if "svt_av1" in enc or enc.startswith("av1"):
+        return SPEED_CHOICES["svt_av1"]
+    if enc.startswith(("x264", "x265")):
+        return SPEED_CHOICES["x26x"]
+    if any(k in enc for k in ("_nvenc", "_qsv", "_vce", "_videotoolbox")):
+        return SPEED_CHOICES["hw"]
+    if enc.startswith(("vp8", "vp9")):
+        return SPEED_CHOICES["vp"]
+    return []
+
+
+def edit_preset(full, quality=None, speed=None, name=None):
+    """Cambia el CRF y/o la velocidad de un perfil y lo guarda.
+
+    `presets.json` de la GUI está montado en solo lectura, así que editar uno
+    suyo crea una copia en «Importados» (que es la que usa HandBrake al
+    convertir). Un perfil que ya es importado se modifica en su sitio.
+    """
+    full = (full or "").strip().strip("/")
+    if not full:
+        return None, "sin perfil"
+    try:
+        with open(presets_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None, "no se pudo leer el fichero de perfiles"
+    original = None
+    for ruta, nodo in _walk_preset_paths(data.get("PresetList") or []):
+        if ruta == full:
+            original = copy.deepcopy(nodo)
+            break
+    if original is None:
+        return None, "no existe ese perfil"
+
+    if quality is not None:
+        try:
+            q = round(float(str(quality).replace(",", ".")), 2)
+        except (TypeError, ValueError):
+            return None, "la calidad no es un número"
+        if not 0 <= q <= 63:
+            return None, "la calidad (CRF) va de 0 a 63"
+        if original.get("VideoQualityType") not in (None, 2):
+            return None, "ese perfil usa bitrate, no CRF"
+        original["VideoQualityType"] = 2
+        original["VideoQualitySlider"] = q
+    if speed is not None and str(speed).strip():
+        sp = str(speed).strip()
+        validas = speed_choices(original.get("VideoEncoder"))
+        if validas and sp not in validas:
+            return None, f"esa velocidad no vale para {original.get('VideoEncoder')}"
+        original["VideoPreset"] = sp
+
+    nombre_viejo = original.get("PresetName") or ""
+    es_importado = full.startswith("Importados/")
+    nuevo = (name or "").strip()
+    if not nuevo:
+        nuevo = nombre_viejo if es_importado else f"{nombre_viejo} (editado)"
+
+    importados = {p.get("PresetName"): p for p in imported_nodes()}
+    # HandBrake busca por nombre: no puede llamarse como uno de la GUI
+    gui_names = {p["name"] for p in load_presets() if not p["imported"]}
+    if nuevo in gui_names:
+        nuevo = f"{nuevo} (importado)"
+    if es_importado:
+        importados.pop(nombre_viejo, None)
+    base, n = nuevo, 1
+    while nuevo in importados:
+        nuevo = f"{base} ({n})"
+        n += 1
+    original["PresetName"] = nuevo
+    importados[nuevo] = original
+
+    out = {"VersionMajor": 1, "VersionMinor": 0, "VersionMicro": 0,
+           "PresetList": list(importados.values())}
+    tmp = IMPORT_FILE + ".tmp"
+    os.makedirs(os.path.dirname(IMPORT_FILE) or ".", exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    os.replace(tmp, IMPORT_FILE)
+    _merge_cache["key"] = None
+    _presets_cache["mtime"] = None
+    return {"full": f"Importados/{nuevo}", "name": nuevo,
+            "quality": original.get("VideoQualitySlider"),
+            "speed": original.get("VideoPreset")}, None
+
+
 def clear_imported():
     for path in (IMPORT_FILE, MERGED_FILE):
         try:
@@ -598,6 +711,11 @@ def load_presets():
                 "folder": "/".join(path),
                 "encoder": p.get("VideoEncoder"),
                 "quality": p.get("VideoQualitySlider"),
+                "quality_type": p.get("VideoQualityType"),
+                "speed": p.get("VideoPreset"),
+                "speeds": speed_choices(p.get("VideoEncoder")),
+                "bitrate": p.get("VideoQualitySlider")
+                if p.get("VideoQualityType") not in (None, 2) else None,
                 "format": p.get("FileFormat") or "av_mkv",
                 "width": p.get("PictureWidth"),
                 "height": p.get("PictureHeight"),

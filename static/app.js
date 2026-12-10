@@ -67,7 +67,7 @@ const I18N = {
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
     "settings.save": "Guardar",
     "presets.title": "Perfiles de HandBrake",
-    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original.",
+    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con Editar cambias el CRF y la velocidad de un perfil; si es de la GUI, se guarda una copia en «Importados».",
     "presets.import": "Importar presets.json…", "presets.download": "Descargar los actuales",
     "presets.clear": "Quitar los importados",
     "presets.drop": "Arrastra aquí el presets.json exportado de HandBrake",
@@ -101,7 +101,7 @@ const I18N = {
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
     "settings.save": "Save",
     "presets.title": "HandBrake profiles",
-    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file.",
+    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With Edit you change a profile's CRF and speed; for a GUI profile a copy is saved under «Importados».",
     "presets.import": "Import presets.json…", "presets.download": "Download current file",
     "presets.clear": "Remove imported",
     "presets.drop": "Drop the presets.json exported from HandBrake here",
@@ -1920,6 +1920,37 @@ async function loadSettings() {
 }
 
 /* ---------------- perfiles de HandBrake ---------------- */
+function presetEditor(p) {
+  const nombre = p.imported ? p.name : `${p.name} (editado)`;
+  const velocidades = Array.isArray(p.speeds) ? p.speeds : [];
+  const usaCrf = p.quality_type == null || Number(p.quality_type) === 2;
+  const crf = usaCrf
+    ? `<input data-quality type="number" min="0" max="63" step="0.5" value="${Number(p.quality ?? 25)}">`
+    : `<div class="dim small">${L(
+        `Este perfil va por bitrate (${p.bitrate ?? "?"} kbps), no por CRF: solo se pueden cambiar la velocidad y el nombre.`,
+        `This profile uses bitrate (${p.bitrate ?? "?"} kbps), not CRF: only speed and name can be changed.`)}</div>`;
+  const vel = velocidades.length
+    ? `<select data-speed data-tip="${esc(L(
+        "Menor = mejor calidad por bit y más lento. En SVT-AV1, 0 es el más lento y 13 el más rápido.",
+        "Lower = better quality per bit and slower. With SVT-AV1, 0 is the slowest and 13 the fastest."))}">
+         ${velocidades.map((s) => `<option value="${esc(s)}" ${String(s) === String(p.speed) ? "selected" : ""}>${esc(s)}</option>`).join("")}
+       </select>`
+    : `<input data-speed type="text" value="${esc(p.speed || "")}" placeholder="${L("p. ej. slow", "e.g. slow")}">`;
+  return `<div class="pledit" data-full="${esc(p.full)}">
+    <div class="pleditrow"><span>${L("Calidad (CRF)", "Quality (CRF)")}</span><div>${crf}</div></div>
+    <div class="pleditrow"><span>${L("Velocidad", "Speed")}</span><div>${vel}</div></div>
+    <div class="pleditrow"><span>${L("Nombre", "Name")}</span><div><input data-name type="text" value="${esc(nombre)}"></div></div>
+    <div class="pleditfoot">
+      <button class="btn tiny" data-save="${esc(p.full)}">${L("Guardar", "Save")}</button>
+      <button class="btn tiny ghost" data-cancel="1">${L("Cancelar", "Cancel")}</button>
+      <span class="dim small">${p.imported
+        ? L("Se modifica este perfil importado.", "This imported profile is modified in place.")
+        : L("Los perfiles de HandBrake son de solo lectura: al guardar se crea una copia en «Importados», y esa es la que se usa al convertir.",
+            "HandBrake's profiles are read-only: saving creates a copy under «Importados», which is the one used to convert.")}</span>
+    </div>
+  </div>`;
+}
+
 async function renderPresetsList() {
   const box = $("#presetslist");
   box.innerHTML = `<p class="dim small">${L("Cargando…", "Loading…")}</p>`;
@@ -1933,12 +1964,58 @@ async function renderPresetsList() {
   box.innerHTML = Object.entries(groups).map(([g, items]) => `
     <div class="plgroup">
       <div class="plgt">${esc(g)} <span class="dim small">(${items.length})</span></div>
-      ${items.map((p) => `<div class="plitem">
-        <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
-        <small class="dim">${esc(p.encoder || "")}${p.quality != null ? " · q" + p.quality : ""}</small>
-      </div>`).join("")}
+      ${items.map((p) => {
+        const abierto = state.presetEdit === p.full;
+        const meta = [p.encoder, p.quality != null ? `q${p.quality}` : "",
+                      p.speed ? `v${p.speed}` : ""].filter(Boolean).join(" · ");
+        return `<div class="plitem${abierto ? " editing" : ""}">
+          <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
+          <small class="dim">${esc(meta)}</small>
+          <button class="btn tiny ghost" data-edit="${esc(p.full)}">${L("Editar", "Edit")}</button>
+        </div>${abierto ? presetEditor(p) : ""}`;
+      }).join("")}
     </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`;
 }
+
+$("#presetslist").addEventListener("click", async (e) => {
+  const ed = e.target.closest("[data-edit]");
+  if (ed) {
+    state.presetEdit = state.presetEdit === ed.dataset.edit ? null : ed.dataset.edit;
+    renderPresetsList();
+    return;
+  }
+  if (e.target.closest("[data-cancel]")) {
+    state.presetEdit = null;
+    renderPresetsList();
+    return;
+  }
+  const sv = e.target.closest("[data-save]");
+  if (!sv) return;
+  const box = sv.closest(".pledit");
+  if (!box) return;
+  const body = { full: sv.dataset.save };
+  const qEl = box.querySelector("[data-quality]");
+  const sEl = box.querySelector("[data-speed]");
+  const nEl = box.querySelector("[data-name]");
+  if (qEl) body.quality = Number(String(qEl.value).replace(",", "."));
+  if (sEl) body.speed = String(sEl.value || "").trim();
+  if (nEl) body.name = nEl.value.trim();
+  sv.disabled = true;
+  const r = await fetch("/api/presets/edit", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const d = await r.json().catch(() => ({}));
+  sv.disabled = false;
+  if (!r.ok) { toast(d.detail || L("No se pudo guardar", "Could not save"), "bad"); return; }
+  state.presetEdit = null;
+  toast(L(`Perfil guardado: ${d.full}`, `Profile saved: ${d.full}`), "ok");
+  await loadPresets();                    // todos los selectores, no solo este
+  await renderPresetsList();
+  fillPendingPresets();
+  if (state.view === "pending") loadPending();
+  if (state.view === "settings") renderSettings();
+});
 
 function openPresets(on) {
   $("#presetsmodal").hidden = !on;

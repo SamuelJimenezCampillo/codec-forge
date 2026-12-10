@@ -484,6 +484,22 @@ def presets_import_clear():
     return {"ok": True}
 
 
+class PresetEdit(BaseModel):
+    full: str = ""
+    quality: float | None = None
+    speed: str = ""
+    name: str = ""
+
+
+@app.post("/api/presets/edit")
+def presets_edit(body: PresetEdit):
+    """Cambia CRF y/o velocidad de un perfil y lo guarda."""
+    res, err = jobs.edit_preset(body.full, body.quality, body.speed, body.name)
+    if err:
+        raise HTTPException(400, err)
+    return res
+
+
 @app.get("/api/jobs")
 def job_list():
     return {"jobs": jobs.list_jobs(), "system": jobs.status()}

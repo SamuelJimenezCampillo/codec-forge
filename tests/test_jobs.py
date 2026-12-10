@@ -477,5 +477,67 @@ class TestPausaJellyfinRemota(Base):
             jobs._sum_paused({"paused_sec": 30, "pause_since": 100}, now=160), 90)
 
 
+class TestEditarPerfil(Base):
+    """Cambiar CRF y velocidad de un perfil sin tocar el presets.json de la GUI."""
+
+    def setUp(self):
+        super().setUp()
+        jobs.clear_imported()          # cada prueba parte sin importados
+
+    def tearDown(self):
+        jobs.clear_imported()
+        super().tearDown()
+
+    def preset(self, full):
+        for p in jobs.load_presets():
+            if p["full"] == full:
+                return p
+        return None
+
+    def test_editar_uno_de_la_gui_crea_copia(self):
+        res, err = jobs.edit_preset("AV1 Prueba", quality=28, speed="6")
+        self.assertIsNone(err)
+        self.assertEqual(res["full"], "Importados/AV1 Prueba (editado)")
+        copia = self.preset("Importados/AV1 Prueba (editado)")
+        self.assertEqual(copia["quality"], 28)
+        self.assertEqual(copia["speed"], "6")
+        self.assertTrue(copia["imported"])
+        # el original no se toca
+        self.assertEqual(self.preset("AV1 Prueba")["quality"], 30)
+
+    def test_editar_un_importado_no_duplica(self):
+        jobs.edit_preset("AV1 Prueba", quality=28, speed="6")
+        res, err = jobs.edit_preset("Importados/AV1 Prueba (editado)", quality=26)
+        self.assertIsNone(err)
+        self.assertEqual(res["full"], "Importados/AV1 Prueba (editado)")
+        copia = self.preset("Importados/AV1 Prueba (editado)")
+        self.assertEqual(copia["quality"], 26)
+        self.assertEqual(copia["speed"], "6")          # la velocidad se conserva
+        nombres = [p["name"] for p in jobs.load_presets()]
+        self.assertEqual(nombres.count("AV1 Prueba (editado)"), 1)
+
+    def test_velocidad_invalida_para_el_codificador(self):
+        _, err = jobs.edit_preset("AV1 Prueba", speed="ultrafast")  # SVT-AV1: 0-13
+        self.assertIn("velocidad", err)
+        self.assertFalse([p for p in jobs.load_presets() if p["imported"]])
+        # x265 sí admite nombres
+        res, err = jobs.edit_preset("H265 Prueba", speed="slow")
+        self.assertIsNone(err)
+        self.assertEqual(res["speed"], "slow")
+
+    def test_crf_fuera_de_rango(self):
+        _, err = jobs.edit_preset("AV1 Prueba", quality=80)
+        self.assertIn("63", err)
+
+    def test_perfil_inexistente(self):
+        _, err = jobs.edit_preset("No Existe", quality=30)
+        self.assertIn("no existe", err)
+
+    def test_no_se_puede_llamar_igual_que_uno_de_la_gui(self):
+        res, err = jobs.edit_preset("H265 Prueba", quality=22, name="AV1 Prueba")
+        self.assertIsNone(err)
+        self.assertNotEqual(res["name"], "AV1 Prueba")
+
+
 if __name__ == "__main__":
     unittest.main()

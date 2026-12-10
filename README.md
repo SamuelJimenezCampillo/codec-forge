@@ -399,6 +399,29 @@ abre el panel y lo importa—.
   traen nombre o codificador se omiten y se avisa.
 - **Quitar los importados** borra solo los importados.
 
+### Cambiar el CRF y la velocidad de un perfil
+
+Cada fila del panel tiene **Editar**: abre un formulario con la **calidad
+(CRF)**, la **velocidad** y el **nombre**. Al guardar queda aplicado para las
+próximas conversiones.
+
+- En un perfil **importado** se modifica ese mismo (en su sitio), así que los
+  trabajos en cola con ese perfil usan ya el valor nuevo.
+- En un perfil de la **GUI** no se puede escribir (`presets.json` es de solo
+  lectura): al guardar se crea una copia en **Importados** llamada
+  «perfil (editado)», y esa es la que se elige al convertir. El original queda
+  intacto.
+- La velocidad es el `VideoPreset` de HandBrake, y los valores dependen del
+  codificador: **SVT-AV1** 0–13 (0 = más lento y mejor calidad por bit, 13 =
+  más rápido), **x264/x265** de `ultrafast` a `placebo`, hardware (NVENC/QSV)
+  de `fastest` a `slowest`. En la lista solo se ofrecen los válidos; uno
+  incorrecto se rechaza con el motivo.
+- Si el perfil va por **bitrate** (no por CRF), el campo de calidad se
+  deshabilita y solo se pueden cambiar velocidad y nombre.
+- El nombre nuevo no puede coincidir con uno de la GUI (HandBrake busca por
+  nombre): si coincide se guarda como «nombre (importado)», y si ya existe otro
+  importado se numera.
+
 ## Verificación de cada conversión
 
 Al terminar, el job se comprueba solo y muestra **✓ verificado** o **⚠ revisar**
