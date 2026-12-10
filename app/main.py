@@ -103,6 +103,10 @@ class LoginIn(BaseModel):
 
 @app.get("/login")
 def login_page():
+    # sin acceso configurado no hay nada que pedir: a la app (una pestaña vieja
+    # en /login parecía que la app tenía contraseña)
+    if not auth.enabled():
+        return RedirectResponse("/", status_code=303)
     return FileResponse(os.path.join(STATIC_DIR, "login.html"),
                         headers={"Cache-Control": "no-store"})
 
