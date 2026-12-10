@@ -697,7 +697,7 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         codec = r["vcodec"] or "desconocido"
         size = r["size"] or 0
         dur = r["duration"] or 0
-        ratio = jobs.ratio_for(codec, est["target"], est["ratio"])
+        ratio = jobs.ratio_for(codec, est["target"], est["ratio"], est.get("ratios"))
         if ratio is None:
             saving = None
         else:
@@ -796,12 +796,14 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
 class BenchIn(BaseModel):
     worker: str = ""
     preset: str = ""
+    # codec de origen que se mide: h264 (clips fijos) y/o h265 (de la biblioteca)
+    codecs: list[str] = []
 
 
 @app.post("/api/benchmark")
 def benchmark(req: BenchIn):
     try:
-        ids = jobs.start_benchmark(req.worker, req.preset)
+        ids = jobs.start_benchmark(req.worker, req.preset, req.codecs)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     except Exception as e:  # noqa: BLE001

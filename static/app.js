@@ -1707,6 +1707,14 @@ function renderSettings() {
             <select id="setbenchpreset">${presets.map((p) =>
               `<option value="${esc(p.full)}" ${p.full === (st.default_preset || (presets[0] || {}).full) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
             <button class="btn tiny" id="setbenchgo">${L("Probar ahora", "Test now")}</button>
+            <label class="bchk" data-tip="${esc(L(
+              "H.264 usa los clips fijos de prueba (Sintel/Big Buck Bunny). H.265 corta 30 s de un fichero H.265 real de tu biblioteca: así el ratio H.265→destino se mide en vez de estimarse con una constante.",
+              "H.264 uses the fixed test clips (Sintel/Big Buck Bunny). H.265 cuts 30 s from a real H.265 file in your library, so the H.265→target ratio is measured instead of taken from a constant."))}">
+              <input type="checkbox" id="benchh264" checked> H.264</label>
+            <label class="bchk" data-tip="${esc(L(
+              "Mide con un H.265 de la biblioteca (mejor si tiene 1080p). Necesita que haya alguno escaneado; tarda lo mismo que una prueba normal.",
+              "Measures with an H.265 from the library (1080p preferred). Needs at least one scanned; takes as long as a normal test."))}">
+              <input type="checkbox" id="benchh265"> H.265</label>
           </div>
           <div id="benchprog" class="benchprog"></div>
           <div class="dim small" style="margin:8px 0 4px">${L("Vídeos de prueba: una URL por línea (720p, 1080p, 4K). Se descarga solo un trozo de 30 s la primera vez.", "Test videos: one URL per line (720p, 1080p, 4K). Only a 30 s chunk is downloaded the first time.")}</div>
@@ -1767,12 +1775,19 @@ async function runBenchmark() {
   const worker = $("#setbenchworker").value;
   const nombre = worker === "local" ? L("este servidor", "this server") : worker;
   if (!preset) { toast(L("Elige un perfil", "Pick a profile"), "bad"); return; }
+  const codecs = [];
+  if ($("#benchh264") && $("#benchh264").checked) codecs.push("h264");
+  if ($("#benchh265") && $("#benchh265").checked) codecs.push("h265");
+  if (!codecs.length) {
+    toast(L("Marca H.264, H.265 o los dos", "Tick H.264, H.265 or both"), "bad");
+    return;
+  }
   if (prog) prog.innerHTML = `<div class="dim small">${L(
     `Descargando los vídeos de prueba y preparando los trabajos en ${nombre}… (la primera vez tarda un poco)`,
     `Downloading the test videos and preparing the jobs on ${nombre}… (takes a while the first time)`)}</div>`;
   const r = await fetch("/api/benchmark", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ worker, preset }),
+    body: JSON.stringify({ worker, preset, codecs }),
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
@@ -1798,7 +1813,8 @@ async function benchTick(worker, presetNombre) {
       return;
     }
     const filas = items.map((it) => {
-      const res = it.label || (it.name.match(/(720p|1080p|4K)/) || [, "?"])[1];
+      const res = (it.label || (it.name.match(/(720p|1080p|4K)/) || [, "?"])[1])
+        + (it.codec ? ` · ${it.codec === "h265" ? "H.265" : "H.264"}` : "");
       const pct = it.status === "done" ? 100 : Math.max(0, Math.min(100, Math.round(it.progress || 0)));
       let texto = "", cls = "dim";
       if (it.status === "queued") {

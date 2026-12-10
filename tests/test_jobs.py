@@ -586,5 +586,89 @@ class TestEditarPerfil(Base):
         self.assertEqual(jobs.clear_preset_stats(""), 0)
 
 
+class TestPruebasDeVelocidad(Base):
+    """Medir una máquina con H.264 (clips fijos) y H.265 (de la biblioteca)."""
+
+    def _fichero(self, nombre, codec, alto=1080, tam=60_000_000):
+        ahora = time.time()
+        self.conn.execute(
+            "INSERT INTO files (path, name, dir, size, duration, vcodec, width, height,"
+            " fps, probe_ok, mtime, ctime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (f"{LIB}/Peliculas/{nombre}", nombre, "Peliculas", tam, 600.0, codec,
+             1920, alto, 24.0, 1, ahora, ahora))
+        self.conn.commit()
+
+    def _stat(self, job_id, preset_full, src, in_size=1000, out_size=550):
+        self.conn.execute(
+            "INSERT INTO stats (job_id, preset_full, preset_name, src, target, in_size,"
+            " out_size, duration, seconds, finished, worker, width, height, fps, label)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (job_id, preset_full, "x", src, "av1", in_size, out_size, 60.0, 30.0,
+             time.time(), "local", 1920, 1080, 24.0, "1080p"))
+        self.conn.commit()
+
+    def test_el_clip_h265_sale_de_la_biblioteca(self):
+        self._fichero("uno.mkv", "h264", tam=90_000_000)
+        self._fichero("dos.mkv", "h265", tam=50_000_000)
+        with mock.patch.object(jobs, "_cut_local", return_value="/tmp/c.mkv") as cortar:
+            ruta = jobs.h265_bench_clip()
+        self.assertEqual(ruta, "/tmp/c.mkv")
+        self.assertTrue(cortar.call_args[0][0].endswith("dos.mkv"))
+
+    def test_sin_h265_avisa_claro(self):
+        self._fichero("uno.mkv", "h264")
+        self.assertIsNone(jobs.h265_bench_clip())
+        with mock.patch.object(jobs, "load_presets",
+                               return_value=[{"full": PRESET, "name": "AV1 Prueba"}]):
+            with self.assertRaises(ValueError) as ctx:
+                jobs.start_benchmark("local", PRESET, ["h265"])
+        self.assertIn("H.265", str(ctx.exception))
+
+    def test_crea_una_prueba_por_codec_y_borra_las_anteriores(self):
+        clip = self.write(os.path.join(OUT, ".benchmark", "local-x.mkv"), b"0" * 5000)
+        viejo = self.add_job("viejo.mkv", status="done", kind="bench")
+        # muestra vieja de la MISMA máquina y perfil: se reemplaza
+        self.conn.execute("INSERT INTO stats (job_id, preset_full, src, target, in_size,"
+                          " out_size, duration, seconds, finished, worker, label)"
+                          " VALUES (?, ?, 'h264', 'av1', 1, 1, 1, 1, 1, 'pcsamuel', '720p')",
+                          (viejo, PRESET))
+        # y otra de otra máquina: se conserva
+        self.conn.execute("INSERT INTO stats (job_id, preset_full, src, target, in_size,"
+                          " out_size, duration, seconds, finished, worker, label)"
+                          " VALUES (999, ?, 'h264', 'av1', 1, 1, 1, 1, 1, 'nas', '720p')",
+                          (PRESET,))
+        self.conn.commit()
+        with mock.patch.object(jobs, "load_presets",
+                               return_value=[{"full": PRESET, "name": "AV1 Prueba"}]), \
+             mock.patch.object(jobs, "h265_bench_clip", return_value=clip), \
+             mock.patch.object(jobs, "_probe_stream", return_value=(1920, 1080, 24.0, "h265")), \
+             mock.patch.object(jobs, "_probe_duration", return_value=30.0):
+            ids = jobs.start_benchmark("pcsamuel", PRESET, ["h265"])
+        self.assertEqual(len(ids), 1)
+        fila = self.conn.execute("SELECT * FROM jobs WHERE id = ?", (ids[0],)).fetchone()
+        self.assertEqual(fila["kind"], "bench")
+        self.assertIn("H.265", fila["name"])
+        self.assertEqual(fila["worker"], "pcsamuel")
+        # las pruebas anteriores y sus medidas no se acumulan
+        self.assertIsNone(self.conn.execute(
+            "SELECT * FROM jobs WHERE kind='bench' AND id <> ?", (ids[0],)).fetchone())
+        self.assertIsNone(self.conn.execute(
+            "SELECT * FROM stats WHERE job_id = ?", (viejo,)).fetchone())
+        self.assertIsNotNone(self.conn.execute(
+            "SELECT * FROM stats WHERE job_id = 999").fetchone())
+
+    def test_el_ratio_se_mide_por_codec_de_origen(self):
+        self._stat(1, "My Presets/" + PRESET, "h264", 1000, 550)     # 0,55
+        self._stat(2, "My Presets/" + PRESET, "h265", 1000, 750)     # 0,75
+        est = jobs.estimates(self.conn, "av1", "My Presets/" + PRESET, "local")
+        self.assertAlmostEqual(est["ratios"]["h264"], 0.55, places=3)
+        self.assertAlmostEqual(est["ratios"]["h265"], 0.75, places=3)
+        # manda la medida de ese codec, no el valor fijo de PAIR_RATIO (0,70)
+        self.assertAlmostEqual(jobs.ratio_for("h265", "av1", est["ratio"], est["ratios"]),
+                               0.75, places=3)
+        # sin medida de su codec y sin par en la tabla, no se inventa
+        self.assertIsNone(jobs.ratio_for("mpeg4", "av1", est["ratio"], est["ratios"]))
+
+
 if __name__ == "__main__":
     unittest.main()

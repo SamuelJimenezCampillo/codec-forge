@@ -578,6 +578,14 @@ tres resoluciones** y deja una muestra de cada una.
   (sin recodificar, así que no gasta CPU): son ~5, 10 y 35 MB en total y tarda
   unos 25 s la primera vez. Se guardan en `.benchmark/` dentro de la carpeta de
   salida y no se vuelven a descargar.
+- **Codec de origen: dos casillas, H.264 y H.265.** H.264 mide con los clips
+  fijos de arriba (720p, 1080p y 4K). H.265 corta 30 s de **un fichero H.265
+  real de tu biblioteca** (el 1080p más grande que encuentre) y mide con él: así
+  el ratio H.265→destino sale medido y no de una constante. Sirve para saber
+  cuánto se ahorra al recomprimir lo que ya está en H.265, que suele ahorrar
+  mucho menos que un H.264. Si no hay ningún H.265 escaneado, avisa y no lanza
+  nada. Cada pasada **reemplaza** las muestras de esa máquina y ese perfil (no
+  se acumulan filas repetidas) y deja intactas las de las demás.
 - El clip de 4K es 4K a 60 fps, así que las estimaciones para 4K a 24 fps salen
   un poco conservadoras (más tiempo del real).
 - La salida de cada prueba se borra al terminar; solo queda la muestra medida.

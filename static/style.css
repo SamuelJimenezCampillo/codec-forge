@@ -350,6 +350,9 @@ body.browsing #folders .folder{cursor:progress}
 /* ---------- prueba de velocidad ---------- */
 .benchrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px}
 .benchrow select{max-width:min(320px,60vw)}
+/* casillas de codec de origen en "Medir una máquina" */
+.bchk{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--dim);cursor:pointer;
+  white-space:nowrap}
 
 .settings textarea{background:var(--panel2);color:var(--txt);border:1px solid var(--line);
   border-radius:8px;padding:8px 10px;font:12.5px/1.5 ui-monospace,monospace;
@@ -371,8 +374,8 @@ body.browsing #folders .folder{cursor:progress}
 .benchprog{margin-top:10px;display:flex;flex-direction:column;gap:6px}
 .benchprog:empty{display:none}
 .bhead{margin-bottom:2px}
-.bprog{display:grid;grid-template-columns:56px minmax(120px,1fr) auto;align-items:center;gap:10px;font-size:12px}
-.bres{color:var(--dim);font-variant-numeric:tabular-nums}
+.bprog{display:grid;grid-template-columns:118px minmax(120px,1fr) auto;align-items:center;gap:10px;font-size:12px}
+.bres{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bbar{display:block;height:6px;background:var(--panel2);border-radius:99px;overflow:hidden;
   border:1px solid var(--line)}
 .bbar i{display:block;height:100%;background:var(--acc);border-radius:99px;transition:width .4s}

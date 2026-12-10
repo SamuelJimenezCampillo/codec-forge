@@ -392,23 +392,28 @@ PAIR_RATIO = {
 }
 
 
-def ratio_for(codec, target, base):
+def ratio_for(codec, target, base, ratios=None):
     """Ratio tamaño salida/original según el codec de origen.
 
-    Sin una medida de referencia (`base`) devuelve None: no se inventa un
-    número, la interfaz escribe «sin datos».
+    Manda la medida de ESE codec de origen si la hay (las pruebas de velocidad
+    pueden medir H.264 y H.265 por separado); si no, `base` —la medida del
+    perfil— para h264 y desconocido, y la tabla PAIR_RATIO para el resto.
+    Sin ninguna medida de referencia devuelve None: no se inventa un número.
     """
+    codec = codec or "desconocido"
+    ratios = ratios or {}
+    if ratios.get(codec):
+        return ratios[codec]
     if base is None:
         return None
-    codec = codec or "desconocido"
     if codec in ("h264", "desconocido"):
         return base
     return PAIR_RATIO.get((codec, target))
 
 
-def estimated_saving(codec, target, base):
+def estimated_saving(codec, target, base, ratios=None):
     """% de ahorro esperado (negativo si la salida crecería), o None."""
-    ratio = ratio_for(codec, target, base)
+    ratio = ratio_for(codec, target, base, ratios)
     return None if ratio is None else round((1 - ratio) * 100, 1)
 
 
@@ -591,13 +596,15 @@ def enc_family(encoder):
     velocidades.
     """
     enc = (encoder or "").lower()
-    if enc.startswith("nvenc_"):
+    # HandBrake usa prefijo (nvenc_h265); se acepta también el sufijo
+    # (h264_nvenc) porque es como lo llaman otras herramientas
+    if enc.startswith("nvenc_") or enc.endswith("_nvenc"):
         return "nvenc"
-    if enc.startswith("qsv_"):
+    if enc.startswith("qsv_") or enc.endswith("_qsv"):
         return "qsv"
-    if enc.startswith(("vce_", "vcn_")):
+    if enc.startswith(("vce_", "vcn_")) or enc.endswith(("_vce", "_vcn")):
         return "vce"
-    if enc.startswith("vt_"):
+    if enc.startswith("vt_") or enc.endswith("videotoolbox"):
         return "vt"
     if enc.startswith("mf_"):
         return "mf"
@@ -2254,7 +2261,8 @@ def list_jobs(limit=200):
                 j["src_w"], j["src_h"] = info.get("width"), info.get("height")
             dur = (info.get("duration") or 0) or (j.get("duration") or 0)
             size = j.get("size") or info.get("size") or 0
-            ratio = ratio_for(info.get("vcodec"), est["target"], est["ratio"]) if info else None
+            ratio = (ratio_for(info.get("vcodec"), est["target"], est["ratio"],
+                               est.get("ratios")) if info else None)
             j["est_target"] = est["target"]
             # si la velocidad sale de esa máquina o de la media general
             j["est_worker"] = (j.get("worker") or LOCAL_WORKER) if est.get("worker") else None
@@ -2356,31 +2364,114 @@ def ensure_bench_clip(url, urls=None):
     return path
 
 
-def start_benchmark(worker, preset):
-    """Encola una conversión corta por resolución (720p, 1080p, 4K)."""
+BENCH_CODECS = ("h264", "h265")
+
+
+def _res_label(height):
+    """720p / 1080p / 4K a partir de la altura del vídeo."""
+    if not height:
+        return "?"
+    if height >= 2000:
+        return "4K"
+    if height >= 1000:
+        return "1080p"
+    return "720p"
+
+
+def _cut_local(path, duration=None, seconds=BENCH_SECONDS):
+    """Trozo de `seconds` de un fichero de la biblioteca, sin recodificar."""
+    st = os.stat(path)
+    tag = hashlib.sha1(f"{path}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()[:8]
+    out = os.path.join(BENCH_DIR, f"local-{tag}.mkv")
+    try:
+        if os.path.getsize(out) > 200_000:
+            return out
+    except OSError:
+        pass
+    os.makedirs(BENCH_DIR, exist_ok=True)
+    start = 60 if (duration or 0) > seconds * 4 else 0
+    tmp = out + ".part.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-ss", str(start), "-t", str(seconds),
+                    "-i", path, "-map", "0:v:0", "-c", "copy", "-y", tmp],
+                   check=True, timeout=300)
+    os.replace(tmp, out)
+    return out
+
+
+def h265_bench_clip():
+    """Un trozo de un H.265 real de la biblioteca (mejor si es 1080p).
+
+    Medir el ratio H.265→destino sobre contenido real es mejor que recodificar
+    un clip H.264 a H.265: eso tarda minutos en el servidor y el resultado no
+    se parece a los H.265 que hay en la biblioteca.
+    """
+    conn = db.connect()
+    try:
+        row = conn.execute(
+            "SELECT path, duration FROM files"
+            " WHERE vcodec = 'h265' AND size > 20000000 AND probe_ok = 1"
+            " ORDER BY CASE WHEN height BETWEEN 1000 AND 1200 THEN 0 ELSE 1 END,"
+            " size DESC LIMIT 1").fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    try:
+        return _cut_local(row["path"], row["duration"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def start_benchmark(worker, preset, codecs=None):
+    """Encola conversiones cortas para medir velocidad y ratio.
+
+    `codecs` elige el codec de ORIGEN que se mide: las pruebas de un fichero
+    H.265 dan el ratio H.265→destino, que antes era una constante de
+    PAIR_RATIO. En H.264 se usan los clips fijos (Sintel/BBB, CC BY).
+    """
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
         raise ValueError("perfil desconocido")
-    urls = bench_urls()
-    if not urls:
-        raise ValueError("no hay vídeos de prueba configurados")
+    pedidos = [c for c in (codecs or ["h264"]) if c in BENCH_CODECS] or ["h264"]
     worker = worker or LOCAL_WORKER
-    # descargas y generación ANTES de tocar la base de datos: el 4K puede tardar
-    # minutos y con una transacción abierta bloqueaba a los agentes
-    prepared = []
-    for idx, url in enumerate(urls):
-        path = ensure_bench_clip(url, urls)
-        prepared.append((idx, path, os.path.getsize(path), _probe_duration(path)))
+
+    # los clips se preparan ANTES de tocar la base: bajar o cortar tarda, y
+    # con una transacción abierta se bloqueaba a los agentes
+    prepared = []          # (codec, etiqueta, ruta, tamaño, duración)
+    if "h264" in pedidos:
+        urls = bench_urls()
+        if not urls:
+            raise ValueError("no hay vídeos de prueba configurados")
+        for idx, url in enumerate(urls):
+            path = ensure_bench_clip(url, urls)
+            prepared.append(("h264", bench_label(idx), path,
+                             os.path.getsize(path), _probe_duration(path)))
+    if "h265" in pedidos:
+        path = h265_bench_clip()
+        if not path:
+            raise ValueError("no hay ningún fichero H.265 en la biblioteca: "
+                             "desmarca H.265 o espera a que termine el escaneo")
+        _w, alto, _f, _c = _probe_stream(path)
+        prepared.append(("h265", _res_label(alto), path,
+                         os.path.getsize(path), _probe_duration(path)))
+
     conn = db.connect()
     ids = []
     try:
+        # las muestras de prueba son por máquina y perfil: se reemplazan solo
+        # esas (si no, cada pasada acumula filas y el ratio promedia datos
+        # viejos). Las de otras máquinas u otros perfiles se conservan.
+        conn.execute("DELETE FROM stats WHERE label IS NOT NULL AND worker = ?"
+                     " AND preset_full = ?", (worker, preset))
         conn.execute("DELETE FROM jobs WHERE kind = 'bench'")
-        for idx, path, size, dur in prepared:
+        for codec, etiqueta, path, size, dur in prepared:
+            nombre = (f"Prueba de velocidad {etiqueta} (H.265 de la biblioteca)"
+                      if codec == "h265"
+                      else f"Prueba de velocidad {etiqueta} (Sintel, CC BY)")
             cur = conn.execute(
                 "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full, status,"
                 " created, worker, kind, progress) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (path, f".benchmark/prueba-{bench_label(idx)}",
-                 f"Prueba de velocidad {bench_label(idx)} (Sintel, CC BY)",
+                (path, f".benchmark/prueba-{codec}-{etiqueta}", nombre,
                  size, dur, presets[preset]["name"], preset, "queued",
                  time.time(), worker, "bench", 0.0))
             ids.append(cur.lastrowid)
@@ -2409,7 +2500,9 @@ def bench_status():
             st = conn.execute("SELECT * FROM stats WHERE job_id = ?", (j["id"],)).fetchone()
             item = {"id": j["id"], "name": j["name"], "status": j["status"],
                     "worker": j.get("worker"), "progress": j.get("progress"),
-                    "label": _bench_label_of(j["name"])}
+                    "label": _bench_label_of(j["name"]),
+                    # codec de origen de esta prueba (el nombre lo dice)
+                    "codec": "h265" if "H.265" in (j["name"] or "") else "h264"}
             if j["status"] in ("queued", "running"):
                 w = j.get("worker") or LOCAL_WORKER
                 seen = conn.execute("SELECT last_seen FROM workers WHERE name = ?", (w,)).fetchone()
@@ -2440,10 +2533,15 @@ def bench_status():
 
 
 def _probe_stream(path):
-    """(ancho, alto, fps) del primer stream de vídeo; (None, None, None) si falla."""
+    """(ancho, alto, fps, codec) del primer stream de vídeo.
+
+    El codec sale normalizado (h264/h265/av1…) con el mismo mapa que usa el
+    escáner, y es lo que permite que una prueba de velocidad cuente para su
+    codec de origen. Si falla: (None, None, None, None).
+    """
     try:
         r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
-                            "-show_entries", "stream=width,height,r_frame_rate",
+                            "-show_entries", "stream=width,height,r_frame_rate,codec_name",
                             "-of", "default=nw=1", path],
                            capture_output=True, text=True, timeout=60)
         vals = dict(ln.split("=", 1) for ln in r.stdout.strip().splitlines() if "=" in ln)
@@ -2451,9 +2549,11 @@ def _probe_stream(path):
         h = int(vals.get("height") or 0) or None
         num, _, den = (vals.get("r_frame_rate") or "24/1").partition("/")
         fps = float(num) / float(den or 1) if num else 24.0
-        return w, h, fps
+        crudo = (vals.get("codec_name") or "").strip().lower()
+        codec = scanner.CODEC_MAP.get(crudo, crudo) or None
+        return w, h, fps, codec
     except Exception:  # noqa: BLE001
-        return None, None, None
+        return None, None, None, None
 
 
 def _probe_duration(path):
@@ -2635,12 +2735,13 @@ def _record_stat(conn, job):
             src, w, h, f = row["vcodec"], row["width"], row["height"], row["fps"]
         else:
             # el vídeo de prueba no está en la biblioteca: se mira al vuelo
-            w, h, f = _probe_stream(job["path"])
+            # (también el codec, para que la prueba cuente para su origen)
+            w, h, f, src = _probe_stream(job["path"])
         # resolución del original y, si el perfil recorta, la de salida
         in_w, in_h = w, h
         cap_w, cap_h = _preset_size(job["preset_full"] or "")
         if cap_w or cap_h:
-            ow, oh, of = _probe_stream(job.get("out_path") or "")
+            ow, oh, of, _oc = _probe_stream(job.get("out_path") or "")
             if ow and oh:
                 w, h, f = ow, oh, (of or f)
         seconds = (job["finished"] - job["started"]) if job.get("started") and job.get("finished") else None
@@ -2724,7 +2825,7 @@ def estimates(conn, target="av1", preset=None, worker=None, px=None):
     target = "hevc" if str(target).lower() in ("hevc", "h265") else "av1"
     try:
         rows = conn.execute(
-            "SELECT preset_full, worker, in_size, out_size, duration, seconds, width, height, fps"
+            "SELECT preset_full, worker, in_size, out_size, duration, seconds, width, height, fps, src"
             " FROM stats WHERE target = ?", (target,)).fetchall()
     except Exception:  # noqa: BLE001
         rows = []
@@ -2760,6 +2861,18 @@ def estimates(conn, target="av1", preset=None, worker=None, px=None):
     throughput, _r1, n_speed = agg(speed_rows)
     _sp, ratio, n_ratio = agg(ratio_rows)
 
+    # ratio medido por codec de origen: una prueba con H.265 no se mezcla con
+    # las de H.264 y no hace falta tirar del valor fijo de PAIR_RATIO
+    por_src = {}
+    for r in ratio_rows:
+        s = (r.get("src") or "").strip().lower()
+        if not s or not r.get("in_size") or not r.get("out_size"):
+            continue
+        acc = por_src.setdefault(s, [0, 0])
+        acc[0] += r["in_size"]
+        acc[1] += r["out_size"]
+    ratios = {k: (v[1] / v[0]) for k, v in por_src.items() if v[0]}
+
     # sin muestras no se inventa nada: speed/ratio quedan en None y la UI
     # escribe «sin datos» en lugar de dar una cifra falsa
     return {
@@ -2768,6 +2881,7 @@ def estimates(conn, target="av1", preset=None, worker=None, px=None):
         "speed": (throughput / REF_PX) if throughput else None,
         "throughput": throughput,          # píxeles por segundo
         "ratio": ratio,
+        "ratios": ratios,                  # por codec de origen (h264, h265…)
         "measured": bool(throughput and ratio),
         "samples": len(plain),
         "speed_samples": n_speed if throughput else 0,
