@@ -39,6 +39,8 @@ PRESETS_LOCAL = os.environ.get("PRESETS_FILE", "/data/presets.json")
 FILE_UID = int(os.environ.get("FILE_UID", "0") or 0)
 FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
 VERSION = "2"
+# si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
+TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 
 RE_PROGRESS = re.compile(r"([\d.]+)\s*%")
 RE_FPS = re.compile(r"([\d.]+)\s*fps")
@@ -49,10 +51,18 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
+def _headers():
+    h = {"User-Agent": "codec-forge-worker"}
+    if TOKEN:
+        h["X-Worker-Token"] = TOKEN
+    return h
+
+
 def post(path, payload, timeout=30):
     data = json.dumps(payload).encode()
-    req = urllib.request.Request(SERVER + path, data=data,
-                                 headers={"Content-Type": "application/json"})
+    h = _headers()
+    h["Content-Type"] = "application/json"
+    req = urllib.request.Request(SERVER + path, data=data, headers=h)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         body = r.read()
     return json.loads(body or b"{}")
@@ -63,7 +73,7 @@ def get(path, params=None, timeout=30):
     url = SERVER + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"User-Agent": "codec-forge-worker"})
+    req = urllib.request.Request(url, headers=_headers())
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8") or "{}")
 
@@ -98,6 +108,31 @@ def local_cmd(cmd):
         if arg == "--preset-import-file":
             skip = True
     return out
+
+
+# el agente ejecuta lo que le manda el servidor: se comprueba antes de lanzarlo
+EXE_OK = ("HandBrakeCLI", "HandBrakeCLI.exe")
+RUTAS_OK = ("/media", "/output", "/data", "/tmp")
+
+
+def check_cmd(cmd):
+    """Comprueba el comando recibido. Devuelve True o lanza ValueError.
+
+    No es una sandbox: evita que un servidor falso (o un intermediario) haga
+    que el agente ejecute otra cosa que no sea HandBrake sobre la biblioteca o
+    la carpeta de salida.
+    """
+    if not cmd or not isinstance(cmd, list):
+        raise ValueError("comando vacío")
+    if os.path.basename(str(cmd[0])) not in EXE_OK:
+        raise ValueError("el comando no es HandBrakeCLI: %r" % (cmd[0],))
+    for arg in cmd[1:]:
+        arg = str(arg)
+        if arg.startswith("/") and not arg.startswith(RUTAS_OK):
+            raise ValueError("ruta fuera de lo permitido: %r" % arg)
+        if arg.startswith("/") and ".." in arg.split("/"):
+            raise ValueError("ruta con '..': %r" % arg)
+    return True
 
 
 def nice(cmd):
@@ -150,7 +185,8 @@ def run_job(job):
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     cmd = local_cmd(list(job.get("cmd") or []))
-    with open(script, "w", encoding="utf-8") as fh:
+    check_cmd(cmd)                      # si no es HandBrake sobre /media y
+    with open(script, "w", encoding="utf-8") as fh:   # /output, no se ejecuta
         fh.write("#!/bin/sh\n")
         fh.write(shlex.join(nice(cmd)) + "\n")
         fh.write("echo $? > %s\n" % shlex.quote(exit_path))
@@ -383,6 +419,13 @@ def main():
         CURRENT["job_id"] = job.get("job_id")
         try:
             run_job(job)
+        except ValueError as e:            # comando rechazado
+            log("trabajo %s rechazado: %s" % (job.get("job_id"), e))
+            try:
+                post("/api/worker/%s/finish" % job.get("job_id"),
+                     {"worker": NAME, "rc": -1, "log": "comando rechazado: %s" % e})
+            except Exception:  # noqa: BLE001
+                pass
         finally:
             CURRENT["job_id"] = None
 

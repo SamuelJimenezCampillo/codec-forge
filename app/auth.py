@@ -68,3 +68,21 @@ def valid(value):
 
 def enabled():
     return bool(settings.get("auth_enabled")) and bool(settings.get("auth_pass"))
+
+
+# ---------------------------------------------------------------- agentes
+# Token opcional para las máquinas que convierten: sin él, cualquiera en la red
+# puede reclamar trabajos o dar uno por terminado (ver /api/worker/*).
+WORKER_HEADER = "x-worker-token"
+
+
+def worker_token():
+    return (os.environ.get("WORKER_TOKEN") or "").strip()
+
+
+def worker_ok(value):
+    """True si la petición de un agente puede pasar (o si no hay token)."""
+    token = worker_token()
+    if not token:
+        return True
+    return bool(value) and hmac.compare_digest(str(value), token)

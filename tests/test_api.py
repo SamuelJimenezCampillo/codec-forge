@@ -93,6 +93,68 @@ class TestAcceso(Base):
         self.assertEqual(r.headers["location"], "/login")
 
 
+class TestTokenDeAgente(Base):
+    """Con WORKER_TOKEN, la API de los agentes pide la cabecera."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(main.app)
+
+    def test_sin_token_configurado_pasa(self):
+        os.environ.pop("WORKER_TOKEN", None)
+        self.assertEqual(self.client.get("/api/worker/tasks?worker=local").status_code, 200)
+
+    def test_con_token_configurado_exige_la_cabecera(self):
+        os.environ["WORKER_TOKEN"] = "secreto-123"
+        try:
+            self.assertEqual(self.client.get("/api/worker/tasks?worker=local").status_code, 401)
+            self.assertEqual(self.client.post("/api/worker/heartbeat",
+                                              json={"worker": "x", "version": "2"}).status_code, 401)
+            r = self.client.get("/api/worker/tasks?worker=local",
+                                headers={"X-Worker-Token": "secreto-123"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(self.client.get("/api/worker/tasks?worker=local",
+                                             headers={"X-Worker-Token": "otro"}).status_code, 401)
+        finally:
+            os.environ.pop("WORKER_TOKEN", None)
+
+    def test_el_token_no_afecta_al_resto(self):
+        os.environ["WORKER_TOKEN"] = "secreto-123"
+        try:
+            self.assertEqual(self.client.get("/api/jobs").status_code, 200)
+        finally:
+            os.environ.pop("WORKER_TOKEN", None)
+
+
+class TestLimiteDeIntentos(Base):
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(main.app)
+        main.LOGIN_FALLOS.clear()
+        self.activar()
+
+    def activar(self):
+        settings.update({"auth_enabled": True})
+        settings.update(auth.set_password("Samuel", "secreto123"))
+
+    def test_bloquea_tras_cinco_fallos(self):
+        for _ in range(5):
+            r = self.client.post("/api/login", json={"user": "samuel", "password": "mala"})
+            self.assertEqual(r.status_code, 401)
+        r = self.client.post("/api/login", json={"user": "samuel", "password": "mala"})
+        self.assertEqual(r.status_code, 429)
+        # ni con la buena, mientras dure el castigo
+        r = self.client.post("/api/login", json={"user": "samuel", "password": "secreto123"})
+        self.assertEqual(r.status_code, 429)
+
+    def test_un_acierto_limpia_el_contador(self):
+        for _ in range(4):
+            self.client.post("/api/login", json={"user": "samuel", "password": "mala"})
+        r = self.client.post("/api/login", json={"user": "samuel", "password": "secreto123"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(main.LOGIN_FALLOS, {})
+
+
 class TestColaApi(Base):
     def setUp(self):
         super().setUp()

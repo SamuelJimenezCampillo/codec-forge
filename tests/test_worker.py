@@ -35,6 +35,39 @@ class TestComando(unittest.TestCase):
         self.assertIn("nice", out)
 
 
+class TestComandoRecibido(unittest.TestCase):
+    """El agente no ejecuta cualquier cosa que le mande el servidor."""
+
+    def test_acepta_lo_normal(self):
+        self.assertTrue(worker.check_cmd(list(CMD)))
+
+    def test_rechaza_otro_ejecutable(self):
+        for malo in (["sh", "-c", "rm -rf /"], ["/bin/bash", "-c", "id"], []):
+            with self.assertRaises(ValueError):
+                worker.check_cmd(malo)
+
+    def test_rechaza_rutas_fuera_de_sitio(self):
+        with self.assertRaises(ValueError):
+            worker.check_cmd(["HandBrakeCLI", "-i", "/etc/shadow", "-o", "/output/x.mkv"])
+
+    def test_rechaza_punto_punto(self):
+        with self.assertRaises(ValueError):
+            worker.check_cmd(["HandBrakeCLI", "-i", "/media/../../etc/passwd", "-o", "/output/x"])
+
+    def test_acepta_rutas_de_la_biblioteca_y_salida(self):
+        self.assertTrue(worker.check_cmd(
+            ["HandBrakeCLI", "-i", "/media/a/b.mkv", "-o", "/output/a/b.mkv",
+             "--preset-import-file", "/data/presets.json", "-Z", "AV1 anime"]))
+
+
+class TestToken(unittest.TestCase):
+    def test_la_cabecera_lleva_el_token_si_esta_definido(self):
+        with mock.patch.object(worker, "TOKEN", "secreto"):
+            self.assertEqual(worker._headers().get("X-Worker-Token"), "secreto")
+        with mock.patch.object(worker, "TOKEN", ""):
+            self.assertNotIn("X-Worker-Token", worker._headers())
+
+
 class TestBiblioteca(unittest.TestCase):
     def test_vacia_no_esta_lista(self):
         with mock.patch("os.listdir", return_value=[]):

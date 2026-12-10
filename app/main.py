@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import time
 import os
 
 from fastapi import FastAPI, HTTPException, Request
@@ -106,10 +107,29 @@ def login_page():
                         headers={"Cache-Control": "no-store"})
 
 
+# intentos fallidos por IP: [fallos, bloqueado_hasta]
+LOGIN_FALLOS = {}
+LOGIN_MAX, LOGIN_VENTANA, LOGIN_CASTIGO = 5, 900, 300
+
+
 @app.post("/api/login")
-def login(req: LoginIn, response: Response):
+def login(req: LoginIn, request: Request, response: Response):
+    ip = (request.client.host if request.client else "") or "?"
+    ahora = time.time()
+    estado = LOGIN_FALLOS.get(ip)
+    if estado and estado[1] > ahora:
+        faltan = max(1, int((estado[1] - ahora) / 60) + 1)
+        raise HTTPException(429, f"demasiados intentos: espera {faltan} min")
     if not auth.check(req.user, req.password):
+        fallos = (estado[0] if estado else 0) + 1
+        bloqueo = ahora + LOGIN_CASTIGO if fallos >= LOGIN_MAX else 0.0
+        LOGIN_FALLOS[ip] = [0 if bloqueo else fallos, bloqueo]
+        if len(LOGIN_FALLOS) > 500:      # no crecer sin límite
+            for k in [k for k, v in LOGIN_FALLOS.items()
+                      if v[1] < ahora and v[0] == 0][:200]:
+                LOGIN_FALLOS.pop(k, None)
         raise HTTPException(401, "usuario o contraseña incorrectos")
+    LOGIN_FALLOS.pop(ip, None)
     response.set_cookie(auth.COOKIE, auth.issued(), max_age=auth.DAYS * 86400,
                         httponly=True, samesite="lax", path="/")
     return {"ok": True}
@@ -123,13 +143,21 @@ def logout(response: Response):
 
 @app.middleware("http")
 async def _auth_mw(request: Request, call_next):
-    """Si el acceso está activado, todo pide sesión menos el login, lo estático
-    y los agentes (que van por red local y no tienen navegador)."""
+    """Acceso a la web y, aparte, token de los agentes.
+
+    - Si el acceso está activado, todo pide sesión menos el login, lo estático
+      y los agentes (que van por red local y no tienen navegador).
+    - Si hay WORKER_TOKEN, las rutas /api/worker lo exigen siempre: sin él
+      cualquiera podría reclamar un trabajo o darlo por terminado.
+    """
+    path = request.url.path
+    if path.startswith("/api/worker"):
+        if not auth.worker_ok(request.headers.get(auth.WORKER_HEADER)):
+            return JSONResponse({"detail": "token de agente incorrecto"}, status_code=401)
+        return await call_next(request)
     if not auth.enabled():
         return await call_next(request)
-    path = request.url.path
-    if (path.startswith("/static") or path in ("/login", "/favicon.ico", "/api/login", "/api/logout")
-            or path.startswith("/api/worker")):
+    if (path.startswith("/static") or path in ("/login", "/favicon.ico", "/api/login", "/api/logout")):
         return await call_next(request)
     if auth.valid(request.cookies.get(auth.COOKIE)):
         return await call_next(request)

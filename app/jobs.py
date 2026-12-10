@@ -1,6 +1,7 @@
 """Cola de conversiones con HandBrakeCLI."""
 import errno
 import hashlib
+import html
 import json
 import os
 import re
@@ -597,6 +598,12 @@ def _chk_label(c):
     if (cfg.get("lang") or "es") == "en":
         return CHK_EN.get(c.get("key") or "", c.get("label") or "")
     return c.get("label") or ""
+
+
+def _tg(texto, limite=None):
+    """Escapa un texto para el HTML de Telegram (nombres de fichero, errores)."""
+    t = html.escape(str(texto if texto is not None else ""), quote=False)
+    return t[:limite] if limite else t
 
 
 def notify_event(kind, text):
@@ -1223,9 +1230,9 @@ def save_ssim(job_id, value, error=None):
     try:
         umbral = float(cfg.get("ssim_min") or 0.95)
         if value < umbral:
-            notify_event("done", _T(f"⚠ <b>Calidad baja</b>\n<i>{name[:80]}</i>\n"
+            notify_event("done", _T(f"⚠ <b>Calidad baja</b>\n<i>{_tg(name[:80])}</i>\n"
                                     f"SSIM {value:.4f} (umbral {umbral:.2f})",
-                                    f"⚠ <b>Low quality</b>\n<i>{name[:80]}</i>\n"
+                                    f"⚠ <b>Low quality</b>\n<i>{_tg(name[:80])}</i>\n"
                                     f"SSIM {value:.4f} (threshold {umbral:.2f})"))
     except Exception:  # noqa: BLE001
         pass
@@ -1714,9 +1721,9 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 started=None, out_path=None,
                 message="reencolado: Jellyfin empezó a transcodificar")
         notify(_T(f"⏸ <b>Conversión pausada</b>\nJellyfin está transcodificando, así que "
-                  f"<i>{job['name'][:80]}</i> vuelve a la cola.",
+                  f"<i>{_tg(job['name'][:80])}</i> vuelve a la cola.",
                   f"⏸ <b>Conversion re-queued</b>\nJellyfin is transcoding, so "
-                  f"<i>{job['name'][:80]}</i> goes back to the queue."))
+                  f"<i>{_tg(job['name'][:80])}</i> goes back to the queue."))
     elif canceled:
         _update(conn, job["id"], status="canceled", finished=time.time(), paused_sec=pausado,
                 message="cancelado por el usuario", log="\n".join(log_lines[-15:]))
@@ -1725,9 +1732,9 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         _update(conn, job["id"], status="error", finished=time.time(), paused_sec=pausado,
                 message=f"HandBrake salió con código {rc}",
                 log="\n".join(log_lines[-25:]))
-        notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{job['name'][:80]}</i>\n"
-                                 f"código {rc}: {(log_lines[-1] if log_lines else '')[:150]}",
-                                 f"❌ <b>Conversion failed</b>\n<i>{job['name'][:80]}</i>\n"
+        notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
+                                 f"código {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}",
+                                 f"❌ <b>Conversion failed</b>\n<i>{_tg(job['name'][:80])}</i>\n"
                                  f"code {rc}: {(log_lines[-1] if log_lines else '')[:150]}"))
     try:
         os.remove(_cancel_flag(job["id"]))
@@ -2591,8 +2598,8 @@ def _do_replace_batch(items):
                 _update(conn, job["id"], message=f"error al sustituir: {err}"[:200])
                 conn.close()
                 if notify_each:
-                    notify_event("replace", _T(f"❌ <b>No se pudo sustituir</b>\n<i>{job['name'][:80]}</i>\n{err}",
-                                               f"❌ <b>Could not replace</b>\n<i>{job['name'][:80]}</i>\n{err}"))
+                    notify_event("replace", _T(f"❌ <b>No se pudo sustituir</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}",
+                                               f"❌ <b>Could not replace</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}"))
             with _lock:
                 cur = _state.get("replacing")
                 if isinstance(cur, dict):
@@ -2677,8 +2684,8 @@ def _replace_one(item, notify_item=True):
         _update(conn, job["id"], message=f"error al sustituir: {err}"[:200])
         conn.close()
         if notify_item:
-            notify(_T(f"❌ <b>No se pudo sustituir</b>\n<i>{job['name'][:80]}</i>\n{err}",
-                      f"❌ <b>Could not replace</b>\n<i>{job['name'][:80]}</i>\n{err}"))
+            notify(_T(f"❌ <b>No se pudo sustituir</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}",
+                      f"❌ <b>Could not replace</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}"))
         return False, err
 
     conn = db.connect()
@@ -2691,14 +2698,14 @@ def _replace_one(item, notify_item=True):
     print(f"[replace] job {job['id']} ok en {dur:.1f}s ({total / dur / 1e6:.0f} MB/s)", flush=True)
     if notify_item:
         if backup:
-            notify_event("replace", _T(f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
+            notify_event("replace", _T(f"🔁 <b>Original sustituido</b>\n<i>{_tg(job['name'][:80])}</i>\n"
                                        f'Respaldo en <code>{ORIGINALS_NAME}/</code>',
-                                       f"🔁 <b>Original replaced</b>\n<i>{job['name'][:80]}</i>\n"
+                                       f"🔁 <b>Original replaced</b>\n<i>{_tg(job['name'][:80])}</i>\n"
                                        f'Backup in <code>{ORIGINALS_NAME}/</code>'))
         else:
-            notify_event("replace", _T(f"🔁 <b>Original sustituido</b>\n<i>{job['name'][:80]}</i>\n"
+            notify_event("replace", _T(f"🔁 <b>Original sustituido</b>\n<i>{_tg(job['name'][:80])}</i>\n"
                                        "Original borrado (sin copia de seguridad)",
-                                       f"🔁 <b>Original replaced</b>\n<i>{job['name'][:80]}</i>\n"
+                                       f"🔁 <b>Original replaced</b>\n<i>{_tg(job['name'][:80])}</i>\n"
                                        "Original deleted (no backup)"))
     return True, None
 
@@ -2758,7 +2765,7 @@ def touch_worker(name, host="", version="", job_id=None, reports_jobs=False):
             if time.time() - (r["started"] or 0) > 90:   # margen para arrancar
                 _update(conn, r["id"], status="error", finished=time.time(),
                         message=f"la máquina {name} se reinició y ya no lo estaba convirtiendo")
-                notify_event("error", _T(f"❌ <b>Conversión perdida</b>\n<i>{name}</i> se reinició a mitad de un trabajo.",
+                notify_event("error", _T(f"❌ <b>Conversión perdida</b>\n<i>{_tg(name)}</i> se reinició a mitad de un trabajo.",
                                          f"❌ <b>Conversion lost</b>\n<i>{name}</i> restarted mid-job."))
         conn.commit()
     conn.close()
