@@ -2245,14 +2245,27 @@ def _done_message(job, size, ok, checks):
     saved = f" ({100 * (1 - size / src_size):.0f}%)" if src_size and size else ""
     head = (_T("✅ <b>Conversión terminada</b>", "✅ <b>Conversion finished</b>") if ok
             else _T("⚠️ <b>Conversión terminada, revisar</b>", "⚠️ <b>Conversion finished, needs review</b>"))
-    lines = [head, f"<i>{job['name'][:90]}</i>"]
+    if checks:
+        pasan = sum(1 for c in checks if c.get("ok"))
+        if ok:
+            head += " " + (_T("· verificado (%d/%d)", "· verified (%d/%d)")
+                           % (pasan, len(checks)))
+        else:
+            head += " " + (_T("· revisar (%d/%d)", "· check (%d/%d)")
+                           % (pasan, len(checks)))
+    lines = [head, f"<i>{_tg(job['name'])[:90]}</i>"]
     if size and src_size:
         lines.append(f"{_fmt_bytes(src_size)} → {_fmt_bytes(size)}{saved}")
     elif size:
         lines.append(_fmt_bytes(size))
-    bad = [c for c in checks if not c["ok"]]
-    if bad:
-        lines.append("✗ " + "; ".join(f'{_chk_label(c)}: {c["detail"]}' for c in bad)[:300])
+    # las mismas comprobaciones que enseña la web, una por línea con su ✓ o ✗
+    for c in checks:
+        etiqueta = _chk_label(c)
+        detalle = "" if c.get("key") == "codec" else (c.get("detail") or "")
+        texto = f'{"✓" if c.get("ok") else "✗"} {etiqueta}'
+        if detalle:
+            texto += f' — {_tg(detalle)}'
+        lines.append(texto[:250])
     seg = _elapsed(job)
     if seg:
         pausa = float(job.get("paused_sec") or 0)

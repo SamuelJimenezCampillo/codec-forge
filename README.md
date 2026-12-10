@@ -494,6 +494,10 @@ Al terminar, el job se comprueba solo y muestra **✓ verificado** o **⚠ revis
 - **Decodifica sin errores** (15 s decodificados con `ffmpeg -v error`)
 - Ahorro de espacio real (avisa si la salida pesa más)
 
+La misma lista, con su ✓ o ✗ y el detalle de cada una, va en el aviso de
+Telegram y en el encabezado el recuento (`· verificado (7/7)` o
+`· revisar (5/7)`), así que desde el móvil se ve lo mismo que en la web.
+
 Además, botón **Analizar calidad**: calcula **SSIM** entre el original y la salida
 (primeros 60 s, escalados a la misma resolución). 1.0 = idéntico; por debajo de
 ~0.95 conviene revisar el perfil.
@@ -891,7 +895,8 @@ reloj y el ahorro parcial incluidos), edición y validación de perfiles, cola
 prueba / cancelado / error), las pruebas de velocidad por codec, la sustitución
 del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
-de fin (línea, umbral y edición del mensaje). Ahora mismo son **128 pruebas**.
+de fin (línea, umbral, edición del mensaje y la lista de comprobaciones).
+Ahora mismo son **131 pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura.
 
 ## Licencia

@@ -600,6 +600,42 @@ class TestCodecDelPerfil(Base):
             self.assertEqual(jobs._preset_target("My Presets/AV1 Pelis"), "av1")
 
 
+class TestAvisoConComprobaciones(Base):
+    """El aviso de fin lleva la misma lista de comprobaciones que la web."""
+
+    CHECKS = [
+        {"key": "file", "label": "Fichero generado", "ok": True, "detail": "1,2 GB"},
+        {"key": "probe", "label": "ffprobe", "ok": True, "detail": "cabecera legible"},
+        {"key": "vstream", "label": "Pista de vídeo", "ok": True, "detail": "av1 1920x1080"},
+        {"key": "codec", "label": "Codec esperado (av1)", "ok": True, "detail": "av1"},
+        {"key": "duration", "label": "Duración", "ok": False, "detail": "45 min → 44 min"},
+    ]
+
+    def test_todas_las_lineas_y_el_recuento(self):
+        jid = self.add_job("Peli.mkv", status="done", size=2048)
+        txt = jobs._done_message(self.job(jid), 1024, False, self.CHECKS)
+        self.assertIn("Conversión terminada, revisar", txt)
+        self.assertIn("· revisar (4/5)", txt)
+        self.assertIn("✓ Fichero generado — 1,2 GB", txt)
+        self.assertIn("✓ ffprobe — cabecera legible", txt)
+        self.assertIn("✓ Pista de vídeo — av1 1920x1080", txt)
+        self.assertIn("✗ Duración — 45 min → 44 min", txt)
+        # el codec ya va en la etiqueta: no se repite como detalle
+        self.assertIn("✓ Codec esperado (av1)", txt)
+        self.assertNotIn("Codec esperado (av1) — ", txt)
+
+    def test_verificado_a_secas_cuando_todo_pasa(self):
+        jid = self.add_job("Otra.mkv", status="done", size=2048)
+        txt = jobs._done_message(self.job(jid), 1024, True, self.CHECKS[:2])
+        self.assertIn("· verificado (2/2)", txt)
+
+    def test_nombre_escapado(self):
+        jid = self.add_job("Río & <cosas>.mkv", status="done", size=2048)
+        txt = jobs._done_message(self.job(jid), 1024, True, [])
+        self.assertIn("Río &amp; &lt;cosas&gt;.mkv", txt)
+        self.assertNotIn("<cosas>", txt)
+
+
 class TestSsimEnElAviso(Base):
     """La calidad entra en el mismo mensaje de «conversión terminada»."""
 
