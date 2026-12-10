@@ -31,13 +31,18 @@ class TestSustituir(Base):
         botones = [f for fila in filas for f in fila]
         self.assertEqual(sum(1 for b in botones if b["callback_data"].startswith("rs:t:")), 5)
         self.assertIn("Página 1/2", texto)
-        self.assertIn("1. ⬜ peli-01.mkv", texto)
-        self.assertNotIn("peli-06.mkv", texto)
+        # el nombre sale una sola vez: en el botón, no también en el texto
+        self.assertNotIn("peli-01.mkv", texto)
+        textos = [b["text"] for b in botones]
+        self.assertIn("⬜ 1. peli-01.mkv", textos)
+        self.assertNotIn("peli-06.mkv", " ".join(textos))
         self.assertTrue(any(b["callback_data"] == "rs:p:2" for b in botones))
         self.assertFalse(any(b["callback_data"] == "rs:go" for b in botones))  # nada marcado
 
         texto2, teclado2 = bot._vista_sustituir(cands, 2, set())
-        self.assertIn("peli-07.mkv", texto2)
+        nombres2 = [b["text"] for fila in teclado2["inline_keyboard"] for b in fila]
+        self.assertIn("⬜ 7. peli-07.mkv", nombres2)
+        self.assertNotIn("peli-01.mkv", " ".join(nombres2))
         self.assertNotIn("peli-01.mkv", texto2)
         botones2 = [f for fila in teclado2["inline_keyboard"] for f in fila]
         self.assertTrue(any(b["callback_data"] == "rs:p:1" for b in botones2))
@@ -47,8 +52,9 @@ class TestSustituir(Base):
         texto, teclado = bot._vista_sustituir(cands, 1, {1})
         botones = [f for fila in teclado["inline_keyboard"] for f in fila]
         self.assertIn("1 marcada", texto)
-        self.assertIn("✅ peli-01.mkv", texto)
-        self.assertIn("⬜ peli-02.mkv", texto)
+        textos = [b["text"] for fila in teclado["inline_keyboard"] for b in fila]
+        self.assertIn("✅ 1. peli-01.mkv", textos)
+        self.assertIn("⬜ 2. peli-02.mkv", textos)
         self.assertTrue(any(b["callback_data"] == "rs:go" for b in botones))
 
     def test_sin_candidatos_no_hay_botones(self):

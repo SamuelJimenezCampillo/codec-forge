@@ -231,13 +231,13 @@ def _vista_sustituir(candidatos=None, pagina=None, marcados=None):
                      "Tick the ones you want and press “Replace”."))
     if marcados:
         lineas.append(_T("<b>%d marcada(s)</b>", "<b>%d ticked</b>") % len(marcados))
-    lineas.append("")
     teclado = []
+    # el nombre va solo en su botón: repetirlo también en el texto no aportaba
+    # nada y hacía la lista el doble de larga
     for n, j in enumerate(trozo, start=(pag - 1) * _POR_PAGINA + 1):
         marca = "✅" if j["id"] in marcados else "⬜"
-        lineas.append("%d. %s %s" % (n, marca, _esc(_corto(j.get("name")))))
         teclado.append([{
-            "text": "%s %d. %s" % (marca, n, _corto(j.get("name"), 28)),
+            "text": "%s %d. %s" % (marca, n, _corto(j.get("name"), 44)),
             "callback_data": "rs:t:%d" % j["id"],
         }])
     lineas.append("")
