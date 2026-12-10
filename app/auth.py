@@ -76,8 +76,23 @@ def enabled():
 WORKER_HEADER = "x-worker-token"
 
 
+TOKEN_FILE = os.environ.get("WORKER_TOKEN_FILE", "/data/worker_token")
+
+
 def worker_token():
-    return (os.environ.get("WORKER_TOKEN") or "").strip()
+    """Token de los agentes: variable de entorno o fichero en /data.
+
+    El fichero permite activarlo o cambiarlo sin recrear el contenedor (basta
+    reiniciar la app), que es lo que hay que hacer para no cortar conversiones.
+    """
+    tok = (os.environ.get("WORKER_TOKEN") or "").strip()
+    if tok:
+        return tok
+    try:
+        with open(TOKEN_FILE, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
 
 
 def worker_ok(value):

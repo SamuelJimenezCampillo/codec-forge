@@ -2,6 +2,7 @@
 import os
 import time
 import unittest
+from unittest import mock
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -117,6 +118,17 @@ class TestTokenDeAgente(Base):
                                              headers={"X-Worker-Token": "otro"}).status_code, 401)
         finally:
             os.environ.pop("WORKER_TOKEN", None)
+
+    def test_el_token_tambien_se_lee_de_un_fichero(self):
+        import tempfile
+        ruta = os.path.join(tempfile.mkdtemp(prefix="tok-"), "worker_token")
+        with open(ruta, "w") as fh:
+            fh.write("desde-fichero\n")
+        os.environ.pop("WORKER_TOKEN", None)
+        with mock.patch.object(auth, "TOKEN_FILE", ruta):
+            self.assertEqual(self.client.get("/api/worker/tasks?worker=local").status_code, 401)
+            self.assertEqual(self.client.get("/api/worker/tasks?worker=local",
+                                             headers={"X-Worker-Token": "desde-fichero"}).status_code, 200)
 
     def test_el_token_no_afecta_al_resto(self):
         os.environ["WORKER_TOKEN"] = "secreto-123"
