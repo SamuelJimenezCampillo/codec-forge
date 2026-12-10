@@ -615,6 +615,7 @@ function renderJobs() {
   const box = $("#jobs");
   const jobs = state.jobs;
   $("#jobsempty").hidden = jobs.length > 0;
+  $("#joball").hidden = jobs.length === 0;
   const act = jobs.filter((j) => j.status === "running" || j.status === "queued").length;
   $("#queuecount").textContent = act;
   $("#queuecount").classList.toggle("hot", act > 0);

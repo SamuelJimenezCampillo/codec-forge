@@ -97,10 +97,6 @@
       <p class="dim" id="queueinfo" data-i18n="queue.subtitle">Los trabajos se ejecutan de uno en uno.</p>
     </div>
     <div class="actions">
-      <label class="dim small" style="display:flex;align-items:center;gap:6px;cursor:pointer"
-             data-i18n-title="queue.selectall.title" title="Marcar o desmarcar todos los trabajos de la lista">
-        <input type="checkbox" id="jobselectall"> <span data-i18n="queue.selectall">Seleccionar todo</span>
-      </label>
       <button class="btn ghost" id="testnotify" data-i18n="queue.test">Probar aviso</button>
     </div>
   </div>
@@ -115,6 +111,12 @@
       <div class="replacebar-fill" id="replacebar-fill"></div>
       <span id="replacebar-text"></span>
     </div>
+  </div>
+  <div class="joball" id="joball" hidden>
+    <label class="jpickall" data-i18n-title="queue.selectall.title"
+           title="Marcar o desmarcar todos los trabajos de la lista">
+      <input type="checkbox" id="jobselectall"> <span data-i18n="queue.selectall">Seleccionar todo</span>
+    </label>
   </div>
   <div id="jobs" class="jobs"></div>
   <div class="empty" id="jobsempty" hidden data-i18n="queue.empty">No hay conversiones en la cola.</div>

@@ -518,8 +518,9 @@ Nada se sustituye automáticamente: es siempre un clic tuyo con confirmación.
 ### Sustituir varios a la vez
 
 En la cola, cada tarjeta tiene una casilla. Al marcar una o varias aparece la
-barra de selección con **Sustituir N originales** y **Quitar N de la cola**
-(además de "Seleccionar todo" en la cabecera).
+barra de selección con **Sustituir N originales** y **Quitar N de la cola**.
+Arriba de la lista hay un **Seleccionar todo** alineado con esas casillas, que
+marca o desmarca todas de una vez.
 
 - **Sustituir en lote** hace primero una comprobación no destructiva: muestra
   la lista exacta de ficheros que se sustituirían (y los que se omiten y por
