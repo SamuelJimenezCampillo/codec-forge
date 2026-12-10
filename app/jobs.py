@@ -568,47 +568,83 @@ def _walk_preset_paths(nodes, path=None):
             yield "/".join(path + [nombre]), p
 
 
-# velocidades que admite HandBrake según el codificador. Lista vacía = texto libre
+# velocidades que admite HandBrake, por familia de codificador. Lista vacía =
+# texto libre (un codificador que no conocemos).
 SPEED_CHOICES = {
     "svt_av1": [str(i) for i in range(14)],      # 0 = mejor/más lento · 13 = peor/rápido
     "x26x": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium",
              "slow", "slower", "veryslow", "placebo"],
-    "hw": ["fastest", "faster", "fast", "medium", "slow", "slower", "slowest"],
+    "nvenc": ["fastest", "faster", "fast", "medium", "slow", "slower", "slowest"],
+    "qsv": ["speed", "balanced", "quality"],
+    "vce": ["speed", "balanced", "quality"],
+    "vt": ["speed", "balanced", "quality"],
+    "mf": ["speed", "balanced", "quality"],
     "vp": [str(i) for i in range(6)],
 }
 
 
+def enc_family(encoder):
+    """Familia del codificador con los nombres de HandBrake (`nvenc_h265`, `qsv_av1`…).
+
+    Ojo: el prefijo es la parte que dice la familia (`nvenc_av1`, no
+    `av1_nvenc`); buscar el sufijo deja los perfiles de tarjeta sin rango ni
+    velocidades.
+    """
+    enc = (encoder or "").lower()
+    if enc.startswith("nvenc_"):
+        return "nvenc"
+    if enc.startswith("qsv_"):
+        return "qsv"
+    if enc.startswith(("vce_", "vcn_")):
+        return "vce"
+    if enc.startswith("vt_"):
+        return "vt"
+    if enc.startswith("mf_"):
+        return "mf"
+    if enc.startswith("svt_av1") or enc.startswith("av1"):
+        return "svt_av1"
+    if enc.startswith(("x264", "x265")):
+        return "x26x"
+    if enc.startswith(("vp8", "vp9")):
+        return "vp"
+    return ""
+
+
 def speed_choices(encoder):
     """Valores válidos de `VideoPreset` para ese codificador."""
-    enc = (encoder or "").lower()
-    if "svt_av1" in enc or enc.startswith("av1"):
-        return SPEED_CHOICES["svt_av1"]
-    if enc.startswith(("x264", "x265")):
-        return SPEED_CHOICES["x26x"]
-    if any(k in enc for k in ("_nvenc", "_qsv", "_vce", "_videotoolbox")):
-        return SPEED_CHOICES["hw"]
-    if enc.startswith(("vp8", "vp9")):
-        return SPEED_CHOICES["vp"]
-    return []
+    return SPEED_CHOICES.get(enc_family(encoder), [])
 
 
 def quality_range(encoder):
-    """Rango de CRF que admite HandBrake con ese codificador: (mínimo, máximo).
+    """Rango de calidad que admite HandBrake con ese codificador: (mínimo, máximo).
 
-    0 es pérdida cero (ficheros enormes) y el máximo, la peor calidad. Los
-    codificadores x264/x265 y los de hardware llegan a 51; SVT-AV1 y VP8/VP9 a
-    63; VideoToolbox usa otra escala (0-100). Un codificador desconocido se deja
-    en 0-63, que es el rango común.
+    Menor = mejor calidad y fichero más grande. Cada familia usa su escala:
+    x264/x265, NVENC, QSV y VCE(H.26x) llegan a 51; SVT-AV1 y VP8/VP9 a 63; el
+    VCN AV1 de AMD va de 0 a 255 (su preset de fábrica usa 120) y VideoToolbox
+    de 0 a 100. Un codificador desconocido se deja en 0-63.
     """
-    enc = (encoder or "").lower()
-    if "svt_av1" in enc or enc.startswith("av1") or enc.startswith(("vp8", "vp9")):
-        return 0.0, 63.0
-    if enc.startswith(("x264", "x265")) or any(
-            k in enc for k in ("_nvenc", "_qsv", "_vce")):
-        return 0.0, 51.0
-    if "_videotoolbox" in enc:
+    fam = enc_family(encoder)
+    if fam == "vce" and "av1" in (encoder or "").lower():
+        return 0.0, 255.0
+    if fam == "vt":
         return 0.0, 100.0
+    if fam in ("svt_av1", "vp"):
+        return 0.0, 63.0
+    if fam in ("x26x", "nvenc", "qsv", "vce"):
+        return 0.0, 51.0
     return 0.0, 63.0
+
+
+def quality_name(encoder):
+    """Cómo se llama la calidad en ese codificador (para la interfaz)."""
+    fam = enc_family(encoder)
+    if fam == "nvenc":
+        return "CQ"          # constant quality de NVENC
+    if fam == "qsv":
+        return "ICQ"
+    if fam in ("x26x", "svt_av1", "vp"):
+        return "CRF"
+    return "Calidad"        # QSV/VCE/VideoToolbox no usan "CRF": no se inventa el nombre
 
 
 def count_preset_stats(full):
@@ -673,7 +709,7 @@ def edit_preset(full, quality=None, speed=None, name=None):
         # NaN e infinito también caen aquí: cualquier comparación con NaN es False
         lo, hi = quality_range(original.get("VideoEncoder"))
         if not lo <= q <= hi:
-            return None, (f"el CRF de {original.get('VideoEncoder') or 'este perfil'} "
+            return None, (f"la calidad de {original.get('VideoEncoder') or 'este perfil'} "
                           f"va de {lo:g} a {hi:g}")
         original["VideoQualityType"] = 2
         original["VideoQualitySlider"] = round(q, 2)
@@ -769,6 +805,7 @@ def load_presets():
                 "quality_type": p.get("VideoQualityType"),
                 "quality_min": quality_range(p.get("VideoEncoder"))[0],
                 "quality_max": quality_range(p.get("VideoEncoder"))[1],
+                "quality_name": quality_name(p.get("VideoEncoder")),
                 "speed": p.get("VideoPreset"),
                 "speeds": speed_choices(p.get("VideoEncoder")),
                 "bitrate": p.get("VideoQualitySlider")

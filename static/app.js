@@ -1926,14 +1926,18 @@ function presetEditor(p) {
   const usaCrf = p.quality_type == null || Number(p.quality_type) === 2;
   const qmin = p.quality_min != null ? Number(p.quality_min) : 0;
   const qmax = p.quality_max != null ? Number(p.quality_max) : 63;
+  // cómo llama HandBrake a la calidad en ese codificador: CRF (software),
+  // CQ (NVENC), ICQ (QSV)… en una tarjeta no es "CRF"
+  const qn = p.quality_name || "CRF";
+  const qlabel = qn === "Calidad" ? L("Calidad", "Quality") : L(`Calidad (${qn})`, `Quality (${qn})`);
   const crf = usaCrf
     ? `<input data-quality type="number" min="${qmin}" max="${qmax}" step="0.5" value="${Number(p.quality ?? 25)}"
          data-tip="${esc(L(
-           `CRF de ${qmin} a ${qmax} con ${p.encoder || "este codificador"}: 0 es pérdida cero (fichero enorme) y ${qmax} la peor calidad. Fuera de ese rango HandBrake lo rechaza.`,
-           `CRF from ${qmin} to ${qmax} with ${p.encoder || "this encoder"}: 0 is lossless (huge file) and ${qmax} the worst quality. Outside that range HandBrake rejects it.`))}">`
+           `${qn} de ${qmin} a ${qmax} con ${p.encoder || "este codificador"}: menor = mejor calidad y fichero más grande; ${qmax} es la peor. Fuera de ese rango HandBrake lo rechaza.`,
+           `${qn} from ${qmin} to ${qmax} with ${p.encoder || "this encoder"}: lower = better quality and bigger file; ${qmax} is the worst. Outside that range HandBrake rejects it.`))}">`
     : `<div class="dim small">${L(
-        `Este perfil va por bitrate (${p.bitrate ?? "?"} kbps), no por CRF: solo se pueden cambiar la velocidad y el nombre.`,
-        `This profile uses bitrate (${p.bitrate ?? "?"} kbps), not CRF: only speed and name can be changed.`)}</div>`;
+        "Este perfil va por bitrate, no por calidad constante: solo se pueden cambiar la velocidad y el nombre.",
+        "This profile uses bitrate, not constant quality: only speed and name can be changed.")}</div>`;
   const vel = velocidades.length
     ? `<select data-speed data-tip="${esc(L(
         "Menor = mejor calidad por bit y más lento. En SVT-AV1, 0 es el más lento y 13 el más rápido.",
@@ -1942,7 +1946,7 @@ function presetEditor(p) {
        </select>`
     : `<input data-speed type="text" value="${esc(p.speed || "")}" placeholder="${L("p. ej. slow", "e.g. slow")}">`;
   return `<div class="pledit" data-full="${esc(p.full)}">
-    <div class="pleditrow"><span>${L("Calidad (CRF)", "Quality (CRF)")}</span><div>${crf}</div></div>
+    <div class="pleditrow"><span>${qlabel}</span><div>${crf}</div></div>
     <div class="pleditrow"><span>${L("Velocidad", "Speed")}</span><div>${vel}</div></div>
     <div class="pleditrow"><span>${L("Nombre", "Name")}</span><div><input data-name type="text" value="${esc(nombre)}"></div></div>
     <div class="pleditfoot">
@@ -2050,8 +2054,8 @@ $("#presetslist").addEventListener("click", async (e) => {
       return;
     }
     if (q < lo || q > hi) {
-      toast(L(`El CRF va de ${lo} a ${hi} con este codificador.`,
-              `CRF goes from ${lo} to ${hi} with this encoder.`), "bad");
+      toast(L(`La calidad va de ${lo} a ${hi} con este codificador.`,
+              `Quality goes from ${lo} to ${hi} with this encoder.`), "bad");
       return;
     }
     body.quality = q;

@@ -416,12 +416,18 @@ próximas conversiones.
   más rápido), **x264/x265** de `ultrafast` a `placebo`, hardware (NVENC/QSV)
   de `fastest` a `slowest`. En la lista solo se ofrecen los válidos; uno
   incorrecto se rechaza con el motivo.
-- La **calidad** es el CRF y su rango también depende del codificador:
-  **SVT-AV1 y VP8/VP9: 0–63**; **x264/x265 y hardware (NVENC/QSV/VCE): 0–51**;
-  **VideoToolbox: 0–100**. El formulario no admite un valor fuera de rango y
-  tampoco lo deja vacío (vacío no se interpreta como 0, que sería pérdida
+- La **calidad** cambia de nombre y de escala según el codificador, y el
+  formulario lo refleja: **CRF** en SVT-AV1, x264/x265 y VP8/VP9 (0–63 o
+  0–51); **CQ** (constant quality) en NVENC y **ICQ** en QSV, ambos 0–51;
+  **VideoToolbox** 0–100; y el **VCN AV1 de AMD**, que va de 0 a 255 (su
+  perfil de fábrica usa 120). El formulario no admite un valor fuera de rango
+  y tampoco lo deja vacío (vacío no se interpreta como 0, que sería pérdida
   cero); el servidor lo vuelve a comprobar y el error dice el rango de ese
   codificador.
+- Los perfiles con **encoder de tarjeta** (NVENC, QSV, VCE, VideoToolbox) se
+  editan igual; solo hay que tener en cuenta que solo convierten en una máquina
+  que tenga esa GPU (el agente en Docker necesita `gpus: all` y
+  `nvidia-container-toolkit` en el host).
 - Si el perfil va por **bitrate** (no por CRF), el campo de calidad se
   deshabilita y solo se pueden cambiar velocidad y nombre.
 - El nombre nuevo no puede coincidir con uno de la GUI (HandBrake busca por
