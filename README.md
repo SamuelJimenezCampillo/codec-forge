@@ -36,7 +36,7 @@ más.
 
 ### Lo rápido (sin editar ficheros)
 
-    git clone <url-del-repositorio> codec-forge
+    git clone https://github.com/SamuelJimenezCampillo/codec-forge.git codec-forge
     cd codec-forge
     ln -s /ruta/a/tu/biblioteca ./biblioteca      # o cópiala ahí
     mkdir -p convertidos data
