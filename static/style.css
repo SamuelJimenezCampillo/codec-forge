@@ -318,8 +318,15 @@ body.browsing #folders .folder{cursor:progress}
   pointer-events:none;
 }
 
-/* tarjetas de la cola: la burbuja crece hacia la izquierda y sale por arriba */
-.tip-up[data-tip]:hover::after{top:auto;bottom:100%;margin:0 0 6px;left:auto;right:0}
+/* tarjetas de la cola: la burbuja ocupa el ancho de la tarjeta y sale por
+   arriba, así no se sale por ningún lado por mucho que el elemento esté a la
+   izquierda o la ventana sea estrecha */
+.job{position:relative}
+.job .tip-up[data-tip]{position:static}
+.job .tip-up[data-tip]:hover::after{
+  top:auto;bottom:100%;margin:0 0 8px;left:0;right:0;
+  width:auto;max-width:none;
+}
 
 /* ---------- migas de pan de Pendientes ---------- */
 .pcrumbs{padding:2px 18px 6px;font-size:12.5px;color:var(--dim);display:flex;gap:6px;flex-wrap:wrap;align-items:center}
