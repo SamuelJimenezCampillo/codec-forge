@@ -1434,8 +1434,8 @@ async function loadPerformance() {
       <td class="num dim">${r.samples}</td>
       <td class="num dim">${hace(r.last)}</td></tr>`).join("")}</tbody></table>
     <div class="dim small" style="margin-top:6px">${L(
-      "Entrada es la resolución del original y salida la del fichero convertido: el perfil recorta las bandas negras y ajusta al máximo que permite. Los clips de prueba son cine (2.35:1), por eso 1280×720 sale a 1220×544.",
-      "Input is the original resolution and output the converted file: the profile crops the black bars and fits its maximum. The test clips are widescreen (2.35:1), so 1280×720 comes out at 1220×544.")}</div>`;
+      "Entrada es la resolución del vídeo original y salida la del fichero convertido. Si no coinciden, lo más probable es que el original tuviera bandas negras y HandBrake las haya recortado.",
+      "Input is the source video resolution and output the converted file’s. If they differ, the most likely reason is that the source had black bars and HandBrake cropped them.")}</div>`;
 }
 
 function applyTheme(theme) {
