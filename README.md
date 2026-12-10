@@ -8,7 +8,46 @@ sustitución del original y cálculo de ahorro.
 - La UI lee de la caché, así que navegar es instantáneo aunque el NAS sea NFS.
 - Rescaneo incremental al arrancar y cada N horas (configurable en Ajustes).
 
-## Capturas
+## Índice
+
+- [Capturas](#capturas)
+- [Puesta en marcha](#puesta-en-marcha)
+  - [Lo rápido (sin editar ficheros)](#lo-rapido-sin-editar-ficheros)
+  - [Sin clonar nada (imagen publicada)](#sin-clonar-nada-imagen-publicada)
+  - [Con rutas propias](#con-rutas-propias)
+- [Ejemplos de docker-compose](#ejemplos-de-docker-compose)
+  - [1. El mínimo](#1-el-minimo)
+  - [2. Con avisos, Jellyfin y token de agentes](#2-con-avisos-jellyfin-y-token-de-agentes)
+  - [3. Con un .env al lado (sin repetir valores)](#3-con-un-env-al-lado-sin-repetir-valores)
+  - [4. Agente en otra máquina](#4-agente-en-otra-maquina)
+  - [5. Con GPU](#5-con-gpu)
+- [Ajustes (en la web) e idiomas](#ajustes-e-idiomas)
+- [Qué muestra](#que-muestra)
+- [Variables de entorno](#variables-de-entorno)
+- [Conversión a AV1 / H.265 con HandBrake](#conversion-av1-h265)
+- [Importar perfiles de HandBrake](#importar-perfiles-de-handbrake)
+  - [Cambiar el CRF y la velocidad de un perfil](#cambiar-el-crf-y-la-velocidad-de-un-perfil)
+- [Verificación de cada conversión](#verificacion-de-cada-conversion)
+- [Sustituir el original (con tu aprobación)](#sustituir-el-original)
+  - [Sustituir varios a la vez](#sustituir-varios-a-la-vez)
+- [Vista «Pendientes»](#vista-pendientes)
+  - [Navegación](#navegacion)
+  - [Alcances](#alcances)
+  - [Estimaciones](#estimaciones)
+  - [Prueba de velocidad a 720p, 1080p y 4K](#prueba-de-velocidad)
+- [Pausa automática si Jellyfin transcodifica](#pausa-automatica-jellyfin)
+- [Bot de Telegram (avisos y comandos)](#bot-de-telegram)
+  - [Comando /status](#comando-status)
+  - [Comando /sustituir](#comando-sustituir)
+- [Convertir en otra máquina (agente)](#convertir-en-otra-maquina)
+- [Copia de seguridad y actualización](#copia-de-seguridad)
+- [Seguridad](#seguridad)
+- [Problemas frecuentes](#problemas-frecuentes)
+- [Pruebas](#pruebas)
+- [Licencia](#licencia)
+- [Notas](#notas)
+
+## Capturas <a id="capturas"></a>
 
 Biblioteca, con el codec, la resolución y el tamaño de cada fichero:
 
@@ -28,13 +67,13 @@ usada y la resolución real de entrada y salida:
 
 ![Estimaciones](docs/screenshots/estimaciones.png)
 
-## Puesta en marcha
+## Puesta en marcha <a id="puesta-en-marcha"></a>
 
 Requisitos: Docker con Compose y una biblioteca de vídeo en el host (local o NFS
 montado). HandBrake y ffprobe van dentro de la imagen: no hay que instalar nada
 más.
 
-### Lo rápido (sin editar ficheros)
+### Lo rápido (sin editar ficheros) <a id="lo-rapido-sin-editar-ficheros"></a>
 
     git clone https://github.com/SamuelJimenezCampillo/codec-forge.git codec-forge
     cd codec-forge
@@ -47,7 +86,7 @@ Abrir `http://IP-DEL-SERVIDOR:8099`. Todo lo demás —idioma, audio, Jellyfin,
 avisos de Telegram, acceso con contraseña— se configura en **Ajustes** y se
 guarda en `./data`.
 
-### Sin clonar nada (imagen publicada)
+### Sin clonar nada (imagen publicada) <a id="sin-clonar-nada-imagen-publicada"></a>
 
 Si no quieres el código en tu equipo, basta con un fichero:
 
@@ -63,7 +102,7 @@ La imagen (`ghcr.io/samueljimenezcampillo/codec-forge`) se publica en cada
 versión para `amd64` y `arm64`. Por defecto baja `latest`; para fijar una
 versión, `TAG=1.0.0 docker compose up -d`.
 
-### Con rutas propias
+### Con rutas propias <a id="con-rutas-propias"></a>
 
     cp docker-compose.example.yml docker-compose.yml
     cp .env.example .env          # ajusta LIBRARY_PATH, OUTPUT_PATH, PRESETS_DIR…
@@ -78,13 +117,13 @@ HandBrake se monta **en solo lectura** en `/presets`.
 Si prefieres escribir el compose tú, abajo están los ejemplos completos:
 [Ejemplos de docker-compose](#ejemplos-de-docker-compose).
 
-## Ejemplos de docker-compose
+## Ejemplos de docker-compose <a id="ejemplos-de-docker-compose"></a>
 
 El fichero oficial ya está hecho (`docker-compose.image.yml`), pero esto es lo
 mismo escrito a mano, por si prefieres adaptarlo o saber qué hace cada línea.
 Se guarda como `docker-compose.yml` y se arranca con `docker compose up -d`.
 
-### 1. El mínimo
+### 1. El mínimo <a id="1-el-minimo"></a>
 
     services:
       codec-forge:
@@ -119,7 +158,7 @@ Dos cosas que se atragantan si no se saben:
   `root` y Jellyfin puede no poder escribir al lado. Se sacan con `id -u` y
   `id -g` en el equipo.
 
-### 2. Con avisos, Jellyfin y token de agentes
+### 2. Con avisos, Jellyfin y token de agentes <a id="2-con-avisos-jellyfin-y-token-de-agentes"></a>
 
 Las mismas líneas más las opcionales:
 
@@ -158,7 +197,7 @@ Las mismas líneas más las opcionales:
 Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
 (como antes de la 1.0).
 
-### 3. Con un `.env` al lado (sin repetir valores)
+### 3. Con un `.env` al lado (sin repetir valores) <a id="3-con-un-env-al-lado-sin-repetir-valores"></a>
 
 `docker-compose.yml`:
 
@@ -199,7 +238,7 @@ Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
 Con `env_file` los valores llegan tal cual al contenedor y las rutas del host se
 interpolan en los volúmenes.
 
-### 4. Agente en otra máquina
+### 4. Agente en otra máquina <a id="4-agente-en-otra-maquina"></a>
 
 Va aparte y no abre puertos: pide trabajo al servidor.
 
@@ -225,7 +264,7 @@ Las rutas de dentro tienen que ser las mismas que en el servidor (`/media` y
 `/output`), porque el comando de HandBrake que llega usa esas rutas. El agente se
 descarga el `presets.json` efectivo del servidor.
 
-### 5. Con GPU
+### 5. Con GPU <a id="5-con-gpu"></a>
 
 El perfil de HandBrake tiene que usar el codificador por hardware (NVENC o QSV);
 además hay que pasarle el dispositivo al contenedor:
@@ -327,7 +366,7 @@ En cualquiera de los dos casos el **perfil de HandBrake** tiene que ser de los d
 hardware (`Hardware/… NVENC` o `Hardware/… QSV`): con un perfil por software el
 dispositivo da igual, se sigue usando el procesador.
 
-## Ajustes (en la web) e idiomas
+## Ajustes (en la web) e idiomas <a id="ajustes-e-idiomas"></a>
 
 La pestaña **Ajustes** guarda en la base de datos todo lo que no viene del perfil
 de HandBrake, sin tocar el compose:
@@ -374,7 +413,7 @@ de HandBrake, sin tocar el compose:
 Los ajustes se aplican al instante en los trabajos nuevos; los que ya están en
 cola conservan el comando con el que se crearon.
 
-## Qué muestra
+## Qué muestra <a id="que-muestra"></a>
 
 - Navegación por carpetas (clic en las tarjetas), breadcrumb para volver.
 - Filtro por codec (chips con nº de archivos y GB) — multi-selección.
@@ -388,7 +427,7 @@ cola conservan el comando con el que se crearon.
   las carpetas siguen ahí para entrar. Solo aparece en la pestaña Biblioteca:
   en las demás no sirve de nada y se oculta (igual que el buscador).
 
-## Variables de entorno
+## Variables de entorno <a id="variables-de-entorno"></a>
 
 | Variable | Default | Descripción |
 |---|---|---|
@@ -406,7 +445,7 @@ cola conservan el comando con el que se crearon.
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Avisos de conversiones |
 | `PUBLIC_URL` | — | Base para los enlaces de los avisos |
 
-## Conversión a AV1 / H.265 con HandBrake
+## Conversión a AV1 / H.265 con HandBrake <a id="conversion-av1-h265"></a>
 
 En la tabla, marca ficheros con el checkbox (o "seleccionar los visibles" en la
 cabecera), elige un perfil en la barra inferior y pulsa **Convertir**. Los
@@ -424,7 +463,7 @@ trabajos van a la pestaña **Cola**, que muestra progreso, fps, ETA y log.
 - Si el contenedor se reinicia a mitad, el trabajo queda como "error" y se puede
   reintentar (el fichero parcial se borra al cancelar).
 
-## Importar perfiles de HandBrake
+## Importar perfiles de HandBrake <a id="importar-perfiles-de-handbrake"></a>
 
 Botón **Perfiles** en la cabecera: lista los perfiles disponibles, permite
 descargar el `presets.json` efectivo e importar otro exportado desde la GUI de
@@ -446,7 +485,7 @@ abre el panel y lo importa—.
   traen nombre o codificador se omiten y se avisa.
 - **Quitar los importados** borra solo los importados.
 
-### Cambiar el CRF y la velocidad de un perfil
+### Cambiar el CRF y la velocidad de un perfil <a id="cambiar-el-crf-y-la-velocidad-de-un-perfil"></a>
 
 Cada fila del panel tiene **Editar**: abre un formulario con la **calidad
 (CRF)**, la **velocidad** y el **nombre**. Al guardar queda aplicado para las
@@ -487,7 +526,7 @@ próximas conversiones.
   estimaciones de tiempo y peso seguirán saliendo pero mezclarán los ajustes
   antiguos y los nuevos.
 
-## Verificación de cada conversión
+## Verificación de cada conversión <a id="verificacion-de-cada-conversion"></a>
 
 Al terminar, el job se comprueba solo y muestra **✓ verificado** o **⚠ revisar**
 (clic para ver el detalle):
@@ -513,7 +552,7 @@ el mismo canal). En este servidor, si hay una conversión en curso el análisis
 queda en cola y se hace al terminar, en vez de rechazarse. Los agentes necesitan
 `ffmpeg` (ya va en `Dockerfile.worker`).
 
-## Sustituir el original (con tu aprobación)
+## Sustituir el original (con tu aprobación) <a id="sustituir-el-original"></a>
 
 Solo aparece en trabajos **terminados y verificados**. Al pulsarlo:
 
@@ -526,7 +565,7 @@ Nada se sustituye automáticamente: es siempre un clic tuyo con confirmación.
 También se puede hacer desde el móvil con el comando `/sustituir` del bot (ver
 «Bot de Telegram»), con el mismo paso de confirmación.
 
-### Sustituir varios a la vez
+### Sustituir varios a la vez <a id="sustituir-varios-a-la-vez"></a>
 
 En la cola, cada tarjeta tiene una casilla. Al marcar una o varias aparece la
 barra de selección con **Sustituir N originales** y **Quitar N de la cola**.
@@ -551,7 +590,7 @@ marca o desmarca todas de una vez.
 - **Quitar en lote** solo borra entradas de la cola (no toca ningún fichero de
   la biblioteca) y nunca quita trabajos que estén en cola o convirtiendo.
 
-## Vista «Pendientes»
+## Vista «Pendientes» <a id="vista-pendientes"></a>
 
 Pendientes **solo informa**: dice qué falta por convertir, cuánto pesa y qué se
 ahorraría. Para convertir se usa la biblioteca (seleccionar ficheros o
@@ -571,14 +610,14 @@ Debajo de la descripción aparece una **comparativa** con las dos estimaciones
 para el mismo conjunto de ficheros (archivos, horas y ahorro con AV1 y con
 H.265), para decidir sin ir cambiando el selector.
 
-### Navegación
+### Navegación <a id="navegacion"></a>
 
 La tabla lista las carpetas del nivel actual. Se entra pinchando en el nombre y
 se sube con las migas de pan de arriba (`‹ subir · Todo › Series › …`). En una
 carpeta sin subcarpetas se muestra una fila «(esta carpeta)» con sus totales.
 La ruta es la misma que la de la biblioteca, así que al volver estarás ahí.
 
-### Alcances
+### Alcances <a id="alcances"></a>
 
 - **H.264 y otros → destino**: lo que no está en AV1/H.265 (el objetivo principal).
 - **H.265 → AV1**: recompresión de lo que ya es el otro codec moderno; ahorra
@@ -588,7 +627,7 @@ La ruta es la misma que la de la biblioteca, así que al volver estarás ahí.
 
 Cada fila muestra archivos, GB, horas estimadas y GB de ahorro.
 
-### Estimaciones
+### Estimaciones <a id="estimaciones"></a>
 
 Salen de tus conversiones reales: la **velocidad** se mide por máquina y perfil
 (si ese perfil aún no tiene muestras en esa máquina, se usan las de la máquina;
@@ -628,7 +667,7 @@ estado —en cola, esperando a que la máquina acabe otro trabajo, convirtiendo 
 su porcentaje, o hecha con los fps y el tamaño— para que se vea que está
 trabajando aunque tarde.
 
-### Prueba de velocidad a 720p, 1080p y 4K
+### Prueba de velocidad a 720p, 1080p y 4K <a id="prueba-de-velocidad"></a>
 
 Para no esperar a que termine una conversión larga, en **Ajustes → Estimaciones**
 hay un botón que mide una máquina al momento: convierte el mismo clip **en las
@@ -661,7 +700,7 @@ tres resoluciones** y deja una muestra de cada una.
   la combinación de máquina y perfil elegida.
 - Ocupa la máquina: si está convirtiendo, las pruebas esperan su turno.
 
-## Pausa automática si Jellyfin transcodifica
+## Pausa automática si Jellyfin transcodifica <a id="pausa-automatica-jellyfin"></a>
 
 Dos modos, en este orden:
 
@@ -695,7 +734,7 @@ pausa manual usa el mismo mecanismo (`SIGSTOP`), así que tampoco pierde progres
 Si Jellyfin está transcodificando no deja reanudar (el aviso lo explica); en
 cuanto termine, se reanuda solo. Cancelar funciona también en pausa.
 
-## Bot de Telegram (avisos y comandos)
+## Bot de Telegram (avisos y comandos) <a id="bot-de-telegram"></a>
 
 El bot hace dos cosas: **manda avisos** de lo que pasa y **contesta a dos
 comandos** en el chat: `/status` (estado de la cola) y `/sustituir` (poner las
@@ -728,7 +767,7 @@ añadir al final la línea de calidad: `🎚️ Calidad (SSIM) 0.9871`, o
 Ajustes. No llega un segundo mensaje: se reescribe el que ya tenías, así que no
 se duplica el aviso.
 
-### Comando `/status`
+### Comando `/status` <a id="comando-status"></a>
 
 Escribe **`/status`** (o `/estado`, o `/cola`) en el chat y contesta con el
 estado de la cola:
@@ -741,7 +780,7 @@ estado de la cola:
   medidas todavía lo dice en vez de inventar la cifra;
 - si la cola está **en pausa** (a mano o porque Jellyfin está transcodificando).
 
-### Comando `/sustituir`
+### Comando `/sustituir` <a id="comando-sustituir"></a>
 
 Para dejar las conversiones en el sitio del original desde el móvil, sin abrir la
 web. Escribe **`/sustituir`** y sale la lista de trabajos **terminados,
@@ -769,7 +808,7 @@ poco que hay (y `setMyCommands` deja la lista en Telegram para el autocompletado
 y el botón de menú; si acabas de actualizar, cierra y abre el chat para que el
 cliente la refresque).
 
-## Convertir en otra máquina (agente)
+## Convertir en otra máquina (agente) <a id="convertir-en-otra-maquina"></a>
 
 El servidor puede repartir trabajos a otras máquinas que tengan la biblioteca
 montada. El agente no abre puertos: pide trabajo cada `WORKER_POLL` segundos.
@@ -822,7 +861,7 @@ Tres detalles que cuestan tiempo si no se saben:
 Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
 (`gpus: all` con NVIDIA, o `/dev/dri` con Intel).
 
-## Copia de seguridad y actualización
+## Copia de seguridad y actualización <a id="copia-de-seguridad"></a>
 
 Todo el estado vive en `data/` (la base `library.db` con la biblioteca escaneada,
 ajustes, cola y medidas) y en `presets/` (los perfiles que importaste). Copia esas
@@ -833,7 +872,7 @@ Para actualizar: copia `data/`, baja la versión nueva y `docker compose up -d
 conversiones en marcha, `up -d` las corta: espera a que la cola esté vacía o
 reinicia solo la app (ver «Convertir en otra máquina»).
 
-## Seguridad
+## Seguridad <a id="seguridad"></a>
 
 Por defecto la app **no pide acceso**: está pensada para una red de confianza.
 En **Ajustes → Acceso** puedes activar usuario y contraseña (guarda la clave con
@@ -853,7 +892,7 @@ Aun así, para exponerla fuera de tu LAN es mejor un proxy con autenticación o 
 VPN, y no publiques el puerto directamente en Internet. El `.env` contiene el
 token del bot: no lo subas al repositorio (ya está en `.gitignore`).
 
-## Problemas frecuentes
+## Problemas frecuentes <a id="problemas-frecuentes"></a>
 
 **El agente no aparece o la cola no avanza.** Mira `docker logs
 codec-forge-worker` en esa máquina. Casi siempre es una de estas: `/media` está
@@ -913,7 +952,7 @@ Pon el mismo en los dos y reinicia el agente.
 quedarse sin sesiones: hace falta la tarea que mantiene una viva (ver
 «Convertir en otra máquina»).
 
-## Pruebas
+## Pruebas <a id="pruebas"></a>
 
 ```sh
 ./tests/run.sh
@@ -932,11 +971,11 @@ flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
 chat ajeno). Ahora mismo son **138 pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura.
 
-## Licencia
+## Licencia <a id="licencia"></a>
 
 MIT. Ver `LICENSE`.
 
-## Notas
+## Notas <a id="notas"></a>
 
 - El escaneo y la navegación usan `/media` montado `:ro`. La única escritura
   posible en la biblioteca es la sustitución aprobada (`/library`), que deja
