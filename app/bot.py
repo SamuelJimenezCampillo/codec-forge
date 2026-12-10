@@ -152,6 +152,29 @@ def status_text(listado=None, estado=None):
     return "\n".join(lineas)
 
 
+def _comandos():
+    """Lista que Telegram usa para el autocompletado y el menú."""
+    return [
+        {"command": "status",
+         "description": jobs._T("Estado de la cola: qué convierte y cuánto queda",
+                                "Queue status: what is encoding and what is left")},
+        {"command": "ayuda",
+         "description": jobs._T("Qué comandos tiene el bot",
+                                "Which commands the bot has")},
+    ]
+
+
+def registrar_comandos():
+    """Publica la lista en Telegram (setMyCommands). Sin ella, el cliente no
+    autocompleta ni enseña el menú de comandos."""
+    try:
+        _api("setMyCommands", {"commands": json.dumps(_comandos())}, timeout=15)
+        return True
+    except Exception as e:  # noqa: BLE001
+        _log("no pude registrar los comandos:", type(e).__name__)
+        return False
+
+
 def _ayuda():
     return _T(
         "<b>Codec Forge</b>\n\nComandos:\n"
@@ -186,6 +209,7 @@ def _loop():
             _OFFSET["v"] = up["update_id"] + 1
     except Exception:  # noqa: BLE001
         pass
+    registrar_comandos()
     _log("escuchando comandos (/status)")
     while True:
         try:

@@ -717,6 +717,10 @@ y contesta con el estado de la cola:
   medidas todavía lo dice en vez de inventar la cifra;
 - si la cola está **en pausa** (a mano o porque Jellyfin está transcodificando).
 
+Los comandos se registran con `setMyCommands` al arrancar, así que Telegram los
+**autocompleta** al escribir «/» y enseña el botón de menú (si acabas de
+actualizar, cierra y abre el chat para que el cliente refresque la lista).
+
 Solo contesta al chat de `TELEGRAM_CHAT_ID`: un mensaje de otro chat se ignora.
 El bot no abre puertos, pregunta él a Telegram (`getUpdates`), y al arrancar se
 salta los mensajes viejos que hubiera sin leer. `/start` y `/help` explican lo
