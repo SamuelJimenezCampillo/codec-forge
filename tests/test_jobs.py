@@ -3,6 +3,7 @@ pero en directorios temporales: nunca toca la biblioteca)."""
 import os
 import shutil
 import sqlite3
+import threading
 import time
 import unittest
 from unittest import mock
@@ -681,6 +682,53 @@ class TestAvisoConComprobaciones(Base):
         self.assertNotIn("<cosas>", txt)
 
 
+class TestPreparadoEnSegundoPlano(Base):
+    """La prueba de velocidad vuelve en seguida y va contando lo que descarga."""
+
+    def test_vuelve_ya_y_ensena_el_avance(self):
+        clip = self.write(os.path.join(OUT, ".benchmark", "clip.mp4"), b"x" * 4096)
+        sigue = threading.Event()
+        llamadas = []
+
+        def lento(url, urls=None, progress=None):
+            llamadas.append(url)
+            if progress:
+                progress(5_000_000, 20_000_000)
+            sigue.wait(3)
+            return clip
+
+        with mock.patch.object(jobs, "ensure_bench_clip", lento), \
+             mock.patch.object(jobs, "_probe_duration", lambda p: 30.0), \
+             mock.patch.object(jobs, "bench_urls",
+                               lambda codec="h264": ["http://x/a-720p.mp4",
+                                                     "http://x/b-1080p.mp4"]):
+            ids = jobs.start_benchmark("local", PRESET, ["h264"])
+            self.assertEqual(ids, [])                    # no espera a descargar
+            for _ in range(40):                          # deja que arranque el hilo
+                if (jobs.bench_preparing() or {}).get("phase") == "download":
+                    break
+                time.sleep(0.05)
+            prep = jobs.bench_preparing()
+            self.assertIsNotNone(prep)
+            self.assertFalse(prep.get("finished"))
+            self.assertEqual(prep.get("phase"), "download")
+            self.assertEqual(prep.get("bytes"), 5_000_000)
+            self.assertEqual(prep.get("total"), 2)
+            self.assertEqual(prep.get("index"), 1)
+            self.assertEqual(prep.get("label"), "720p")
+            sigue.set()
+            for _ in range(80):
+                if (jobs.bench_preparing() or {}).get("finished"):
+                    break
+                time.sleep(0.05)
+        fin = jobs.bench_preparing()
+        self.assertTrue(fin.get("finished"), fin)
+        self.assertEqual(fin.get("phase"), "done")
+        self.assertEqual(len(fin.get("ids") or []), 2)
+        self.assertEqual(len(llamadas), 2)
+        jobs._BENCH_PREP["v"] = None
+
+
 class TestSsimEnElAviso(Base):
     """La calidad entra en el mismo mensaje de «conversión terminada»."""
 
@@ -790,7 +838,7 @@ class TestPruebasDeVelocidad(Base):
                                return_value=[{"full": PRESET, "name": "AV1 Prueba"}]), \
              mock.patch.object(jobs, "ensure_bench_clip", return_value=clip), \
              mock.patch.object(jobs, "_probe_duration", return_value=10.0):
-            ids = jobs.start_benchmark("pcsamuel", PRESET, ["h264", "h265"])
+            ids = jobs.start_benchmark("pcsamuel", PRESET, ["h264", "h265"], wait=True)
         self.assertEqual(len(ids), 6)                       # 3 resoluciones × 2 codecs
         filas = [dict(r) for r in self.conn.execute(
             "SELECT * FROM jobs WHERE kind = 'bench'")]

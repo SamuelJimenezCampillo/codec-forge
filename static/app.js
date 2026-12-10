@@ -1815,8 +1815,8 @@ async function runBenchmark() {
     return;
   }
   if (prog) prog.innerHTML = `<div class="dim small">${L(
-    `Descargando los vídeos de prueba y preparando los trabajos en ${nombre}… (la primera vez tarda un poco)`,
-    `Downloading the test videos and preparing the jobs on ${nombre}… (takes a while the first time)`)}</div>`;
+    `Empezando la prueba en ${nombre}…`,
+    `Starting the test on ${nombre}…`)}</div>`;
   const r = await fetch("/api/benchmark", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ worker, preset, codecs }),
@@ -1839,6 +1839,42 @@ async function benchTick(worker, presetNombre) {
     let st = {};
     try { st = await (await fetch("/api/benchmark/status")).json(); } catch (e) { /* reintenta */ }
     const items = (st.items || []).filter((x) => (x.worker || "local") === worker);
+    const prep = st.preparing;
+    // mientras se descargan y cortan los clips no hay trabajos todavía: se
+    // enseña qué vídeo va y cuánto lleva, en vez de una pantalla en blanco
+    if (prep && !prep.finished) {
+      const etiqueta = (prep.label || "") + (prep.codec
+        ? ` · ${prep.codec === "h265" ? "H.265" : "H.264"}` : "");
+      let cabecera, texto = "", pct = 0;
+      if (prep.phase === "download") {
+        cabecera = L(`Preparando vídeo ${prep.index || 1} de ${prep.total || 3}`,
+                     `Preparing video ${prep.index || 1} of ${prep.total || 3}`);
+        pct = prep.size ? Math.min(100, Math.round((prep.bytes / prep.size) * 100)) : 0;
+        texto = prep.size
+          ? `${pct} % · ${fmtSize(prep.bytes)} / ${fmtSize(prep.size)}`
+          : `${fmtSize(prep.bytes)} ${L("descargados", "downloaded")}`;
+      } else if (prep.phase === "queue") {
+        cabecera = L(`Vídeos listos: encolando las pruebas en ${nombre}`,
+                     `Videos ready: queueing the tests on ${nombre}`);
+        texto = L("encolando…", "queueing…");
+      } else {
+        cabecera = L(`Preparando la prueba en ${nombre}`, `Preparing the test on ${nombre}`);
+        texto = L("empezando…", "starting…");
+      }
+      caja.innerHTML = `<div class="dim small bhead">${esc(cabecera)}`
+        + (etiqueta ? ` · ${esc(etiqueta)}` : "") + `</div>
+        <div class="bprog"><span class="bres">${L("vídeo de prueba", "test video")}</span>
+        <span class="bbar">${prep.size
+          ? `<i style="width:${pct}%"></i>`
+          : `<i class="indet"></i>`}</span>
+        <span class="bpct">${esc(texto)}</span></div>`;
+      benchTimer = setTimeout(paso, 1500);
+      return;
+    }
+    if (prep && prep.finished && prep.phase === "error") {
+      caja.innerHTML = `<div class="bpct bad">${esc(prep.error || L("No se pudo preparar", "Could not prepare"))}</div>`;
+      return;
+    }
     if (!items.length) {
       caja.innerHTML = `<div class="dim small">${L("Empezando…", "Starting…")}</div>`;
       benchTimer = setTimeout(paso, 2000);
@@ -1891,7 +1927,8 @@ async function syncBench() {
   let st = {};
   try { st = await (await fetch("/api/benchmark/status")).json(); } catch (e) { return; }
   const activos = (st.items || []).filter((x) => ["queued", "running"].includes(x.status));
-  if (!activos.length || !$("#benchprog")) return;
+  const preparando = st.preparing && !st.preparing.finished;
+  if ((!activos.length && !preparando) || !$("#benchprog")) return;
   clearTimeout(benchTimer);
   benchTick(activos[0].worker || "local", null);
 }

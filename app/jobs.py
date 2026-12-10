@@ -2455,27 +2455,50 @@ def bench_clip_path(url):
     return os.path.join(BENCH_DIR, f"{tag}-{name}")
 
 
-def _download(url, path):
+def _download(url, path, progress=None):
+    """Baja el fichero entero avisando del avance (bytes, total)."""
     tmp = path + ".part"
     req = urllib.request.Request(url, headers={"User-Agent": "CodecForge"})
     with urllib.request.urlopen(req, timeout=300) as r, open(tmp, "wb") as fh:
-        shutil.copyfileobj(r, fh)
+        total = int(r.headers.get("Content-Length") or 0)
+        hecho = 0
+        while True:
+            trozo = r.read(1 << 20)
+            if not trozo:
+                break
+            fh.write(trozo)
+            hecho += len(trozo)
+            if progress:
+                progress(hecho, total)
     os.replace(tmp, path)
 
 
 BENCH_SECONDS = 30
 
 
-def _fetch_cut(url, path, seconds=BENCH_SECONDS):
+def _fetch_cut(url, path, seconds=BENCH_SECONDS, progress=None):
     """Baja solo los primeros segundos con -c copy (sin recodificar): un 4K de
-    10 minutos se queda en ~10 MB en vez de 670."""
+    10 minutos se queda en ~10 MB en vez de 670.
+
+    ffmpeg no informa del avance por stdout, pero va escribiendo el .part: se
+    mira su tamaño mientras corre para que la web enseñe algo.
+    """
     tmp = path + ".part.mp4"
-    subprocess.run(["ffmpeg", "-v", "error", "-ss", "0", "-t", str(seconds),
-                    "-i", url, "-c", "copy", "-y", tmp], check=True, timeout=900)
+    proc = subprocess.Popen(["ffmpeg", "-v", "error", "-ss", "0", "-t", str(seconds),
+                             "-i", url, "-c", "copy", "-y", tmp])
+    while proc.poll() is None:
+        if progress:
+            try:
+                progress(os.path.getsize(tmp), 0)
+            except OSError:
+                pass
+        time.sleep(0.5)
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, "ffmpeg")
     os.replace(tmp, path)
 
 
-def ensure_bench_clip(url, urls=None):
+def ensure_bench_clip(url, urls=None, progress=None):
     """Deja el vídeo de prueba en disco y devuelve su ruta (se baja una vez)."""
     path = bench_clip_path(url)
     try:
@@ -2485,9 +2508,9 @@ def ensure_bench_clip(url, urls=None):
         pass
     os.makedirs(BENCH_DIR, exist_ok=True)
     try:
-        _fetch_cut(url, path)
+        _fetch_cut(url, path, progress=progress)
     except Exception:  # noqa: BLE001
-        _download(url, path)          # servidores que no admiten cortes
+        _download(url, path, progress=progress)   # servidores que no admiten cortes
     return path
 
 
@@ -2495,31 +2518,54 @@ BENCH_CODECS = ("h264", "h265")
 BENCH_CODEC_NAMES = {"h264": "H.264", "h265": "H.265"}
 
 
-def start_benchmark(worker, preset, codecs=None):
-    """Encola conversiones cortas para medir velocidad y ratio.
+# Estado del preparado (descarga y corte de los clips), para que la web pueda
+# enseñar qué está pasando mientras tanto.
+_BENCH_PREP = {"v": None}
 
-    Por cada codec de origen marcado (H.264 y/o H.265) se prepara un clip por
-    resolución —720p, 1080p y 4K— desde la lista de vídeos de prueba de ESE
-    codec. Los dos se comportan igual: se descargan y se cortan a 30 s, y cada
-    muestra queda etiquetada con su codec de origen.
-    """
-    presets = {p["full"]: p for p in load_presets()}
-    if preset not in presets:
-        raise ValueError("perfil desconocido")
-    pedidos = [c for c in (codecs or ["h264"]) if c in BENCH_CODECS] or ["h264"]
-    worker = worker or LOCAL_WORKER
 
-    # los clips se descargan y cortan ANTES de tocar la base: el de 4K tarda y
-    # con una transacción abierta se bloqueaba a los agentes
-    prepared = []          # (codec, etiqueta, ruta, tamaño, duración)
+def _prep(**kw):
+    actual = dict(_BENCH_PREP["v"] or {})
+    actual.update(kw)
+    _BENCH_PREP["v"] = actual
+    return actual
+
+
+def bench_preparing():
+    """Lo que está haciendo la preparación de la prueba, o None."""
+    return _BENCH_PREP["v"]
+
+
+def _bench_plan(pedidos):
+    """[(codec, etiqueta, url)] por resolución, validando que haya vídeos."""
+    plan = []
     for codec in pedidos:
         urls = bench_urls(codec)
         if not urls:
             raise ValueError(f"no hay vídeos de prueba {BENCH_CODEC_NAMES[codec]}")
         for idx, url in enumerate(urls):
-            path = ensure_bench_clip(url, urls)
-            prepared.append((codec, bench_label(idx), path,
-                             os.path.getsize(path), _probe_duration(path)))
+            plan.append((codec, bench_label(idx), url))
+    return plan
+
+
+def _bench_run(worker, preset, pedidos):
+    """Descarga los clips (avisando), crea los trabajos y devuelve sus ids."""
+    plan = _bench_plan(pedidos)
+    presets = {p["full"]: p for p in load_presets()}
+    hoja = (presets.get(preset) or {}).get("name") or preset.split("/")[-1]
+    total = len(plan)
+    prepared = []          # (codec, etiqueta, ruta, tamaño, duración)
+    for n, (codec, etiqueta, url) in enumerate(plan, start=1):
+        _prep(index=n, total=total, codec=codec, label=etiqueta,
+              phase="download", bytes=0, size=0)
+
+        def avance(hecho, tam, _n=n, _c=codec, _e=etiqueta):
+            _prep(index=_n, codec=_c, label=_e, bytes=int(hecho or 0),
+                  size=int(tam or 0))
+
+        path = ensure_bench_clip(url, progress=avance)
+        prepared.append((codec, etiqueta, path,
+                         os.path.getsize(path), _probe_duration(path)))
+    _prep(phase="queue", bytes=0)
 
     conn = db.connect()
     ids = []
@@ -2536,7 +2582,7 @@ def start_benchmark(worker, preset, codecs=None):
                 "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full, status,"
                 " created, worker, kind, progress) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (path, f".benchmark/prueba-{codec}-{etiqueta}", nombre,
-                 size, dur, presets[preset]["name"], preset, "queued",
+                 size, dur, hoja, preset, "queued",
                  time.time(), worker, "bench", 0.0))
             ids.append(cur.lastrowid)
         conn.commit()
@@ -2545,6 +2591,48 @@ def start_benchmark(worker, preset, codecs=None):
     if worker == LOCAL_WORKER:
         start_worker()
     return ids
+
+
+def _bench_lanzar(worker, preset, pedidos):
+    """Hilo del preparado: ejecuta _bench_run y deja el estado para la web."""
+    try:
+        ids = _bench_run(worker, preset, pedidos)
+        _prep(phase="done", finished=True, ids=ids, bytes=0)
+    except Exception as e:  # noqa: BLE001
+        _prep(phase="error", finished=True, error=f"{type(e).__name__}: {e}"[:200])
+
+
+def start_benchmark(worker, preset, codecs=None, wait=False):
+    """Encola conversiones cortas para medir velocidad y ratio.
+
+    Por cada codec de origen marcado (H.264 y/o H.265) se prepara un clip por
+    resolución —720p, 1080p y 4K— desde la lista de vídeos de prueba de ESE
+    codec. Los dos se comportan igual: se descargan y se cortan a 30 s, y cada
+    muestra queda etiquetada con su codec de origen.
+
+    Por defecto vuelve en seguida y trabaja en un hilo (descargar el 4K de
+    H.265 son ~150 MB): el avance se consulta con `bench_preparing()`.
+    Con `wait=True` lo hace todo antes de volver (lo usan las pruebas).
+    """
+    presets = {p["full"]: p for p in load_presets()}
+    if preset not in presets:
+        raise ValueError("perfil desconocido")
+    pedidos = [c for c in (codecs or ["h264"]) if c in BENCH_CODECS] or ["h264"]
+    worker = worker or LOCAL_WORKER
+    _bench_plan(pedidos)             # valida que haya vídeos, aquí y no en el hilo
+
+    if wait:
+        _prep(worker=worker, preset=preset, phase="start", index=0, total=0,
+              bytes=0, size=0, error=None, finished=False, started=time.time())
+        try:
+            return _bench_run(worker, preset, pedidos)
+        finally:
+            _BENCH_PREP["v"] = None
+    _prep(worker=worker, preset=preset, phase="start", index=0, total=0, bytes=0,
+          size=0, error=None, finished=False, started=time.time())
+    threading.Thread(target=_bench_lanzar, args=(worker, preset, pedidos),
+                     daemon=True, name="bench-prep").start()
+    return []
 
 
 def _bench_label_of(name):

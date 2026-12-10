@@ -251,11 +251,11 @@ class TestBenchmark(Base):
         with open(clip, "wb") as fh:
             fh.write(b"0" * 1024)
         orig = (jobs.ensure_bench_clip, jobs._probe_duration, jobs.bench_urls)
-        jobs.ensure_bench_clip = lambda url, urls=None: clip
+        jobs.ensure_bench_clip = lambda url, urls=None, progress=None: clip
         jobs._probe_duration = lambda _p: 52.2
         jobs.bench_urls = lambda codec="h264": ["http://x/a-720p.mp4", "http://x/b-1080p.mp4", "auto"]
         try:
-            ids = jobs.start_benchmark("pcsamuel", PRESET)
+            ids = jobs.start_benchmark("pcsamuel", PRESET, wait=True)
         finally:
             jobs.ensure_bench_clip, jobs._probe_duration, jobs.bench_urls = orig
         self.assertEqual(len(ids), 3)          # una prueba por resolución
@@ -267,11 +267,11 @@ class TestBenchmark(Base):
         # no aparece en la cola de la web
         self.assertFalse(set(ids) & {j["id"] for j in jobs.list_jobs()})
         # una nueva tanda sustituye a la anterior
-        jobs.ensure_bench_clip = lambda url, urls=None: clip
+        jobs.ensure_bench_clip = lambda url, urls=None, progress=None: clip
         jobs._probe_duration = lambda _p: 52.2
         jobs.bench_urls = lambda codec="h264": ["http://x/a-720p.mp4"]
         try:
-            ids2 = jobs.start_benchmark("local", PRESET)
+            ids2 = jobs.start_benchmark("local", PRESET, wait=True)
         finally:
             jobs.ensure_bench_clip, jobs._probe_duration, jobs.bench_urls = orig
         self.assertEqual(len(ids2), 1)

@@ -393,6 +393,9 @@ body.browsing #folders .folder{cursor:progress}
 .bbar{display:block;height:6px;background:var(--panel2);border-radius:99px;overflow:hidden;
   border:1px solid var(--line)}
 .bbar i{display:block;height:100%;background:var(--acc);border-radius:99px;transition:width .4s}
+/* descarga sin tamaño conocido (ffmpeg con -c copy): barra que se mueve */
+.bbar i.indet{width:34%;animation:bbar-indet 1.3s ease-in-out infinite}
+@keyframes bbar-indet{0%{margin-left:-34%}100%{margin-left:100%}}
 .bbar i.ok{background:var(--ok,#3aa76d)}
 .bbar i.bad{background:var(--bad,#c94f4f)}
 .bpct{white-space:nowrap;font-variant-numeric:tabular-nums}

@@ -803,18 +803,22 @@ class BenchIn(BaseModel):
 
 @app.post("/api/benchmark")
 def benchmark(req: BenchIn):
+    """Lanza la prueba: vuelve en seguida y prepara los clips en un hilo.
+
+    El avance (descarga y corte) se consulta en /api/benchmark/status.
+    """
     try:
         ids = jobs.start_benchmark(req.worker, req.preset, req.codecs)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"no se pudo preparar el vídeo de prueba: {e}") from e
-    return {"job_ids": ids}
+    return {"started": True, "job_ids": ids}
 
 
 @app.get("/api/benchmark/status")
 def benchmark_status():
-    return {"items": jobs.bench_status()}
+    return {"items": jobs.bench_status(), "preparing": jobs.bench_preparing()}
 
 
 @app.get("/api/jellyfin")
