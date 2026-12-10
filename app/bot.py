@@ -158,6 +158,9 @@ def _comandos():
         {"command": "status",
          "description": jobs._T("Estado de la cola: qué convierte y cuánto queda",
                                 "Queue status: what is encoding and what is left")},
+        {"command": "sustituir",
+         "description": jobs._T("Sustituir originales por sus conversiones",
+                                "Replace originals with their conversions")},
         {"command": "ayuda",
          "description": jobs._T("Qué comandos tiene el bot",
                                 "Which commands the bot has")},
@@ -175,16 +178,193 @@ def registrar_comandos():
         return False
 
 
+# ------------------------------------------------------- /sustituir
+_POR_PAGINA = 5
+_SEL = {"ids": set(), "page": 1}
+
+
+def _candidatos():
+    """Trabajos terminados, verificados y sin sustituir (los de la web)."""
+    try:
+        lista = jobs.list_jobs(limit=500)
+    except Exception:  # noqa: BLE001
+        return []
+    return [j for j in lista
+            if j.get("status") == "done" and j.get("verify_ok") == 1
+            and not j.get("replaced")]
+
+
+def _pagina(total, pagina, tam=_POR_PAGINA):
+    """(página válida, número de páginas) sin salirse de rango."""
+    paginas = max(1, (total + tam - 1) // tam)
+    try:
+        pagina = int(pagina)
+    except (TypeError, ValueError):
+        pagina = 1
+    return max(1, min(pagina, paginas)), paginas
+
+
+def _corto(texto, limite=30):
+    t = str(texto or "")
+    return t if len(t) <= limite else t[:limite - 1] + "…"
+
+
+def _vista_sustituir(candidatos=None, pagina=None, marcados=None):
+    """Texto y teclado de la lista de terminados, de 5 en 5."""
+    cands = _candidatos() if candidatos is None else candidatos
+    marcados = set(_SEL["ids"] if marcados is None else marcados)
+    pag, paginas = _pagina(len(cands), _SEL["page"] if pagina is None else pagina)
+    _SEL["page"] = pag
+    trozo = cands[(pag - 1) * _POR_PAGINA: pag * _POR_PAGINA]
+
+    lineas = [_T("🧹 <b>Sustituir originales</b>", "🧹 <b>Replace originals</b>")]
+    if not cands:
+        lineas.append("")
+        lineas.append(_T("No hay conversiones terminadas y verificadas sin sustituir.",
+                         "No finished, verified conversions left to replace."))
+        return "\n".join(lineas), {"inline_keyboard": []}
+
+    lineas.append(_T("Terminadas y verificadas sin sustituir: <b>%d</b>.",
+                     "Finished and verified, not yet replaced: <b>%d</b>.")
+                  % len(cands))
+    lineas.append(_T("Marca las que quieras y pulsa «Sustituir».",
+                     "Tick the ones you want and press “Replace”."))
+    if marcados:
+        lineas.append(_T("<b>%d marcada(s)</b>", "<b>%d ticked</b>") % len(marcados))
+    lineas.append("")
+    teclado = []
+    for n, j in enumerate(trozo, start=(pag - 1) * _POR_PAGINA + 1):
+        marca = "✅" if j["id"] in marcados else "⬜"
+        lineas.append("%d. %s %s" % (n, marca, _esc(_corto(j.get("name")))))
+        teclado.append([{
+            "text": "%s %d. %s" % (marca, n, _corto(j.get("name"), 28)),
+            "callback_data": "rs:t:%d" % j["id"],
+        }])
+    lineas.append("")
+    lineas.append(_T("Página %d/%d", "Page %d/%d") % (pag, paginas))
+    nav = []
+    if pag > 1:
+        nav.append({"text": "◀", "callback_data": "rs:p:%d" % (pag - 1)})
+    nav.append({"text": "%d/%d" % (pag, paginas), "callback_data": "rs:nada"})
+    if pag < paginas:
+        nav.append({"text": "▶", "callback_data": "rs:p:%d" % (pag + 1)})
+    teclado.append(nav)
+    if marcados:
+        teclado.append([{
+            "text": _T("✅ Sustituir %d", "✅ Replace %d") % len(marcados),
+            "callback_data": "rs:go",
+        }])
+    teclado.append([{"text": _T("✖ Cerrar", "✖ Close"), "callback_data": "rs:x"}])
+    return "\n".join(lineas), {"inline_keyboard": teclado}
+
+
+def _vista_confirmar(marcados=None):
+    """Paso no destructivo: la lista exacta de ficheros que se tocarían."""
+    ids = sorted(_SEL["ids"] if marcados is None else marcados)
+    items, errores = jobs.validate_replace(ids) if ids else ([], [])
+    copia = jobs.keep_originals()
+    lineas = [_T("⚠️ <b>Confirmar sustitución</b>", "⚠️ <b>Confirm replace</b>"), ""]
+    if not items:
+        lineas.append(_T("Ninguno de los marcados se puede sustituir ahora.",
+                         "None of the ticked ones can be replaced now."))
+    else:
+        lineas.append(_T("Se sustituirán <b>%d</b> ficheros:", "Replacing <b>%d</b> files:")
+                      % len(items))
+        for it in items:
+            lineas.append("• %s" % _esc(_corto(it.get("name"), 60)))
+        lineas.append("")
+        lineas.append(_T("Con copia del original en <code>%s</code>.",
+                         "Copy of the original kept in <code>%s</code>.") % jobs.ORIGINALS_NAME
+                      if copia else
+                      _T("⚠️ <b>Sin copia</b>: el original se borra al sustituir.",
+                         "⚠️ <b>No backup</b>: the original is deleted when replaced."))
+    if errores:
+        lineas.append("")
+        lineas.append(_T("No se tocarán %d:", "Skipping %d:") % len(errores))
+        for e in errores[:5]:
+            lineas.append("• %s" % _esc(str(e.get("error"))[:80]))
+    botones = []
+    if items:
+        botones.append([{"text": _T("✅ Sí, sustituir %d", "✅ Yes, replace %d") % len(items),
+                         "callback_data": "rs:ok"}])
+    botones.append([{"text": _T("✖ Cancelar", "✖ Cancel"), "callback_data": "rs:no"}])
+    return "\n".join(lineas), {"inline_keyboard": botones}
+
+
+def _pintar(mid, texto, teclado=None):
+    ok, err = jobs.edit_msg(mid, texto, reply_markup=teclado)
+    if not ok:
+        _log("no pude editar el mensaje:", err)
+
+
+def _atiende_callback(cb):
+    """Botones de /sustituir (toggle, páginas, confirmar, ejecutar)."""
+    msg = cb.get("message") or {}
+    chat = msg.get("chat") or {}
+    if str(chat.get("id") or "") != str(jobs.TG_CHAT or ""):
+        return
+    data = cb.get("data") or ""
+    mid = msg.get("message_id")
+    _api("answerCallbackQuery", {"callback_query_id": cb.get("id")}, timeout=10)
+
+    if data.startswith("rs:t:"):
+        try:
+            jid = int(data.split(":")[2])
+        except (IndexError, ValueError):
+            return
+        if jid in _SEL["ids"]:
+            _SEL["ids"].discard(jid)
+        else:
+            _SEL["ids"].add(jid)
+        _pintar(mid, *_vista_sustituir())
+    elif data.startswith("rs:p:"):
+        try:
+            _SEL["page"] = int(data.split(":")[2])
+        except (IndexError, ValueError):
+            return
+        _pintar(mid, *_vista_sustituir())
+    elif data == "rs:go":
+        _pintar(mid, *_vista_confirmar())
+    elif data == "rs:no":
+        _SEL["ids"].clear()
+        _pintar(mid, *_vista_sustituir())
+    elif data == "rs:x":
+        _SEL["ids"].clear()
+        _pintar(mid, _T("Lista cerrada. Escribe /sustituir para volver a abrirla.",
+                        "List closed. Type /sustituir to open it again."),
+                {"inline_keyboard": []})
+    elif data == "rs:ok":
+        ids = sorted(_SEL["ids"])
+        _SEL["ids"].clear()
+        if not ids:
+            _pintar(mid, *_vista_sustituir())
+            return
+        empezados, errores = jobs.replace_many(ids)
+        texto = (_T("🔁 Sustituyendo <b>%d</b> fichero(s); te aviso al terminar.",
+                    "🔁 Replacing <b>%d</b> file(s); I'll tell you when done.")
+                 % len(empezados))
+        if errores:
+            texto += "\n" + _T("No se pudieron %d:", "Could not start %d:") % len(errores)
+            for e in errores[:5]:
+                texto += "\n• " + _esc(str(e.get("error"))[:80])
+        _pintar(mid, texto, {"inline_keyboard": []})
+
+
 def _ayuda():
     return _T(
         "<b>Codec Forge</b>\n\nComandos:\n"
-        "/status — estado de la cola: qué convierte, por dónde va y qué queda",
+        "/status — estado de la cola: qué convierte, por dónde va y qué queda\n"
+        "/sustituir — poner las conversiones terminadas en el sitio del original",
         "<b>Codec Forge</b>\n\nCommands:\n"
-        "/status — queue status: what is encoding, how far along and what is left")
+        "/status — queue status: what is encoding, how far along and what is left\n"
+        "/sustituir — put finished conversions in place of the original")
 
 
 def _atiende(update):
     """Procesa un update. Solo contesta al chat configurado."""
+    if update.get("callback_query"):
+        _atiende_callback(update["callback_query"])
+        return
     msg = update.get("message") or update.get("edited_message") or {}
     chat = msg.get("chat") or {}
     if str(chat.get("id") or "") != str(jobs.TG_CHAT or ""):
@@ -195,6 +375,13 @@ def _atiende(update):
     cmd = texto.split()[0][1:].split("@")[0].lower()
     if cmd in ("status", "estado", "cola"):
         jobs.notify(status_text())
+    elif cmd in ("sustituir", "replace"):
+        _SEL["ids"].clear()
+        _SEL["page"] = 1
+        texto, teclado = _vista_sustituir()
+        mid, err = jobs.notify_msg(texto, reply_markup=teclado)
+        if err:
+            _log("no pude abrir /sustituir:", err)
     elif cmd in ("start", "help", "ayuda"):
         jobs.notify(_ayuda())
 
@@ -213,7 +400,8 @@ def _loop():
     _log("escuchando comandos (/status)")
     while True:
         try:
-            params = {"timeout": 30, "allowed_updates": json.dumps(["message"])}
+            params = {"timeout": 30,
+                      "allowed_updates": json.dumps(["message", "callback_query"])}
             if _OFFSET["v"] is not None:
                 params["offset"] = _OFFSET["v"]
             resp = _api("getUpdates", params, timeout=45)

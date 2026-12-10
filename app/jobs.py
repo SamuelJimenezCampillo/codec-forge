@@ -370,21 +370,31 @@ def notify(text, chat=None, token=None):
     return (res is not None), err
 
 
-def notify_msg(text):
-    """Como notify() pero devuelve (message_id, error) para poder editarlo."""
-    res, err = _tg_call("sendMessage", {
-        "text": text[:3800], "parse_mode": "HTML",
-        "disable_web_page_preview": "true",
-    })
+def notify_msg(text, reply_markup=None):
+    """Como notify() pero devuelve (message_id, error) para poder editarlo.
+
+    `reply_markup` es el teclado de botones (dict), opcional.
+    """
+    params = {"text": text[:3800], "parse_mode": "HTML",
+              "disable_web_page_preview": "true"}
+    if reply_markup is not None:
+        params["reply_markup"] = json.dumps(reply_markup)
+    res, err = _tg_call("sendMessage", params)
     return ((res or {}).get("message_id"), err)
 
 
-def edit_msg(message_id, text):
-    """Cambia el texto de un mensaje ya enviado (editMessageText)."""
-    res, err = _tg_call("editMessageText", {
+def edit_msg(message_id, text, reply_markup=None):
+    """Cambia el texto de un mensaje ya enviado (editMessageText).
+
+    `reply_markup` es el teclado de botones (dict) o None para quitarlo.
+    """
+    params = {
         "message_id": int(message_id), "text": text[:4000],
         "parse_mode": "HTML", "disable_web_page_preview": "true",
-    })
+    }
+    if reply_markup is not None:
+        params["reply_markup"] = json.dumps(reply_markup)
+    res, err = _tg_call("editMessageText", params)
     return (res is not None), err
 
 

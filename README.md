@@ -732,7 +732,27 @@ Los comandos se registran con `setMyCommands` al arrancar, así que Telegram los
 **autocompleta** al escribir «/» y enseña el botón de menú (si acabas de
 actualizar, cierra y abre el chat para que el cliente refresque la lista).
 
-Solo contesta al chat de `TELEGRAM_CHAT_ID`: un mensaje de otro chat se ignora.
+### Comando `/sustituir`
+
+Para dejar las conversiones en el sitio del original desde el móvil, sin abrir la
+web. Escribe **`/sustituir`** y sale la lista de trabajos **terminados,
+verificados y sin sustituir**, de **5 en 5**:
+
+- cada fila es un botón `⬜ nombre`; al pulsarlo se marca (`✅`) o se desmarca, y
+  el mensaje se repinta con el recuento;
+- `◀` y `▶` cambian de página;
+- con algo marcado aparece **✅ Sustituir N**, que **no sustituye todavía**:
+  primero enseña la lista exacta de ficheros que se tocarán (y los que se
+  omitirán y por qué) y avisa si hay copia en `_Originales` o si el original se
+  va a borrar. Solo el botón **✅ Sí, sustituir N** lo hace, y entonces se
+  encolan en serie y te llega el aviso de cada una.
+- **✖ Cerrar** quita los botones.
+
+La selección vive en la memoria del bot (se pierde al reiniciar el contenedor) y
+es independiente de la que tengas en la web.
+
+Solo contesta al chat de `TELEGRAM_CHAT_ID`: un mensaje o un botón de otro chat se
+ignora.
 El bot no abre puertos, pregunta él a Telegram (`getUpdates`), y al arrancar se
 salta los mensajes viejos que hubiera sin leer. `/start` y `/help` explican lo
 poco que hay.
@@ -895,8 +915,9 @@ reloj y el ahorro parcial incluidos), edición y validación de perfiles, cola
 prueba / cancelado / error), las pruebas de velocidad por codec, la sustitución
 del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
-de fin (línea, umbral, edición del mensaje y la lista de comprobaciones).
-Ahora mismo son **131 pruebas**.
+de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
+flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
+chat ajeno). Ahora mismo son **138 pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura.
 
 ## Licencia
