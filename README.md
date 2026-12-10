@@ -241,6 +241,57 @@ además hay que pasarle el dispositivo al contenedor:
 
 En el agente se pone igual, en su servicio.
 
+Por defecto **todo va con procesador** (x264, x265 y SVT-AV1). La imagen trae
+HandBrake 1.9.2 compilado con NVENC y QSV, pero sin ningún dispositivo dentro,
+así que los codificadores por hardware no aparecen hasta que se le pasan.
+
+| Aceleración | ¿Funciona con la imagen tal cual? | Qué hace falta |
+|---|---|---|
+| CPU (x264, x265, SVT-AV1) | Sí | nada |
+| NVIDIA NVENC | Soporte compilado, pero sin dispositivo | `gpus: all` + `nvidia-container-toolkit` en el host |
+| Intel QSV | Soporte compilado, pero falta el driver | `devices: /dev/dri` **y** el driver Intel dentro de la imagen (abajo) |
+| AMD VCN | Soporte compilado (`vce_*`) | `devices: /dev/dri` + driver Mesa |
+
+Para NVIDIA el dispositivo va con el contenedor, no basta montar `/dev/dri` ni
+las librerías a mano: hace falta `nvidia-container-toolkit` en el host (el
+driver de WSL también lo pide; se instala dentro de la distro) y **reiniciar el
+demonio de Docker una vez** para que registre el runtime. Después:
+
+    docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi
+
+Si eso muestra la tarjeta, `gpus: all` en el servicio ya sirve. Los nombres de
+codificador de HandBrake son `nvenc_h264`, `nvenc_h265` y `nvenc_av1` (los
+perfiles de la GUI «Hardware/H.26x NVENC» ya los usan).
+
+Medido en un equipo con RTX 5070, 30 s de 1080p:
+
+| Encoder | Tiempo | Tamaño |
+|---|---|---|
+| SVT-AV1 (CPU q32) | 40 s | 15,6 MB |
+| AV1 NVENC (p5, cq32) | 3 s | 23,2 MB |
+| x265 (CPU q24) | 34 s | 23,1 MB |
+| H.265 NVENC (p5, cq28) | 2 s | 18,7 MB |
+
+Es **12-17 veces más rápido**, pero AV1 por GPU da ficheros bastante más grandes
+a igual ajuste. Si el objetivo es ahorrar espacio, el CPU sigue comprimiendo
+mejor; la GPU compensa para pasar rápido o para el material que importa menos.
+
+Intel necesita además el driver iHD, que no viene en Debian main; se añade con
+un `Dockerfile` propio:
+
+    FROM ghcr.io/samueljimenezcampillo/codec-forge:1.0.0
+    USER root
+    RUN apt-get update && apt-get install -y --no-install-recommends \
+          intel-media-va-driver-non-free vainfo \
+     && rm -rf /var/lib/apt/lists/*
+
+y en el compose se usa esa imagen con `devices: /dev/dri` y
+`group_add: ["video", "render"]`. Se comprueba con `vainfo` dentro del contenedor.
+
+En cualquiera de los dos casos el **perfil de HandBrake** tiene que ser de los de
+hardware (`Hardware/… NVENC` o `Hardware/… QSV`): con un perfil por software el
+dispositivo da igual, se sigue usando el procesador.
+
 ## Ajustes (en la web) e idiomas
 
 La pestaña **Ajustes** guarda en la base de datos todo lo que no viene del perfil
