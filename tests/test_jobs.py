@@ -682,6 +682,41 @@ class TestAvisoConComprobaciones(Base):
         self.assertNotIn("<cosas>", txt)
 
 
+class TestIdiomaDelServidor(Base):
+    """Con el idioma en automático, los mensajes siguen al navegador."""
+
+    def test_accept_language_cuando_ajustes_esta_en_automatico(self):
+        settings.update({"lang": ""})
+        jobs.set_request_lang("en-GB,en;q=0.9,es;q=0.8")
+        self.assertEqual(jobs._T("hola", "hello"), "hello")
+        jobs.set_request_lang("es-ES,es;q=0.9,en;q=0.5")
+        self.assertEqual(jobs._T("hola", "hello"), "hola")
+        jobs.set_request_lang("")
+        self.assertEqual(jobs._T("hola", "hello"), "hola")     # sin cabecera, español
+
+    def test_el_idioma_fijo_de_ajustes_manda(self):
+        settings.update({"lang": "es"})
+        jobs.set_request_lang("en-US")
+        self.assertEqual(jobs._T("hola", "hello"), "hola")
+        settings.update({"lang": "en"})
+        jobs.set_request_lang("es-ES")
+        self.assertEqual(jobs._T("hola", "hello"), "hello")
+
+    def test_los_errores_de_la_prueba_salen_traducidos(self):
+        settings.update({"lang": ""})
+        jobs.set_request_lang("en-US")
+        jobs._BENCH_PREP["v"] = {"phase": "download", "finished": False}
+        try:
+            with mock.patch.object(jobs, "load_presets",
+                                   return_value=[{"full": PRESET, "name": "x"}]):
+                with self.assertRaises(ValueError) as ctx:
+                    jobs.start_benchmark("local", PRESET, ["h264"])
+        finally:
+            jobs._BENCH_PREP["v"] = None
+            jobs.set_request_lang("")
+        self.assertIn("already running", str(ctx.exception))
+
+
 class TestPreparadoEnSegundoPlano(Base):
     """La prueba de velocidad vuelve en seguida y va contando lo que descarga."""
 

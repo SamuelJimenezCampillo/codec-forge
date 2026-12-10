@@ -115,6 +115,16 @@ const I18N = {
 
 let LANG = "es";
 const dict = () => I18N[LANG] || I18N.es;
+
+// Todas las peticiones llevan el idioma que se está viendo: así los mensajes
+// que devuelve el servidor (avisos de error) salen en ese idioma y no en el de
+// fábrica. Se manda explícito porque el navegador no siempre manda
+// Accept-Language en las peticiones de la propia página.
+const _fetchOriginal = window.fetch.bind(window);
+window.fetch = (url, opts = {}) => {
+  const cabeceras = Object.assign({}, opts.headers || {}, { "Accept-Language": LANG });
+  return _fetchOriginal(url, Object.assign({}, opts, { headers: cabeceras }));
+};
 const t = (key, vars) => {
   let s = dict()[key] ?? I18N.es[key] ?? key;
   if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, v);
@@ -1823,7 +1833,9 @@ async function runBenchmark() {
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (prog) prog.innerHTML = `<div class="bpct bad">${esc(d.detail || L("No se pudo empezar", "Could not start"))}</div>`;
+    // si ya había una prueba sondeando, que no borre el motivo al repintar
+    clearTimeout(benchTimer);
+    if (prog) prog.innerHTML = `<div class="bpct bad berr">${esc(d.detail || L("No se pudo empezar", "Could not start"))}</div>`;
     return;
   }
   clearTimeout(benchTimer);
@@ -1872,7 +1884,7 @@ async function benchTick(worker, presetNombre) {
       return;
     }
     if (prep && prep.finished && prep.phase === "error") {
-      caja.innerHTML = `<div class="bpct bad">${esc(prep.error || L("No se pudo preparar", "Could not prepare"))}</div>`;
+      caja.innerHTML = `<div class="bpct bad berr">${esc(prep.error || L("No se pudo preparar", "Could not prepare"))}</div>`;
       return;
     }
     if (!items.length) {

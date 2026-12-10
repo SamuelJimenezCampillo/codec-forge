@@ -1,4 +1,5 @@
 """Cola de conversiones con HandBrakeCLI."""
+import contextvars
 import copy
 import errno
 import hashlib
@@ -338,7 +339,7 @@ def _tg_call(method, params, chat=None, token=None, timeout=15):
     tok = (token or TG_TOKEN).strip()
     cid = (chat or TG_CHAT).strip()
     if not (tok and cid):
-        return None, "sin token o sin chat configurado"
+        return None, _T("sin token o sin chat configurado", "no token or chat configured")
     datos = dict(params)
     datos.setdefault("chat_id", cid)
     try:
@@ -526,13 +527,13 @@ def import_presets(payload, replace=False):
         try:
             payload = json.loads(payload)
         except json.JSONDecodeError as e:
-            return None, f"el fichero no es JSON válido: {e}"
+            return None, _T(f"el fichero no es JSON válido: {e}", f"not valid JSON: {e}")
     if isinstance(payload, list):
         nodes = payload
     elif isinstance(payload, dict):
         nodes = payload.get("PresetList") if "PresetList" in payload else [payload]
     else:
-        return None, "formato no reconocido"
+        return None, _T("formato no reconocido", "unknown format")
 
     def leaves(node, out):
         for p in node or []:
@@ -546,7 +547,7 @@ def import_presets(payload, replace=False):
 
     incoming = leaves(nodes, [])
     if not incoming:
-        return None, "no hay perfiles en el fichero"
+        return None, _T("no hay perfiles en el fichero", "no profiles in the file")
 
     existing = [] if replace else imported_nodes()
     by_name = {p.get("PresetName"): p for p in existing}
@@ -728,39 +729,42 @@ def edit_preset(full, quality=None, speed=None, name=None):
     """
     full = (full or "").strip().strip("/")
     if not full:
-        return None, "sin perfil"
+        return None, _T("sin perfil", "no profile")
     try:
         with open(presets_path(), "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, json.JSONDecodeError):
-        return None, "no se pudo leer el fichero de perfiles"
+        return None, _T("no se pudo leer el fichero de perfiles", "could not read the profiles file")
     original = None
     for ruta, nodo in _walk_preset_paths(data.get("PresetList") or []):
         if ruta == full:
             original = copy.deepcopy(nodo)
             break
     if original is None:
-        return None, "no existe ese perfil"
+        return None, _T("no existe ese perfil", "no such profile")
 
     if quality is not None:
         if original.get("VideoQualityType") not in (None, 2):
-            return None, "ese perfil usa bitrate, no CRF"
+            return None, _T("ese perfil usa bitrate, no CRF", "that profile uses bitrate, not CRF")
         try:
             q = float(str(quality).replace(",", "."))
         except (TypeError, ValueError):
-            return None, "la calidad (CRF) tiene que ser un número"
+            return None, _T("la calidad (CRF) tiene que ser un número", "quality (CRF) must be a number")
         # NaN e infinito también caen aquí: cualquier comparación con NaN es False
         lo, hi = quality_range(original.get("VideoEncoder"))
         if not lo <= q <= hi:
-            return None, (f"la calidad de {original.get('VideoEncoder') or 'este perfil'} "
-                          f"va de {lo:g} a {hi:g}")
+            return None, _T(
+                f"la calidad de {original.get('VideoEncoder') or 'este perfil'} va de {lo:g} a {hi:g}",
+                f"quality for {original.get('VideoEncoder') or 'this profile'} goes from {lo:g} to {hi:g}")
         original["VideoQualityType"] = 2
         original["VideoQualitySlider"] = round(q, 2)
     if speed is not None and str(speed).strip():
         sp = str(speed).strip()
         validas = speed_choices(original.get("VideoEncoder"))
         if validas and sp not in validas:
-            return None, f"esa velocidad no vale para {original.get('VideoEncoder')}"
+            return None, _T(
+                f"esa velocidad no vale para {original.get('VideoEncoder')}",
+                f"that speed is not valid for {original.get('VideoEncoder')}")
         original["VideoPreset"] = sp
 
     nombre_viejo = original.get("PresetName") or ""
@@ -891,10 +895,28 @@ CHK_EN = {
 }
 
 
-def _T(es, en):
-    """Texto de Telegram en el idioma elegido en Ajustes."""
+# Idioma de la petición en curso (Accept-Language). Solo se usa cuando en
+# Ajustes el idioma está en automático, que es el valor de fábrica.
+_LANG_PETICION = contextvars.ContextVar("idioma_peticion", default=None)
+
+
+def set_request_lang(cabecera):
+    """Guarda el idioma del navegador para esta petición (la llama el middleware).
+
+    De una cabecera tipo «en-GB,en;q=0.9,es;q=0.8» basta con el primer idioma:
+    si no es inglés, se contesta en español (que es el idioma base).
+    """
     try:
-        return en if (cfg.get("lang") or "es") == "en" else es
+        _LANG_PETICION.set((str(cabecera or "").strip().lower()[:2]) or None)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _T(es, en):
+    """Texto en el idioma elegido en Ajustes; si está en automático, el del navegador."""
+    try:
+        idioma = (cfg.get("lang") or "").strip() or (_LANG_PETICION.get() or "es")
+        return en if idioma.startswith("en") else es
     except Exception:  # noqa: BLE001
         return es
 
@@ -1511,7 +1533,7 @@ def compute_ssim(src, out, seconds=60):
 def _ssim_available(job):
     """¿Se puede analizar? Devuelve (ok, error)."""
     if job.get("status") != "done":
-        return False, "solo se puede analizar un trabajo terminado"
+        return False, _T("solo se puede analizar un trabajo terminado", "only a finished job can be analysed")
     out = job.get("out_path") or ""
     if not out or not os.path.exists(out):
         return False, "la conversión ya no está en disco"
@@ -1585,7 +1607,7 @@ def request_ssim(job_id):
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     conn.close()
     if not row:
-        return False, "no existe ese trabajo"
+        return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
     ok, err = _ssim_available(job)
     if not ok:
@@ -1749,11 +1771,11 @@ def pause(job_id):
                        " FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row:
         conn.close()
-        return False, "no existe ese trabajo"
+        return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
     if job["status"] != "running":
         conn.close()
-        return False, "ese trabajo no está en ejecución"
+        return False, _T("ese trabajo no está en ejecución", "that job is not running")
     if (job.get("worker") or LOCAL_WORKER) != LOCAL_WORKER:
         _update(conn, job_id, pause_requested=1, pause_manual=1,
                 pause_since=job.get("pause_since") or time.time(),
@@ -1763,12 +1785,12 @@ def pause(job_id):
     conn.close()
     with _lock:
         if _state.get("job_id") != job_id or not _state.get("pid"):
-            return False, "ese trabajo no está en ejecución"
+            return False, _T("ese trabajo no está en ejecución", "that job is not running")
         _state["manual"] = True
         pid = _state["pid"]
         if not _state.get("suspended"):
             if not _signal_group(pid, signal.SIGSTOP):
-                return False, "el proceso ya no existe"
+                return False, _T("el proceso ya no existe", "the process is gone")
             _state["suspended"] = True
             _state["paused"] = "pausa manual"
     _mark_paused()
@@ -1802,7 +1824,7 @@ def resume(job_id):
     conn.close()
     with _lock:
         if _state.get("job_id") != job_id or not _state.get("pid"):
-            return False, "ese trabajo no está en ejecución"
+            return False, _T("ese trabajo no está en ejecución", "that job is not running")
         pid = _state["pid"]
     if jf_pause() and jf_action() == "suspend":
         cache = jellyfin_state(2)
@@ -1812,7 +1834,7 @@ def resume(job_id):
         _state["manual"] = False
         if _state.get("suspended"):
             if not _signal_group(pid, signal.SIGCONT):
-                return False, "el proceso ya no existe"
+                return False, _T("el proceso ya no existe", "the process is gone")
             _state["suspended"] = False
             _state["paused"] = None
     _mark_resumed()
@@ -2298,7 +2320,7 @@ def _done_message(job, size, ok, checks):
 def enqueue(paths, preset, worker=LOCAL_WORKER):
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
-        raise ValueError("perfil desconocido")
+        raise ValueError(_T("perfil desconocido", "unknown profile"))
     leaf = presets[preset]["name"]
 
     conn = db.connect()
@@ -2541,7 +2563,8 @@ def _bench_plan(pedidos):
     for codec in pedidos:
         urls = bench_urls(codec)
         if not urls:
-            raise ValueError(f"no hay vídeos de prueba {BENCH_CODEC_NAMES[codec]}")
+            raise ValueError(_T(f"no hay vídeos de prueba {BENCH_CODEC_NAMES[codec]}",
+                                 f"no test videos for {BENCH_CODEC_NAMES[codec]}"))
         for idx, url in enumerate(urls):
             plan.append((codec, bench_label(idx), url))
     return plan
@@ -2618,7 +2641,7 @@ def start_benchmark(worker, preset, codecs=None, wait=False):
     """
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
-        raise ValueError("perfil desconocido")
+        raise ValueError(_T("perfil desconocido", "unknown profile"))
     pedidos = [c for c in (codecs or ["h264"]) if c in BENCH_CODECS] or ["h264"]
     worker = worker or LOCAL_WORKER
     _bench_plan(pedidos)             # valida que haya vídeos, aquí y no en el hilo
@@ -2627,7 +2650,8 @@ def start_benchmark(worker, preset, codecs=None, wait=False):
     # huérfano. Se rechaza la segunda con un mensaje claro.
     prep = _BENCH_PREP["v"] or {}
     if prep and not prep.get("finished"):
-        raise ValueError("ya hay una prueba de velocidad en marcha; espera a que acabe")
+        raise ValueError(_T("ya hay una prueba de velocidad en marcha; espera a que acabe",
+                        "a speed test is already running; wait for it to finish"))
     conn = db.connect()
     try:
         en_curso = conn.execute(
@@ -2636,8 +2660,10 @@ def start_benchmark(worker, preset, codecs=None, wait=False):
     finally:
         conn.close()
     if en_curso:
-        raise ValueError("ya hay una prueba en la cola para esa máquina; "
-                         "espera a que termine o cancélala")
+        raise ValueError(_T("ya hay una prueba en la cola para esa máquina; "
+                            "espera a que termine o cancélala",
+                            "this machine already has a test queued; "
+                            "wait for it to finish or cancel it"))
 
     if wait:
         _prep(worker=worker, preset=preset, phase="start", index=0, total=0,
@@ -2676,7 +2702,10 @@ def bench_status():
             if j["status"] in ("queued", "running"):
                 w = j.get("worker") or LOCAL_WORKER
                 seen = conn.execute("SELECT last_seen FROM workers WHERE name = ?", (w,)).fetchone()
-                item["online"] = bool(seen and time.time() - (seen["last_seen"] or 0) < 90)
+                # el propio servidor está en línea por definición: si contesta
+                # la API, la máquina existe (no tiene latido en workers)
+                item["online"] = (w == LOCAL_WORKER) or bool(
+                    seen and time.time() - (seen["last_seen"] or 0) < 90)
                 item["queue_ahead"] = conn.execute(
                     "SELECT COUNT(*) FROM jobs WHERE COALESCE(worker, ?) = ? AND status <> 'done'"
                     " AND status <> 'error' AND status <> 'canceled' AND status <> 'running'"
@@ -2808,10 +2837,11 @@ def delete_many(ids):
     for jid in [int(i) for i in ids]:
         row = conn.execute("SELECT status, name FROM jobs WHERE id = ?", (jid,)).fetchone()
         if not row:
-            skipped.append({"id": jid, "error": "no existe"})
+            skipped.append({"id": jid, "error": _T("no existe", "does not exist")})
             continue
         if row["status"] in ("queued", "running"):
-            skipped.append({"id": jid, "name": row["name"], "error": "está en cola o convirtiendo"})
+            skipped.append({"id": jid, "name": row["name"],
+                            "error": _T("está en cola o convirtiendo", "queued or encoding")})
             continue
         conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
         deleted.append(jid)
@@ -3179,21 +3209,23 @@ def _prepare_replace(job_id):
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     conn.close()
     if not row:
-        return None, "no existe ese trabajo"
+        return None, _T("no existe ese trabajo", "no such job")
     job = dict(row)
     if job["status"] != "done":
-        return None, "el trabajo no está terminado"
+        return None, _T("el trabajo no está terminado", "the job is not finished")
     if not job.get("verify_ok"):
-        return None, "la verificación no pasó: revísalo antes de sustituir"
+        return None, _T("la verificación no pasó: revísalo antes de sustituir",
+                        "verification did not pass: check it before replacing")
     if job.get("replaced"):
-        return None, "ese original ya está sustituido"
+        return None, _T("ese original ya está sustituido", "that original is already replaced")
     out = job.get("out_path")
     if not out or not os.path.exists(out):
-        return None, "la conversión ya no está en disco"
+        return None, _T("la conversión ya no está en disco", "the conversion is no longer on disk")
 
     rel, src_rw = _swap_paths(job)
     if not os.path.exists(src_rw):
-        return None, "no encuentro el original en el montaje de escritura"
+        return None, _T("no encuentro el original en el montaje de escritura",
+                        "cannot find the original in the writable mount")
 
     backup = None
     if keep_originals():
@@ -3409,16 +3441,17 @@ def undo_replace(job_id):
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row or not row["replaced"]:
         conn.close()
-        return False, "ese trabajo no está sustituido"
+        return False, _T("ese trabajo no está sustituido", "that job is not replaced")
     job = dict(row)
     if not keep_originals():
         conn.close()
-        return False, "al sustituir se borró el original: no hay nada que restaurar"
+        return False, _T("al sustituir se borró el original: no hay nada que restaurar",
+                     "the original was deleted on replace: nothing to restore")
     rel, src_rw = _swap_paths(job)
     backup = os.path.join(LIBRARY_RW, ORIGINALS_NAME, rel)
     if not os.path.exists(backup):
         conn.close()
-        return False, "no encuentro la copia de seguridad"
+        return False, _T("no encuentro la copia de seguridad", "cannot find the backup")
     # la conversión puede tener otra extensión que el original (mp4 → mkv): se
     # devuelve a SU ruta de salida, no a la del original, o el trabajo se queda
     # sin fichero y ya no se puede volver a sustituir
@@ -3556,9 +3589,9 @@ def move_job(job_id, direction):
     try:
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if not row:
-            return False, "no existe"
+            return False, _T("no existe", "does not exist")
         if row["status"] != "queued":
-            return False, "solo se puede mover lo que está en cola"
+            return False, _T("solo se puede mover lo que está en cola", "only queued jobs can be moved")
         worker = row["worker"] or LOCAL_WORKER
         rows = [dict(r) for r in conn.execute(
             "SELECT id FROM jobs WHERE status='queued' AND COALESCE(worker, ?) = ?"
@@ -3585,7 +3618,7 @@ def set_job_worker(job_id, worker):
     try:
         row = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if not row:
-            return False, "no existe"
+            return False, _T("no existe", "does not exist")
         if row["status"] != "queued":
             return False, "solo se puede cambiar mientras está en cola"
         conocidas = {r["name"] for r in conn.execute("SELECT name FROM workers")} | {LOCAL_WORKER}
@@ -3715,7 +3748,7 @@ def worker_finish(job_id, rc, log_text=""):
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row:
         conn.close()
-        return False, "no existe ese trabajo"
+        return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
     logs = [ln for ln in (log_text or "").splitlines() if ln.strip()][-25:]
     canceled = bool(job.get("cancel_requested"))

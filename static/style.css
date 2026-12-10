@@ -402,3 +402,5 @@ body.browsing #folders .folder{cursor:progress}
 .bpct.dim{color:var(--dim)}
 .bpct.ok{color:var(--ok,#3aa76d)}
 .bpct.bad{color:var(--bad,#c94f4f)}
+/* los avisos de error son frases largas: se parten en vez de salirse */
+.berr{white-space:normal;overflow-wrap:anywhere;line-height:1.35}

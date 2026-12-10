@@ -78,7 +78,7 @@ def _rel_path(raw: str) -> str:
     p = (raw or "").strip().strip("/")
     parts = [x for x in p.split("/") if x not in ("", ".")]
     if any(x == ".." for x in parts):
-        raise HTTPException(400, "ruta inválida")
+        raise HTTPException(400, jobs._T("ruta inválida", "invalid path"))
     return "/".join(parts)
 
 
@@ -124,7 +124,8 @@ def login(req: LoginIn, request: Request, response: Response):
     estado = LOGIN_FALLOS.get(ip)
     if estado and estado[1] > ahora:
         faltan = max(1, int((estado[1] - ahora) / 60) + 1)
-        raise HTTPException(429, f"demasiados intentos: espera {faltan} min")
+        raise HTTPException(429, jobs._T(f"demasiados intentos: espera {faltan} min",
+                                       f"too many attempts: wait {faltan} min"))
     if not auth.check(req.user, req.password):
         fallos = (estado[0] if estado else 0) + 1
         bloqueo = ahora + LOGIN_CASTIGO if fallos >= LOGIN_MAX else 0.0
@@ -133,7 +134,7 @@ def login(req: LoginIn, request: Request, response: Response):
             for k in [k for k, v in LOGIN_FALLOS.items()
                       if v[1] < ahora and v[0] == 0][:200]:
                 LOGIN_FALLOS.pop(k, None)
-        raise HTTPException(401, "usuario o contraseña incorrectos")
+        raise HTTPException(401, jobs._T("usuario o contraseña incorrectos", "wrong user or password"))
     LOGIN_FALLOS.pop(ip, None)
     response.set_cookie(auth.COOKIE, auth.issued(), max_age=auth.DAYS * 86400,
                         httponly=True, samesite="lax", path="/")
@@ -188,6 +189,14 @@ def _init():
 
 
 _init()
+
+
+@app.middleware("http")
+async def _idioma_peticion(request, call_next):
+    """Si en Ajustes el idioma está en automático, los mensajes del servidor
+    (los que la web enseña como aviso) salen en el idioma del navegador."""
+    jobs.set_request_lang(request.headers.get("accept-language") or "")
+    return await call_next(request)
 
 
 @app.get("/api/browse")
@@ -386,7 +395,7 @@ def worker_finish(job_id: int, req: WorkerFinish):
     jobs.touch_worker(req.worker)
     ok, err = jobs.worker_finish(job_id, req.rc, req.log)
     if not ok:
-        raise HTTPException(404, err or "no existe ese trabajo")
+        raise HTTPException(404, err or jobs._T("no existe ese trabajo", "no such job"))
     return {"ok": True}
 
 
@@ -472,7 +481,7 @@ class PresetImport(BaseModel):
 @app.post("/api/presets/import")
 def presets_import(body: PresetImport):
     if not body.data.strip():
-        raise HTTPException(400, "el fichero está vacío")
+        raise HTTPException(400, jobs._T("el fichero está vacío", "the file is empty"))
     res, err = jobs.import_presets(body.data, replace=body.replace)
     if err:
         raise HTTPException(400, err)
@@ -520,7 +529,7 @@ def job_list():
 @app.post("/api/jobs")
 def job_create(req: JobRequest):
     if not req.paths:
-        raise HTTPException(400, "sin ficheros seleccionados")
+        raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
     try:
         ids, skipped = jobs.enqueue(req.paths, req.preset, req.worker)
     except ValueError as e:
@@ -572,7 +581,7 @@ def job_retry(job_id: int):
 def job_pause(job_id: int):
     ok, err = jobs.pause(job_id)
     if not ok:
-        raise HTTPException(409, err or "no se pudo pausar")
+        raise HTTPException(409, err or jobs._T("no se pudo pausar", "could not pause"))
     return {"ok": True}
 
 
@@ -580,7 +589,7 @@ def job_pause(job_id: int):
 def job_resume(job_id: int):
     ok, err = jobs.resume(job_id)
     if not ok:
-        raise HTTPException(409, err or "no se pudo reanudar")
+        raise HTTPException(409, err or jobs._T("no se pudo reanudar", "could not resume"))
     return {"ok": True}
 
 
@@ -588,7 +597,7 @@ def job_resume(job_id: int):
 def job_ssim(job_id: int):
     ok, err = jobs.request_ssim(job_id)
     if not ok:
-        raise HTTPException(409, err or "no se pudo analizar")
+        raise HTTPException(409, err or jobs._T("no se pudo analizar", "could not analyse"))
     j = jobs.get_job(job_id) or {}
     return {"ok": True, "queued": bool(j.get("ssim_requested")),
             "worker": j.get("worker") or "local"}
@@ -601,10 +610,11 @@ class Confirm(BaseModel):
 @app.post("/api/jobs/{job_id}/replace")
 def job_replace(job_id: int, body: Confirm):
     if not body.confirm:
-        raise HTTPException(400, "hace falta confirmación explícita")
+        raise HTTPException(400, jobs._T("hace falta confirmación explícita",
+                                     "explicit confirmation required"))
     ok, err = jobs.replace_original(job_id)
     if not ok:
-        raise HTTPException(409, err or "no se pudo sustituir")
+        raise HTTPException(409, err or jobs._T("no se pudo sustituir", "could not replace"))
     return {"ok": True}
 
 
@@ -612,7 +622,7 @@ def job_replace(job_id: int, body: Confirm):
 def job_undo_replace(job_id: int):
     ok, err = jobs.undo_replace(job_id)
     if not ok:
-        raise HTTPException(409, err or "no se pudo deshacer")
+        raise HTTPException(409, err or jobs._T("no se pudo deshacer", "could not undo"))
     return {"ok": True}
 
 
@@ -624,7 +634,7 @@ class BulkIds(BaseModel):
 @app.post("/api/jobs/bulk-replace")
 def job_bulk_replace(body: BulkIds):
     if not body.ids:
-        raise HTTPException(400, "sin trabajos seleccionados")
+        raise HTTPException(400, jobs._T("sin trabajos seleccionados", "no jobs selected"))
     if not body.confirm:
         # comprobación no destructiva: lista exacta de lo que se sustituiría
         ok, errors = jobs.validate_replace(body.ids)
@@ -640,7 +650,7 @@ def job_bulk_replace(body: BulkIds):
 @app.post("/api/jobs/bulk-delete")
 def job_bulk_delete(body: BulkIds):
     if not body.ids:
-        raise HTTPException(400, "sin trabajos seleccionados")
+        raise HTTPException(400, jobs._T("sin trabajos seleccionados", "no jobs selected"))
     deleted, skipped = jobs.delete_many(body.ids)
     return {"deleted": deleted, "skipped": skipped}
 
@@ -812,7 +822,8 @@ def benchmark(req: BenchIn):
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"no se pudo preparar el vídeo de prueba: {e}") from e
+        raise HTTPException(502, jobs._T(f"no se pudo preparar el vídeo de prueba: {e}",
+                                         f"could not prepare the test video: {e}")) from e
     return {"started": True, "job_ids": ids}
 
 
@@ -839,7 +850,8 @@ def jellyfin_info():
 def notify_test():
     res = jobs.notify_check()
     if not res.get("sent"):
-        raise HTTPException(409, res.get("detail") or res.get("error") or "no se pudo enviar")
+        raise HTTPException(409, res.get("detail") or res.get("error")
+                             or jobs._T("no se pudo enviar", "could not send"))
     return res
 
 
