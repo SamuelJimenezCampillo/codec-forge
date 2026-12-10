@@ -342,7 +342,13 @@ de HandBrake, sin tocar el compose:
 - **Calidad**: analizar SSIM automáticamente al terminar y umbral para avisar.
 - **Estimaciones**: precio de la luz (€/kWh) y vatios de cada máquina, para
   estimar lo que cuesta convertir (en la cola, en Pendientes y en la tabla de
-  rendimiento). Sin precio o sin vatios no se enseña coste: no se inventa.
+  rendimiento). Los vatios van una línea por máquina, `maquina=vatios`:
+  `local=40`, `pcsamuel=300`, `synology=20`. El coste es
+  `segundos / 3600 × vatios / 1000 × €/kWh`: cuenta el tiempo de reloj (pausas
+  incluidas) y es lo que gasta la conversión, no el equipo entero encendido.
+  Sin precio o sin vatios de esa máquina no se enseña coste: no se inventa.
+  Los vatios son los del equipo entero (medidos en la pared o con
+  `nvidia-smi`/`power.draw` si el perfil usa GPU), no los de una carga.
 - **Jellyfin**: URL y clave de API (la clave no se devuelve al navegador),
   pausar si transcodifica vídeo o también audio, y si al pausar se congela
   HandBrake o se devuelve a la cola.
@@ -357,11 +363,12 @@ de HandBrake, sin tocar el compose:
   si no hay ninguna, en Pendientes y en la cola sale «sin datos» en vez de una
   cifra inventada.
 - Las medidas de tamaño y velocidad de cada conversión se guardan en la tabla
-  `stats`, aparte del historial y **por perfil y por máquina**, así que borrar
-  trabajos no degrada las estimaciones. La velocidad depende de dónde se
-  ejecute: Pendientes tiene su propio selector de **máquina** y usa sus
-  muestras; el tamaño depende del perfil, y cada uno cae a la media general si
-  aún no tiene dos muestras.
+  `stats`, aparte del historial y **por perfil, máquina y codec de origen**, así
+  que borrar trabajos no degrada las estimaciones. La velocidad depende de la
+  máquina **y** del codificador: primero se usan las muestras de ese perfil en
+  esa máquina y, si no hay, las de la máquina (una GPU y el SVT-AV1 de la CPU
+  del mismo PC van a velocidades que no se parecen). El tamaño depende del
+  perfil. Con una sola muestra ya se estima.
 - **Apariencia**: tema oscuro o claro.
 
 Los ajustes se aplican al instante en los trabajos nuevos; los que ya están en
@@ -571,8 +578,10 @@ Cada fila muestra archivos, GB, horas estimadas y GB de ahorro.
 
 ### Estimaciones
 
-Salen de tus conversiones reales: la **velocidad** se mide por máquina y el
-**ratio de tamaño** por perfil. La velocidad se mide en **píxeles por segundo**,
+Salen de tus conversiones reales: la **velocidad** se mide por máquina y perfil
+(si ese perfil aún no tiene muestras en esa máquina, se usan las de la máquina;
+una GPU y la CPU no se mezclan) y el **ratio de tamaño** por perfil. La
+velocidad se mide en **píxeles por segundo**,
 no en duración: un 4K tiene 4 veces más píxeles que un 1080p, así que tarda
 unas 4 veces más con el mismo perfil (y un 720p, la mitad). Por eso las
 estimaciones de la cola ya tienen en cuenta la resolución de cada fichero. Con una sola conversión medida ya se estima (la
@@ -587,6 +596,11 @@ en ella** (`119/130`): los que no tienen ratio no se estiman a ojo, y la línea
 de resumen añade «faltan N sin ratio medido». El asterisco de la comparativa
 AV1/H.265 avisa de lo mismo. «Sin datos» queda solo para cuando no hay ninguna
 medida.
+
+Si en Ajustes hay precio de la luz y vatios para esa máquina, la estimación
+lleva también el **coste eléctrico** (`≈0,03 €`): en la columna de Pendientes,
+en la línea de resumen y en cada tarjeta de la cola. Es el gasto del rato de
+conversión, no el de tener el equipo encendido.
 
 Cada trabajo en cola que aún no ha empezado muestra su tiempo y peso estimados
 en la tarjeta de la cola, con el mismo criterio.
@@ -629,6 +643,10 @@ tres resoluciones** y deja una muestra de cada una.
 - La salida de cada prueba se borra al terminar; solo queda la muestra medida.
 - Las estimaciones usan las medidas de la resolución más parecida al fichero
   (720p, 1080p o 4K), no una media única.
+- **Mide cada perfil por separado**, sobre todo si uno usa la gráfica y otro el
+  procesador: la misma máquina puede ir a 358 fps con NVENC y a 22 fps con
+  SVT-AV1, y las dos cifras son correctas. La tabla de rendimiento enseña solo
+  la combinación de máquina y perfil elegida.
 - Ocupa la máquina: si está convirtiendo, las pruebas esperan su turno.
 
 ## Pausa automática si Jellyfin transcodifica
@@ -784,6 +802,20 @@ Snap/Flatpak. Tras copiarlo, pulsa **Recargar** en Perfiles.
 todavía. Lanza la prueba de velocidad en **Ajustes → Estimaciones** (720p, 1080p
 y 4K por máquina) o espera a que termine la primera conversión.
 
+**El perfil de GPU no convierte.** Tres fallos distintos, por orden:
+
+- `could not select device driver "" with capabilities: [[gpu]]`: el demonio de
+  Docker no tiene el runtime. `nvidia-ctk runtime configure --runtime=docker` y
+  reinicia docker (una vez).
+- `Cannot load libnvidia-encode.so.1`: el contenedor ve la tarjeta (`nvidia-smi`
+  funciona) pero no la librería de NVENC. En **WSL** vive en `/usr/lib/wsl/lib`:
+  móntala y apunta `LD_LIBRARY_PATH` ahí (ver «Con GPU»).
+- `Unable to parse option value "main"`: el perfil NVENC de AV1 lleva
+  `VideoProfile` distinto de `auto`. Los de la GUI ya vienen bien; uno hecho a
+  mano, edítalo.
+- `work result = 3` en un equipo sin esa GPU: el perfil NVENC/QSV solo corre en
+  una máquina con esa tarjeta y, en Docker, con el dispositivo pasado.
+
 **La conversión pesa más que el original.** El perfil no encaja con ese
 contenido: un CRF muy bajo en material ya comprimido puede crecer. Mira el
 ratio medido del perfil en la tabla de rendimiento y sube el CRF.
@@ -821,9 +853,12 @@ quedarse sin sesiones: hace falta la tarea que mantiene una viva (ver
 
 No tocan tu biblioteca ni convierten nada: crean una base, unos perfiles y unos
 ficheros de vídeo falsos en un directorio temporal. Cubren ajustes, control de
-acceso, estimaciones por máquina y resolución, cola (orden, mover, cambiar de
-máquina, cancelar), cierre de trabajos (terminado / prueba / cancelado / error),
-la sustitución del original con su deshacer, los filtros de la API y el agente.
+acceso, estimaciones (por máquina, perfil, resolución y codec de origen, con el
+reloj y el ahorro parcial incluidos), edición y validación de perfiles, cola
+(orden, mover, cambiar de máquina, cancelar), cierre de trabajos (terminado /
+prueba / cancelado / error), las pruebas de velocidad por codec, la sustitución
+del original con su deshacer, los filtros de la API y el agente. Ahora mismo son
+**118 pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura.
 
 ## Licencia
