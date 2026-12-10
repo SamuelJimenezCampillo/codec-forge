@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, db, jobs, scanner, settings
+from . import auth, bot, db, jobs, scanner, settings
 from . import version
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
@@ -183,6 +183,7 @@ def _init():
     except Exception:  # noqa: BLE001
         pass
     jobs.start_worker()
+    bot.start()                  # comandos del bot (/status)
     scanner.maybe_scan_on_start()
 
 

@@ -1780,7 +1780,7 @@ function renderSettings() {
         <div>
           <button class="btn tiny ghost" id="setnotify">${L("Probar aviso", "Test notification")}</button>
           <div class="dim small">${(state.system && state.system.notify)
-            ? L("El bot está configurado (TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env). Manda un mensaje de prueba al chat para comprobar que llega.", "The bot is set up (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env). Sends a test message to the chat to check it arrives.")
+            ? L("El bot está configurado (TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env). Escribe <b>/status</b> en el chat para ver la cola desde el móvil; «Probar aviso» manda un mensaje de prueba.", "The bot is set up (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env). Type <b>/status</b> in the chat to see the queue from your phone; “Test notification” sends a test message.")
             : L("Sin configurar: define TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env y reinicia el contenedor. El bot tiene que haber recibido un /start de ese chat.", "Not set up: define TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env and restart the container. The bot must have received a /start from that chat.")}</div>
         </div>
       </div>

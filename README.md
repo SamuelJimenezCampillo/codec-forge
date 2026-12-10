@@ -704,6 +704,24 @@ histórico**, junto a la casilla de Telegram, está **Probar aviso**: manda un
 mensaje de prueba para validar token y destino, y el texto de al lado dice si el
 bot está configurado o falta algo.
 
+### Comando `/status`
+
+El bot también escucha: escribe **`/status`** (o `/estado`, o `/cola`) en el chat
+y contesta con el estado de la cola:
+
+- qué se está convirtiendo, con su **porcentaje**, los fps, la máquina y el
+  tiempo que le queda;
+- cuántos trabajos **en espera** hay, con el nombre y el tiempo estimado de cada
+  uno (hasta 15; si hay más, «… y N más»);
+- el **total que queda**, sumando lo que se sabe. Si algún trabajo no tiene
+  medidas todavía lo dice en vez de inventar la cifra;
+- si la cola está **en pausa** (a mano o porque Jellyfin está transcodificando).
+
+Solo contesta al chat de `TELEGRAM_CHAT_ID`: un mensaje de otro chat se ignora.
+El bot no abre puertos, pregunta él a Telegram (`getUpdates`), y al arrancar se
+salta los mensajes viejos que hubiera sin leer. `/start` y `/help` explican lo
+poco que hay.
+
 ## Convertir en otra máquina (agente)
 
 El servidor puede repartir trabajos a otras máquinas que tengan la biblioteca
@@ -860,8 +878,9 @@ acceso, estimaciones (por máquina, perfil, resolución y codec de origen, con e
 reloj y el ahorro parcial incluidos), edición y validación de perfiles, cola
 (orden, mover, cambiar de máquina, cancelar), cierre de trabajos (terminado /
 prueba / cancelado / error), las pruebas de velocidad por codec, la sustitución
-del original con su deshacer, los filtros de la API y el agente. Ahora mismo son
-**118 pruebas**.
+del original con su deshacer, los filtros de la API, el agente y el comando
+`/status` del bot (texto, escapado, pausa, chat ajeno). Ahora mismo son **124
+pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura.
 
 ## Licencia

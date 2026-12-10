@@ -3,4 +3,5 @@
 # base, unos perfiles y unos ficheros temporales (ver tests/__init__.py).
 set -e
 cd "$(dirname "$0")/.."
-exec python3 -m unittest -v tests.test_core tests.test_jobs tests.test_api tests.test_worker "$@"
+exec python3 -m unittest -v tests.test_core tests.test_jobs tests.test_api tests.test_worker \
+     tests.test_bot "$@"
