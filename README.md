@@ -504,6 +504,14 @@ línea lo marca como «1 muestra»); si todavía no hay ninguna, en vez de una
 cifra inventada pone **«sin datos»**, y al pasar el ratón por el texto (en la
 línea y en las celdas de Tiempo y Ahorro) se explica el motivo.
 
+El ahorro se suma fichero a fichero, y cada codec de origen tiene su proporción
+(h264, h265 y av1 están medidos; uno antiguo como **MPEG-4/XviD** no lo está).
+Por eso una carpeta puede enseñar una cifra y debajo **cuántos ficheros entran
+en ella** (`119/130`): los que no tienen ratio no se estiman a ojo, y la línea
+de resumen añade «faltan N sin ratio medido». El asterisco de la comparativa
+AV1/H.265 avisa de lo mismo. «Sin datos» queda solo para cuando no hay ninguna
+medida.
+
 Cada trabajo en cola que aún no ha empezado muestra su tiempo y peso estimados
 en la tarjeta de la cola, con el mismo criterio.
 

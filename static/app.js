@@ -1195,14 +1195,18 @@ function renderPending(d, other) {
     : (t.saving < 0
       ? L(`≈${fmtSize(-t.saving)} MÁS de espacio (la salida crece)`, `≈${fmtSize(-t.saving)} MORE space (output grows)`)
       : L(`≈${fmtSize(t.saving)} de ahorro`, `≈${fmtSize(t.saving)} saved`));
+  // el ahorro se suma con lo medido; si algún fichero se queda fuera se dice
+  const faltan = t.partial
+    ? L(` (faltan ${t.unknown} sin ratio medido)`, ` (${t.unknown} without a measured ratio)`)
+    : "";
   const tiempo = t.hours == null
     ? L("tiempo: sin datos", "time: no data")
     : L(`≈${t.hours} h de conversión`, `≈${t.hours} h of conversion`);
   const coste = t.cost == null ? ""
     : L(` · ≈${fmtEur(t.cost)} de luz`, ` · ≈${fmtEur(t.cost)} of power`);
   $("#pendinginfo").textContent = L(
-    `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`,
-    `${t.count} file${t.count === 1 ? "" : "s"} in ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`) +
+    `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}${faltan}`,
+    `${t.count} file${t.count === 1 ? "" : "s"} in ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}${faltan}`) +
     coste +
     (d.recompress && t.saving != null
       ? (t.saving < 0 ? L(" · aviso: este cambio no ahorra nada, AV1 es más eficiente que H.265", " · warning: this saves nothing, AV1 is more efficient than H.265")
@@ -1257,15 +1261,17 @@ function renderPending(d, other) {
       const sav = data.total.saving == null ? nodata
         : (data.total.saving < 0 ? `+${fmtSize(-data.total.saving)}` : `−${fmtSize(data.total.saving)}`);
       const h = data.total.hours == null ? nodata : `${data.total.hours} h`;
-      const txt = L(`${lbl}: ${data.total.count} archivos · ${h} · ${sav}`, `${lbl}: ${data.total.count} files · ${h} · ${sav}`);
+      // el asterisco avisa de que hay ficheros sin ratio que no entran en la cifra
+      const marca = data.total.partial ? "*" : "";
+      const txt = L(`${lbl}: ${data.total.count} archivos · ${h} · ${sav}${marca}`, `${lbl}: ${data.total.count} files · ${h} · ${sav}${marca}`);
       parts.push(isCur ? `<b>${txt}</b>` : txt);
     }
     cmp.innerHTML = parts.length > 1 ? L("Comparativa · ", "Comparison · ") + parts.join(" &nbsp;|&nbsp; ") : "";
     if (parts.length <= 1) {
       delete cmp.dataset.tip;
     } else {
-      const ctip = L("Compara convertir todo lo pendiente a AV1 o a H.265: archivos, horas estimadas y espacio que se ahorraría. Si pone «sin datos» es que todavía no hay conversiones medidas para calcularlo.",
-                     "Compares converting everything pending to AV1 or H.265: files, estimated hours and space saved. «no data» means there are no measured conversions yet.");
+      const ctip = L("Compara convertir todo lo pendiente a AV1 o a H.265: archivos, horas estimadas y espacio que se ahorraría. Si pone «sin datos» es que todavía no hay conversiones medidas para calcularlo. El asterisco indica que hay ficheros sin ratio medido que no entran en la cifra.",
+                     "Compares converting everything pending to AV1 or H.265: files, estimated hours and space saved. «no data» means there are no measured conversions yet. The asterisk means some files have no measured ratio and are not part of the figure.");
       cmp.dataset.tip = ctip;
     }
   }
@@ -1288,11 +1294,16 @@ function renderPending(d, other) {
 
   // en una carpeta sin subcarpetas no hay filas que enseñar: se resume en una
   const folders = d.by_folder.length ? d.by_folder
-    : (t.count ? [{ count: t.count, size: t.size, hours: t.hours, saving: t.saving, self: true }] : []);
+    : (t.count ? [{ count: t.count, size: t.size, hours: t.hours, saving: t.saving,
+                    known: t.known, unknown: t.unknown, partial: t.partial, self: true }] : []);
   const tipNoTime = L("Todavía no hay conversiones medidas: no se puede estimar cuánto tardará.",
                       "No measured conversions yet: the duration can't be estimated.");
   const tipNoSaving = L("Todavía no hay conversiones medidas: no se puede estimar cuánto espacio se ahorrará.",
                         "No measured conversions yet: the saving can't be estimated.");
+  // carpeta con parte de los ficheros sin ratio: se suma lo medido y se dice
+  const tipParcial = (f) => L(
+    `Solo cuentan ${f.known} de ${f.count} ficheros. Los demás son de un codec sin ratio medido para este destino (los MPEG-4/XviD antiguos, por ejemplo) y no se inventa una cifra para ellos.`,
+    `Only ${f.known} of ${f.count} files are counted. The rest have a source codec with no measured ratio for this target (old MPEG-4/XviD, for instance), and no figure is invented for them.`);
   const showCost = t.cost != null;
   const rows = folders.map((f) => `
     <tr>
@@ -1301,7 +1312,7 @@ function renderPending(d, other) {
       <td class="num dim">${f.count}</td>
       <td class="num">${fmtSize(f.size)}</td>
       <td class="num dim"${f.hours == null ? ` data-tip="${esc(tipNoTime)}"` : ""}>${f.hours == null ? nodata : `≈${f.hours} h`}</td>
-      <td class="num${f.saving == null ? " tip-r" : ""}"${f.saving == null ? ` data-tip="${esc(tipNoSaving)}" style="color:var(--dim)"` : ` style="color:${f.saving < 0 ? "var(--other)" : "var(--h265)"}"`}>${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}</td>
+      <td class="num${f.saving == null ? " tip-r" : ""}"${f.saving == null ? ` data-tip="${esc(tipNoSaving)}" style="color:var(--dim)"` : ` style="color:${f.saving < 0 ? "var(--other)" : "var(--h265)"}"`}>${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}${f.partial ? `<div class="dim small" data-tip="${esc(tipParcial(f))}">${f.known}/${f.count}</div>` : ""}</td>
       ${showCost ? `<td class="num${f.cost == null ? " dim" : ""}">${f.cost == null ? nodata : "≈" + fmtEur(f.cost)}</td>` : ""}
     </tr>`).join("");
 

@@ -728,9 +728,12 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
 
     def enrich(d):
         d["hours"] = round(d["sec"] / 3600, 1) if d.get("sec_known") and d.get("sec") else None
-        # si falta alguna medida, el ahorro no es un total: no se falsea
-        d["saving"] = d["saving"] if d["known"] == d["count"] else None
+        # ahorro: se suma lo que está medido y se dice cuántos ficheros quedan
+        # fuera. Antes, un solo codec sin ratio (p. ej. mpeg4) dejaba la carpeta
+        # y el total en «sin datos» aunque el resto sí estuviera medido.
+        d["saving"] = d["saving"] if d["known"] else None
         d["unknown"] = d["count"] - d["known"]
+        d["partial"] = bool(d["saving"] is not None and d["unknown"])
         d["cost"] = (jobs.cost_for(d.get("sec"), worker or jobs.LOCAL_WORKER, _watts, _kwh)
                      if d.get("sec_known") else None)
         return d

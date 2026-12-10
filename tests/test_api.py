@@ -208,5 +208,53 @@ class TestColaApi(Base):
         self.assertEqual(self.client.get("/api/performance").status_code, 200)
 
 
+class TestAhorroParcial(Base):
+    """Un codec sin ratio medido no puede esconder el ahorro del resto."""
+
+    def setUp(self):
+        super().setUp()
+        ahora = time.time()
+        for i, codec in enumerate(("h264", "h264", "mpeg4")):
+            self.conn.execute(
+                "INSERT INTO files (path, name, dir, size, duration, vcodec,"
+                " width, height, fps, mtime, ctime) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (f"{LIB}/Peliculas/f{i}.mkv", f"f{i}.mkv", "Peliculas", 1000, 60.0,
+                 codec, 1920, 1080, 24.0, ahora, ahora))
+        self.conn.execute(
+            "INSERT INTO stats (job_id, preset_full, preset_name, src, target, in_size,"
+            " out_size, duration, seconds, finished, worker, width, height, fps, label)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (1, "My Presets/" + PRESET, PRESET, "h264", "av1", 1000, 550,
+             60.0, 30.0, ahora, "local", 1920, 1080, 24.0, "1080p"))
+        self.conn.commit()
+
+    @staticmethod
+    def pendientes():
+        return main.pending(path="", codecs="", q="", scope="pending",
+                            include_done=False, target="av1", preset="", worker="")
+
+    def test_se_suma_lo_medido_y_se_cuentan_los_que_faltan(self):
+        d = self.pendientes()
+        self.assertEqual(d["total"]["count"], 3)
+        self.assertEqual(d["total"]["unknown"], 1)
+        self.assertIsNotNone(d["total"]["saving"])
+        self.assertTrue(d["total"]["partial"])
+        carpeta = [f for f in d["by_folder"] if f["name"] == "Peliculas"][0]
+        self.assertEqual(carpeta["count"], 3)
+        self.assertEqual(carpeta["known"], 2)
+        self.assertIsNotNone(carpeta["saving"])
+        self.assertTrue(carpeta["partial"])
+
+    def test_sin_ningun_ratio_sigue_diciendo_sin_datos(self):
+        self.conn.execute("UPDATE files SET vcodec = 'mpeg4'")
+        self.conn.commit()
+        d = self.pendientes()
+        self.assertIsNone(d["total"]["saving"])
+        self.assertFalse(d["total"]["partial"])
+        carpeta = [f for f in d["by_folder"] if f["name"] == "Peliculas"][0]
+        self.assertIsNone(carpeta["saving"])
+        self.assertFalse(carpeta["partial"])
+
+
 if __name__ == "__main__":
     unittest.main()
