@@ -177,6 +177,47 @@ class TestRendimiento(Base):
         self.assertEqual((rows[0]["width"], rows[0]["height"]), (1794, 816))
 
 
+class TestAvisosDeMaquina(Base):
+    """El vigilante avisa de la caída y también de la vuelta."""
+
+    def marcar(self, nombre, segundos):
+        self.conn.execute(
+            "INSERT INTO workers (name, host, last_seen, version) VALUES (?,?,?,?)"
+            " ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen",
+            (nombre, "", time.time() - segundos, "2"))
+        self.conn.commit()
+
+    def test_avisa_caida_y_vuelta_una_sola_vez(self):
+        ahora = time.time()
+        self.marcar("pcsamuel", 700)                 # 11 min sin señales
+        avisados = {}
+        avisos = jobs._avisos_maquinas(self.conn, avisados, ahora)
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("sin conexión", avisos[0])
+        self.assertIn("pcsamuel", avisados)
+
+        # sigue caída: no repite el aviso
+        avisos = jobs._avisos_maquinas(self.conn, avisados, ahora + 60)
+        self.assertEqual(avisos, [])
+
+        # vuelve
+        self.marcar("pcsamuel", 0)
+        avisos = jobs._avisos_maquinas(self.conn, avisados, ahora + 180)
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("vuelve a estar conectado", avisos[0])
+        self.assertEqual(avisados, {})
+
+        # ya está arriba: nada más
+        avisos = jobs._avisos_maquinas(self.conn, avisados, ahora + 240)
+        self.assertEqual(avisos, [])
+
+    def test_una_caida_corta_no_avisa_nada(self):
+        self.marcar("local", 60)
+        avisados = {}
+        self.assertEqual(jobs._avisos_maquinas(self.conn, avisados, time.time()), [])
+        self.assertEqual(avisados, {})
+
+
 class TestCalidad(Base):
     """El análisis de calidad lo hace la máquina que convirtió el fichero."""
 

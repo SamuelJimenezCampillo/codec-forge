@@ -574,12 +574,16 @@ function queuedEstimate(j) {
 }
 
 function queuedEstimateTip(j) {
+  const maquina = (j.worker || "local") === "local" ? L("este servidor", "this server") : j.worker;
   if (!j.est_seconds && !j.est_size) {
-    return L("Todavía no hay conversiones medidas para este perfil y máquina.",
-             "No measured conversions for this profile and machine yet.");
+    return L(`Todavía no hay conversiones medidas para este perfil en ${maquina}.`,
+             `No measured conversions for this profile on ${maquina} yet.`);
   }
-  return L(`Estimado con las conversiones medidas: velocidad en ${j.worker || "este servidor"} y ratio del perfil.`,
-           `Estimated from measured conversions: speed on ${j.worker || "this server"} and profile ratio.`);
+  return j.est_worker
+    ? L(`Estimado con las conversiones medidas en ${maquina} y el ratio del perfil.`,
+        `Estimated from measured conversions on ${maquina} and the profile ratio.`)
+    : L("Estimado con la media de todas las máquinas (esta todavía no tiene muestras de este perfil) y el ratio del perfil.",
+        "Estimated from the average of all machines (this one has no samples for this profile yet) and the profile ratio.");
 }
 
 function renderJobs() {
@@ -1001,7 +1005,13 @@ async function pollJobs() {
     const hadRep = !!(state.system && state.system.replace);
     state.jobs = d.jobs || [];
     state.system = d.system || {};
-    renderJobs();
+    // no se repinta mientras hay un desplegable (máquina, perfil) o un campo
+    // en uso: el repintado cada 2 s se llevaba por delante la selección a
+    // medio hacer y el cambio se perdía
+    const ae = document.activeElement;
+    const usando = ae && ae.closest && ae.closest("#jobs")
+      && (ae.tagName === "SELECT" || ae.tagName === "INPUT");
+    if (!usando) renderJobs();
     const rep = state.system.replace || null;
     const running = state.jobs.some((j) => j.status === "running");
     if (prevRunning && !running) load();  // refresca la biblioteca al terminar
@@ -1293,10 +1303,19 @@ document.addEventListener("change", async (e) => {
   if (!r.ok) {
     const d = await r.json().catch(() => ({}));
     toast(d.detail || L("No se pudo cambiar", "Could not change"), "bad");
-  } else {
-    toast(L("Máquina cambiada", "Machine changed"), "ok");
+    await pollJobs();
+    return;
   }
-  await pollJobs();
+  toast(L("Máquina cambiada", "Machine changed"), "ok");
+  // refresco inmediato sin pasar por el sondeo: el desplegable sigue con el
+  // foco y el sondeo no repinta para no cortar la interacción, así que la
+  // estimación se quedaba con la máquina anterior hasta soltar el foco
+  try {
+    const d2 = await (await fetch("/api/jobs")).json();
+    state.jobs = d2.jobs || [];
+    state.system = d2.system || {};
+    renderJobs();
+  } catch (e) { /* si falla, el sondeo lo hará en el siguiente ciclo */ }
 });
 
 $("#targetsel").addEventListener("change", (e) => {

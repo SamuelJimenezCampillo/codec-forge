@@ -671,30 +671,49 @@ def _parse_eta(text):
 
 
 # ---------------------------------------------------------------- worker
+def _avisos_maquinas(conn, alerted, now, limit=600, interval=120):
+    """Textos de aviso por caídas y vueltas de cada máquina.
+
+    `alerted` guarda, por máquina avisada, el instante en que se avisó: así se
+    sabe cuánto tiempo estuvo fuera cuando vuelve.
+    """
+    avisos = []
+    for r in conn.execute("SELECT name, last_seen FROM workers").fetchall():
+        nombre, seen = r["name"], r["last_seen"] or 0
+        fuera = now - seen
+        if fuera > limit and not alerted.get(nombre):
+            running = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status='running' AND worker = ?",
+                (nombre,)).fetchone()[0]
+            extra = (f" y tiene {running} trabajo(s) en marcha" if running else "")
+            avisos.append(_T(
+                f"⚠️ <b>{nombre} sin conexión</b>\nLleva {int(fuera / 60)} min sin dar señales{extra}.",
+                f"⚠️ <b>{nombre} offline</b>\nNo signals for {int(fuera / 60)} min{extra}."))
+            alerted[nombre] = now
+        elif fuera <= interval * 2:
+            # vuelve a dar señales: si se avisó de la caída, se avisa de la
+            # vuelta con el tiempo que estuvo fuera
+            caida = alerted.pop(nombre, None)
+            if caida:
+                minutos = max(1, int((now - caida) / 60))
+                avisos.append(_T(
+                    f"✅ <b>{nombre} vuelve a estar conectado</b>\nEstuvo {minutos} min sin dar señales.",
+                    f"✅ <b>{nombre} is back online</b>\nIt was silent for {minutos} min."))
+    return avisos
+
+
 def _watchdog_loop(interval=120, limit=600):
-    """Avisa cuando una máquina lleva demasiado tiempo sin dar señales."""
+    """Avisa cuando una máquina se cae y cuando vuelve."""
     alerted = {}
     while True:
         time.sleep(interval)
         avisos = []
         try:
             conn = db.connect()
-            now = time.time()
-            for r in conn.execute("SELECT name, last_seen FROM workers").fetchall():
-                nombre, seen = r["name"], r["last_seen"] or 0
-                fuera = now - seen
-                if fuera > limit and not alerted.get(nombre):
-                    running = conn.execute(
-                        "SELECT COUNT(*) FROM jobs WHERE status='running' AND worker = ?",
-                        (nombre,)).fetchone()[0]
-                    extra = (f" y tiene {running} trabajo(s) en marcha" if running else "")
-                    avisos.append(_T(
-                        f"⚠️ <b>{nombre} sin conexión</b>\nLleva {int(fuera / 60)} min sin dar señales{extra}.",
-                        f"⚠️ <b>{nombre} offline</b>\nNo signals for {int(fuera / 60)} min{extra}."))
-                    alerted[nombre] = True
-                elif fuera <= interval * 2:
-                    alerted.pop(nombre, None)
-            conn.close()
+            try:
+                avisos = _avisos_maquinas(conn, alerted, time.time(), limit, interval)
+            finally:
+                conn.close()
         except Exception:  # noqa: BLE001
             pass
         # avisar fuera de la conexión: el envío a Telegram puede tardar
@@ -1879,6 +1898,8 @@ def list_jobs(limit=200):
             size = j.get("size") or info.get("size") or 0
             ratio = ratio_for(info.get("vcodec"), est["target"], est["ratio"]) if info else None
             j["est_target"] = est["target"]
+            # si la velocidad sale de esa máquina o de la media general
+            j["est_worker"] = (j.get("worker") or LOCAL_WORKER) if est.get("worker") else None
             j["est_seconds"] = (int(px * dur / est["throughput"])
                                 if (est.get("throughput") and dur) else None)
             j["est_size"] = int(size * ratio) if (ratio and size) else None
