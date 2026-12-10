@@ -246,8 +246,9 @@ línea y en las celdas de Tiempo y Ahorro) se explica el motivo.
 Cada trabajo en cola que aún no ha empezado muestra su tiempo y peso estimados
 en la tarjeta de la cola, con el mismo criterio.
 
-La tabla **Rendimiento medido** (misma sección) muestra solo la máquina elegida
-arriba: fps reales, porcentaje que ocupa la salida y número de muestras. Al
+La tabla **Rendimiento medido** (misma sección) muestra solo la combinación
+elegida arriba —máquina **y** perfil—: fps reales, porcentaje que ocupa la
+salida, número de muestras y cuándo fue la última. Al
 pulsar **Probar ahora** aparece una barra por resolución (720p, 1080p, 4K) con su
 estado —en cola, esperando a que la máquina acabe otro trabajo, convirtiendo con
 su porcentaje, o hecha con los fps y el tamaño— para que se vea que está

@@ -1279,7 +1279,7 @@ function gotoPending(path) {
 
 document.addEventListener("change", async (e) => {
   const sel = e.target;
-  if (sel && sel.id === "setbenchworker") { loadPerformance(); return; }
+  if (sel && (sel.id === "setbenchworker" || sel.id === "setbenchpreset")) { loadPerformance(); return; }
   if (!sel || sel.dataset.act !== "jworker") return;
   const r = await fetch(`/api/jobs/${sel.dataset.id}/worker`, {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -1376,34 +1376,59 @@ const AUDIO_FALLBACK = {
   none: ["nada: dejar la salida sin audio", "nothing: leave the output without audio"],
 };
 
+function hace(ts) {
+  if (!ts) return "—";
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  if (s < 90) return L("hace un momento", "just now");
+  const m = Math.round(s / 60);
+  if (m < 60) return L(`hace ${m} min`, `${m} min ago`);
+  const h = Math.round(m / 60);
+  if (h < 48) return L(`hace ${h} h`, `${h} h ago`);
+  return L(`hace ${Math.round(h / 24)} d`, `${Math.round(h / 24)} d ago`);
+}
+
 async function loadPerformance() {
   const box = $("#perfbox");
   if (!box) return;
   const sel = $("#setbenchworker");
   const maquina = (sel && sel.value) || "local";
+  const perfilSel = $("#setbenchpreset");
+  const perfil = (perfilSel && perfilSel.value) || "";
+  const perfilNombre = perfilSel && perfilSel.options[perfilSel.selectedIndex]
+    ? perfilSel.options[perfilSel.selectedIndex].textContent : (perfil || "—");
   const nombre = (w) => (w === "local" ? L("este servidor", "this server") : w);
   let d = {};
   try { d = await (await fetch("/api/performance")).json(); } catch (e) { box.textContent = "—"; return; }
   const todas = d.rows || [];
-  const rows = todas.filter((r) => (r.worker || "local") === maquina);
+  const rows = todas.filter((r) => (r.worker || "local") === maquina
+                                  && (!perfil || (r.preset_full || "") === perfil));
   if (!rows.length) {
-    box.textContent = todas.length
-      ? L(`Todavía no hay medidas de ${nombre(maquina)}. Usa «Probar ahora» con esa máquina.`,
-          `No measurements for ${nombre(maquina)} yet. Use “Test now” on that machine.`)
-      : L("Todavía no hay medidas. Usa «Probar ahora».",
-          "No measurements yet. Use “Test now”.");
+    const hayMaquina = todas.some((r) => (r.worker || "local") === maquina);
+    let aviso;
+    if (!todas.length) {
+      aviso = L("Todavía no hay medidas. Usa «Probar ahora».", "No measurements yet. Use “Test now”.");
+    } else if (hayMaquina) {
+      aviso = L(`Todavía no hay medidas de ${nombre(maquina)} con el perfil «${perfilNombre}». Prueba con ese perfil o elige otro.`,
+                `No measurements for ${nombre(maquina)} with the “${perfilNombre}” profile. Test with it or pick another.`);
+    } else {
+      aviso = L(`Todavía no hay medidas de ${nombre(maquina)}. Usa «Probar ahora» con esa máquina.`,
+                `No measurements for ${nombre(maquina)} yet. Use “Test now” on that machine.`);
+    }
+    box.textContent = aviso;
     return;
   }
-  box.innerHTML = `<table class="perftable">
-    <thead><tr><th>${L("Máquina", "Machine")}</th><th>${L("Resolución", "Resolution")}</th>
+  box.innerHTML = `<div class="dim small" style="margin-bottom:2px">${esc(nombre(maquina))} · ${esc(perfilNombre)}</div>
+    <table class="perftable">
+    <thead><tr><th>${L("Resolución", "Resolution")}</th>
       <th class="num">fps</th><th class="num">${L("Salida", "Output")}</th>
-      <th class="num">${L("Muestras", "Samples")}</th></tr></thead>
+      <th class="num">${L("Muestras", "Samples")}</th>
+      <th class="num">${L("Última", "Last")}</th></tr></thead>
     <tbody>${rows.map((r) => `<tr>
-      <td>${esc(r.worker === "local" ? L("este servidor", "this server") : r.worker)}</td>
       <td class="dim">${r.width}×${r.height}</td>
       <td class="num">${r.fps}</td>
       <td class="num">${r.ratio ? Math.round(r.ratio * 100) + " %" : "—"}</td>
-      <td class="num dim">${r.samples}</td></tr>`).join("")}</tbody></table>`;
+      <td class="num dim">${r.samples}</td>
+      <td class="num dim">${hace(r.last)}</td></tr>`).join("")}</tbody></table>`;
 }
 
 function applyTheme(theme) {

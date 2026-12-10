@@ -2748,18 +2748,22 @@ def performance():
     try:
         rows = [dict(r) for r in conn.execute(
             "SELECT worker, width, height, fps, duration, seconds, in_size, out_size, finished,"
-            " preset_name FROM stats")]
+            " preset_name, preset_full FROM stats")]
     finally:
         conn.close()
     grupos = {}
     for r in rows:
         if not (r["width"] and r["height"]):
             continue
-        clave = (r["worker"] or "local", r["width"], r["height"])
-        g = grupos.setdefault(clave, {"worker": clave[0], "width": r["width"],
+        # por perfil: un H.265 y un AV1 con el mismo nombre de resolución no se
+        # parecen en nada, y la tabla se filtra por el perfil elegido
+        clave = (r["preset_full"] or "", r["worker"] or "local", r["width"], r["height"])
+        g = grupos.setdefault(clave, {"worker": clave[1], "width": r["width"],
                                       "height": r["height"], "n": 0, "dur": 0.0,
                                       "seg": 0.0, "frames": 0.0, "size_in": 0,
-                                      "size_out": 0, "last": 0, "preset": r["preset_name"]})
+                                      "size_out": 0, "last": 0,
+                                      "preset": r["preset_name"] or r["preset_full"],
+                                      "preset_full": r["preset_full"] or ""})
         g["n"] += 1
         g["dur"] += r["duration"] or 0
         g["frames"] += (r["duration"] or 0) * (r["fps"] or 24)
@@ -2777,8 +2781,10 @@ def performance():
             "fps": round(fps_src, 1),
             "ratio": round(g["size_out"] / g["size_in"], 3) if g["size_in"] and g["size_out"] else None,
             "samples": g["n"], "last": int(g["last"]), "preset": g["preset"],
+            "preset_full": g["preset_full"],
         })
-    return sorted(out, key=lambda x: (x["worker"] != "local", x["worker"], x["height"]))
+    return sorted(out, key=lambda x: (x["worker"] != "local", x["worker"],
+                                      x["preset_full"], x["height"]))
 
 
 def worker_progress(job_id, pct=None, fps=None, eta=None, message=None):
