@@ -33,6 +33,14 @@ DEFAULTS = {
                    "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4\n"
                    "https://archive.org/download/bbb_sunflower_2160p_60fps_normal/"
                    "bbb_sunflower_2160p_60fps_normal.mp4"),
+    # vídeos de prueba en H.265 (720p, 1080p y 4K). Los dos codecs se comportan
+    # igual: se descargan y se cortan a 30 s
+    "bench_urls_h265": ("https://test-videos.co.uk/vids/bigbuckbunny/mp4/h265/720/"
+                        "Big_Buck_Bunny_720_10s_10MB.mp4\n"
+                        "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h265/1080/"
+                        "Big_Buck_Bunny_1080_10s_20MB.mp4\n"
+                        "https://syd1.mirror.jellyfin.org/test-videos/HDR/HDR10/HEVC/"
+                        "Test%20Jellyfin%204K%20HEVC%20HDR10%2040M.mp4"),
     # calidad
     "ssim_auto": True,                 # medir la calidad al terminar cada conversión
     "ssim_min": 0.95,
@@ -92,14 +100,14 @@ def _clean(values):
                 continue
         else:
             val = str(val if val is not None else "").strip()
-            if key == "bench_urls":
+            if key in ("bench_urls", "bench_urls_h265"):
                 val = [ln.strip() for ln in str(val).splitlines() if ln.strip()][:3]
                 buenas = []
                 for ln in val:
                     if ln.lower().startswith(("http://", "https://")):
                         buenas.append(ln)
                 if not val:                        # vacío = las de por defecto
-                    out[key] = DEFAULTS["bench_urls"]
+                    out[key] = DEFAULTS[key]
                 elif buenas:
                     out[key] = "\n".join(buenas)
                 # si escribes algo que no es una URL, se queda lo anterior

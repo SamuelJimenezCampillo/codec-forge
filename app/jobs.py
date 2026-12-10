@@ -2303,17 +2303,35 @@ BENCH_DEFAULT_URLS = [
     "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4",
     "auto",
 ]
+# H.265: Big Buck Bunny (test-videos.co.uk, SDR) en 720p y 1080p y el 4K HEVC
+# HDR10 del espejo de Jellyfin (CC BY-SA, 10 bits). Comprobados con ffprobe.
+BENCH_DEFAULT_URLS_H265 = [
+    "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h265/720/"
+    "Big_Buck_Bunny_720_10s_10MB.mp4",
+    "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h265/1080/"
+    "Big_Buck_Bunny_1080_10s_20MB.mp4",
+    "https://syd1.mirror.jellyfin.org/test-videos/HDR/HDR10/HEVC/"
+    "Test%20Jellyfin%204K%20HEVC%20HDR10%2040M.mp4",
+]
 BENCH_LABELS = ["720p", "1080p", "4K"]
 
 
-def bench_urls():
-    """Lista de vídeos de prueba (máximo 3: 720p, 1080p, 4K). Vacío = por defecto."""
+def bench_urls(codec="h264"):
+    """Vídeos de prueba de ese codec (máximo 3: 720p, 1080p, 4K).
+
+    Vacío = los de fábrica. H.264 y H.265 son listas independientes, pero se
+    comportan igual: los dos se descargan y se cortan a 30 s.
+    """
+    clave = "bench_urls_h265" if str(codec).lower() in ("h265", "hevc") else "bench_urls"
     try:
-        raw = cfg.get("bench_urls") or ""
+        raw = cfg.get(clave) or ""
     except Exception:  # noqa: BLE001
         raw = ""
     urls = [ln.strip() for ln in str(raw).splitlines() if ln.strip()][:3]
-    return urls or list(BENCH_DEFAULT_URLS)
+    if urls:
+        return urls
+    return list(BENCH_DEFAULT_URLS_H265 if clave == "bench_urls_h265"
+                else BENCH_DEFAULT_URLS)
 
 
 def bench_label(idx):
@@ -2365,69 +2383,16 @@ def ensure_bench_clip(url, urls=None):
 
 
 BENCH_CODECS = ("h264", "h265")
-
-
-def _res_label(height):
-    """720p / 1080p / 4K a partir de la altura del vídeo."""
-    if not height:
-        return "?"
-    if height >= 2000:
-        return "4K"
-    if height >= 1000:
-        return "1080p"
-    return "720p"
-
-
-def _cut_local(path, duration=None, seconds=BENCH_SECONDS):
-    """Trozo de `seconds` de un fichero de la biblioteca, sin recodificar."""
-    st = os.stat(path)
-    tag = hashlib.sha1(f"{path}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()[:8]
-    out = os.path.join(BENCH_DIR, f"local-{tag}.mkv")
-    try:
-        if os.path.getsize(out) > 200_000:
-            return out
-    except OSError:
-        pass
-    os.makedirs(BENCH_DIR, exist_ok=True)
-    start = 60 if (duration or 0) > seconds * 4 else 0
-    tmp = out + ".part.mkv"
-    subprocess.run(["ffmpeg", "-v", "error", "-ss", str(start), "-t", str(seconds),
-                    "-i", path, "-map", "0:v:0", "-c", "copy", "-y", tmp],
-                   check=True, timeout=300)
-    os.replace(tmp, out)
-    return out
-
-
-def h265_bench_clip():
-    """Un trozo de un H.265 real de la biblioteca (mejor si es 1080p).
-
-    Medir el ratio H.265→destino sobre contenido real es mejor que recodificar
-    un clip H.264 a H.265: eso tarda minutos en el servidor y el resultado no
-    se parece a los H.265 que hay en la biblioteca.
-    """
-    conn = db.connect()
-    try:
-        row = conn.execute(
-            "SELECT path, duration FROM files"
-            " WHERE vcodec = 'h265' AND size > 20000000 AND probe_ok = 1"
-            " ORDER BY CASE WHEN height BETWEEN 1000 AND 1200 THEN 0 ELSE 1 END,"
-            " size DESC LIMIT 1").fetchone()
-    finally:
-        conn.close()
-    if not row:
-        return None
-    try:
-        return _cut_local(row["path"], row["duration"])
-    except Exception:  # noqa: BLE001
-        return None
+BENCH_CODEC_NAMES = {"h264": "H.264", "h265": "H.265"}
 
 
 def start_benchmark(worker, preset, codecs=None):
     """Encola conversiones cortas para medir velocidad y ratio.
 
-    `codecs` elige el codec de ORIGEN que se mide: las pruebas de un fichero
-    H.265 dan el ratio H.265→destino, que antes era una constante de
-    PAIR_RATIO. En H.264 se usan los clips fijos (Sintel/BBB, CC BY).
+    Por cada codec de origen marcado (H.264 y/o H.265) se prepara un clip por
+    resolución —720p, 1080p y 4K— desde la lista de vídeos de prueba de ESE
+    codec. Los dos se comportan igual: se descargan y se cortan a 30 s, y cada
+    muestra queda etiquetada con su codec de origen.
     """
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
@@ -2435,25 +2400,17 @@ def start_benchmark(worker, preset, codecs=None):
     pedidos = [c for c in (codecs or ["h264"]) if c in BENCH_CODECS] or ["h264"]
     worker = worker or LOCAL_WORKER
 
-    # los clips se preparan ANTES de tocar la base: bajar o cortar tarda, y
+    # los clips se descargan y cortan ANTES de tocar la base: el de 4K tarda y
     # con una transacción abierta se bloqueaba a los agentes
     prepared = []          # (codec, etiqueta, ruta, tamaño, duración)
-    if "h264" in pedidos:
-        urls = bench_urls()
+    for codec in pedidos:
+        urls = bench_urls(codec)
         if not urls:
-            raise ValueError("no hay vídeos de prueba configurados")
+            raise ValueError(f"no hay vídeos de prueba {BENCH_CODEC_NAMES[codec]}")
         for idx, url in enumerate(urls):
             path = ensure_bench_clip(url, urls)
-            prepared.append(("h264", bench_label(idx), path,
+            prepared.append((codec, bench_label(idx), path,
                              os.path.getsize(path), _probe_duration(path)))
-    if "h265" in pedidos:
-        path = h265_bench_clip()
-        if not path:
-            raise ValueError("no hay ningún fichero H.265 en la biblioteca: "
-                             "desmarca H.265 o espera a que termine el escaneo")
-        _w, alto, _f, _c = _probe_stream(path)
-        prepared.append(("h265", _res_label(alto), path,
-                         os.path.getsize(path), _probe_duration(path)))
 
     conn = db.connect()
     ids = []
@@ -2465,9 +2422,7 @@ def start_benchmark(worker, preset, codecs=None):
                      " AND preset_full = ?", (worker, preset))
         conn.execute("DELETE FROM jobs WHERE kind = 'bench'")
         for codec, etiqueta, path, size, dur in prepared:
-            nombre = (f"Prueba de velocidad {etiqueta} (H.265 de la biblioteca)"
-                      if codec == "h265"
-                      else f"Prueba de velocidad {etiqueta} (Sintel, CC BY)")
+            nombre = f"Prueba de velocidad {etiqueta} ({BENCH_CODEC_NAMES[codec]})"
             cur = conn.execute(
                 "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full, status,"
                 " created, worker, kind, progress) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",

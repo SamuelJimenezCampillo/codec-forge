@@ -1720,18 +1720,20 @@ function renderSettings() {
               `<option value="${esc(p.full)}" ${p.full === (st.default_preset || (presets[0] || {}).full) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
             <button class="btn tiny" id="setbenchgo">${L("Probar ahora", "Test now")}</button>
             <label class="bchk" data-tip="${esc(L(
-              "H.264 usa los clips fijos de prueba (Sintel/Big Buck Bunny). H.265 corta 30 s de un fichero H.265 real de tu biblioteca: así el ratio H.265→destino se mide en vez de estimarse con una constante.",
-              "H.264 uses the fixed test clips (Sintel/Big Buck Bunny). H.265 cuts 30 s from a real H.265 file in your library, so the H.265→target ratio is measured instead of taken from a constant."))}">
+              "Mide con los vídeos de prueba en H.264 (lista de abajo): 720p, 1080p y 4K.",
+              "Measures with the H.264 test videos (list below): 720p, 1080p and 4K."))}">
               <input type="checkbox" id="benchh264" checked> H.264</label>
             <label class="bchk" data-tip="${esc(L(
-              "Mide con un H.265 de la biblioteca (mejor si tiene 1080p). Necesita que haya alguno escaneado; tarda lo mismo que una prueba normal.",
-              "Measures with an H.265 from the library (1080p preferred). Needs at least one scanned; takes as long as a normal test."))}">
+              "Mide con los vídeos de prueba en H.265 (su propia lista): 720p, 1080p y 4K. Igual que H.264, se descargan y se cortan a 30 s; así el ratio H.265→destino sale medido y no de una constante.",
+              "Measures with the H.265 test videos (its own list): 720p, 1080p and 4K. Like H.264 they are downloaded and cut to 30 s, so the H.265→target ratio is measured instead of taken from a constant."))}">
               <input type="checkbox" id="benchh265"> H.265</label>
           </div>
           <div id="benchprog" class="benchprog"></div>
           <div class="dim small" style="margin:8px 0 4px">${L("Vídeos de prueba: una URL por línea (720p, 1080p, 4K). Se descarga solo un trozo de 30 s la primera vez.", "Test videos: one URL per line (720p, 1080p, 4K). Only a 30 s chunk is downloaded the first time.")}</div>
           <textarea id="setbenchs" rows="3" spellcheck="false">${esc(st.bench_urls || "")}</textarea>
-          <div class="dim small" id="setbenchinfo">${L("Convierte 52 s de Sintel (Creative Commons) en cada resolución para medir velocidad y tamaño reales. Se descargan una sola vez. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts 52 s of Sintel (Creative Commons) at each resolution to measure real speed and size. Downloaded once. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
+          <div class="dim small" style="margin:8px 0 4px">${L("Vídeos de prueba en H.265: una URL por línea (720p, 1080p, 4K).", "H.265 test videos: one URL per line (720p, 1080p, 4K).")}</div>
+          <textarea id="setbenchsh265" rows="3" spellcheck="false">${esc(st.bench_urls_h265 || "")}</textarea>
+          <div class="dim small" id="setbenchinfo">${L("Convierte un trozo corto de cada vídeo de prueba (Sintel y Big Buck Bunny, Creative Commons) en cada resolución para medir velocidad y tamaño reales: tres pruebas en H.264 y, si lo marcas, tres en H.265. Se descargan una sola vez. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts a short chunk of each test video (Sintel and Big Buck Bunny, Creative Commons) at each resolution to measure real speed and size: three H.264 tests and, if ticked, three H.265 tests. Downloaded once. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
         </div>
       </div>
       <div class="setrow stack">
@@ -1905,6 +1907,7 @@ $("#settingssave").addEventListener("click", async () => {
     notify_done: $("#setndone").checked,
     notify_error: $("#setnerror").checked,
     bench_urls: $("#setbenchs").value,
+    bench_urls_h265: $("#setbenchsh265").value,
     auth_enabled: $("#setauthen").checked,
     auth_user: $("#setauthuser").value.trim(),
     notify_replace: $("#setnreplace").checked,

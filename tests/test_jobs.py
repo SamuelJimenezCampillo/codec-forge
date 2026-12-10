@@ -587,16 +587,7 @@ class TestEditarPerfil(Base):
 
 
 class TestPruebasDeVelocidad(Base):
-    """Medir una máquina con H.264 (clips fijos) y H.265 (de la biblioteca)."""
-
-    def _fichero(self, nombre, codec, alto=1080, tam=60_000_000):
-        ahora = time.time()
-        self.conn.execute(
-            "INSERT INTO files (path, name, dir, size, duration, vcodec, width, height,"
-            " fps, probe_ok, mtime, ctime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (f"{LIB}/Peliculas/{nombre}", nombre, "Peliculas", tam, 600.0, codec,
-             1920, alto, 24.0, 1, ahora, ahora))
-        self.conn.commit()
+    """H.264 y H.265 se miden igual: sus URLs, tres resoluciones por codec."""
 
     def _stat(self, job_id, preset_full, src, in_size=1000, out_size=550):
         self.conn.execute(
@@ -607,25 +598,21 @@ class TestPruebasDeVelocidad(Base):
              time.time(), "local", 1920, 1080, 24.0, "1080p"))
         self.conn.commit()
 
-    def test_el_clip_h265_sale_de_la_biblioteca(self):
-        self._fichero("uno.mkv", "h264", tam=90_000_000)
-        self._fichero("dos.mkv", "h265", tam=50_000_000)
-        with mock.patch.object(jobs, "_cut_local", return_value="/tmp/c.mkv") as cortar:
-            ruta = jobs.h265_bench_clip()
-        self.assertEqual(ruta, "/tmp/c.mkv")
-        self.assertTrue(cortar.call_args[0][0].endswith("dos.mkv"))
+    def test_cada_codec_usa_su_lista_de_urls(self):
+        h264, h265 = jobs.bench_urls("h264"), jobs.bench_urls("h265")
+        self.assertEqual(len(h264), 3)
+        self.assertEqual(len(h265), 3)
+        self.assertNotEqual(h264, h265)
+        # los dos primeros son HEVC de test-videos.co.uk; el 4K, el del espejo
+        # de Jellyfin (su ruta no lleva «h265», lleva «HEVC»)
+        self.assertTrue(all("h265" in u for u in h265[:2]))
+        self.assertIn("HEVC", h265[2])
+        # vacío en los ajustes = las de fábrica, no una lista vacía
+        settings.update({"bench_urls_h265": ""})
+        self.assertEqual(jobs.bench_urls("h265"), h265)
 
-    def test_sin_h265_avisa_claro(self):
-        self._fichero("uno.mkv", "h264")
-        self.assertIsNone(jobs.h265_bench_clip())
-        with mock.patch.object(jobs, "load_presets",
-                               return_value=[{"full": PRESET, "name": "AV1 Prueba"}]):
-            with self.assertRaises(ValueError) as ctx:
-                jobs.start_benchmark("local", PRESET, ["h265"])
-        self.assertIn("H.265", str(ctx.exception))
-
-    def test_crea_una_prueba_por_codec_y_borra_las_anteriores(self):
-        clip = self.write(os.path.join(OUT, ".benchmark", "local-x.mkv"), b"0" * 5000)
+    def test_tres_pruebas_por_codec_y_borra_las_anteriores(self):
+        clip = self.write(os.path.join(OUT, ".benchmark", "clip.mp4"), b"0" * 5000)
         viejo = self.add_job("viejo.mkv", status="done", kind="bench")
         # muestra vieja de la MISMA máquina y perfil: se reemplaza
         self.conn.execute("INSERT INTO stats (job_id, preset_full, src, target, in_size,"
@@ -640,18 +627,21 @@ class TestPruebasDeVelocidad(Base):
         self.conn.commit()
         with mock.patch.object(jobs, "load_presets",
                                return_value=[{"full": PRESET, "name": "AV1 Prueba"}]), \
-             mock.patch.object(jobs, "h265_bench_clip", return_value=clip), \
-             mock.patch.object(jobs, "_probe_stream", return_value=(1920, 1080, 24.0, "h265")), \
-             mock.patch.object(jobs, "_probe_duration", return_value=30.0):
-            ids = jobs.start_benchmark("pcsamuel", PRESET, ["h265"])
-        self.assertEqual(len(ids), 1)
-        fila = self.conn.execute("SELECT * FROM jobs WHERE id = ?", (ids[0],)).fetchone()
-        self.assertEqual(fila["kind"], "bench")
-        self.assertIn("H.265", fila["name"])
-        self.assertEqual(fila["worker"], "pcsamuel")
+             mock.patch.object(jobs, "ensure_bench_clip", return_value=clip), \
+             mock.patch.object(jobs, "_probe_duration", return_value=10.0):
+            ids = jobs.start_benchmark("pcsamuel", PRESET, ["h264", "h265"])
+        self.assertEqual(len(ids), 6)                       # 3 resoluciones × 2 codecs
+        filas = [dict(r) for r in self.conn.execute(
+            "SELECT * FROM jobs WHERE kind = 'bench'")]
+        self.assertEqual({f["worker"] for f in filas}, {"pcsamuel"})
+        self.assertEqual({f["name"].rsplit("(", 1)[-1].rstrip(")") for f in filas},
+                         {"H.264", "H.265"})
+        self.assertEqual({f["rel"].rsplit("-", 1)[-1] for f in filas},
+                         {"720p", "1080p", "4K"})
+        self.assertEqual(len([f for f in filas if "H.265" in f["name"]]), 3)
         # las pruebas anteriores y sus medidas no se acumulan
         self.assertIsNone(self.conn.execute(
-            "SELECT * FROM jobs WHERE kind='bench' AND id <> ?", (ids[0],)).fetchone())
+            "SELECT * FROM jobs WHERE kind = 'bench' AND id = ?", (viejo,)).fetchone())
         self.assertIsNone(self.conn.execute(
             "SELECT * FROM stats WHERE job_id = ?", (viejo,)).fetchone())
         self.assertIsNotNone(self.conn.execute(

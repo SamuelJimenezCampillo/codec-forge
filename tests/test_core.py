@@ -233,7 +233,7 @@ class TestBenchmark(Base):
         orig = (jobs.ensure_bench_clip, jobs._probe_duration, jobs.bench_urls)
         jobs.ensure_bench_clip = lambda url, urls=None: clip
         jobs._probe_duration = lambda _p: 52.2
-        jobs.bench_urls = lambda: ["http://x/a-720p.mp4", "http://x/b-1080p.mp4", "auto"]
+        jobs.bench_urls = lambda codec="h264": ["http://x/a-720p.mp4", "http://x/b-1080p.mp4", "auto"]
         try:
             ids = jobs.start_benchmark("pcsamuel", PRESET)
         finally:
@@ -249,7 +249,7 @@ class TestBenchmark(Base):
         # una nueva tanda sustituye a la anterior
         jobs.ensure_bench_clip = lambda url, urls=None: clip
         jobs._probe_duration = lambda _p: 52.2
-        jobs.bench_urls = lambda: ["http://x/a-720p.mp4"]
+        jobs.bench_urls = lambda codec="h264": ["http://x/a-720p.mp4"]
         try:
             ids2 = jobs.start_benchmark("local", PRESET)
         finally:
