@@ -134,6 +134,8 @@ class TestTokenDeAgente(Base):
         os.environ["WORKER_TOKEN"] = "secreto-123"
         try:
             self.assertEqual(self.client.get("/api/jobs").status_code, 200)
+            # /api/workers es la lista de máquinas para la web: no lleva token
+            self.assertEqual(self.client.get("/api/workers").status_code, 200)
         finally:
             os.environ.pop("WORKER_TOKEN", None)
 

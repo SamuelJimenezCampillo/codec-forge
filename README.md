@@ -366,11 +366,33 @@ Tres detalles que cuestan tiempo si no se saben:
 Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
 (`gpus: all` con NVIDIA, o `/dev/dri` con Intel).
 
+## Copia de seguridad y actualización
+
+Todo el estado vive en `data/` (la base `library.db` con la biblioteca escaneada,
+ajustes, cola y medidas) y en `presets/` (los perfiles que importaste). Copia esas
+dos carpetas y ya está; las salidas están en `convertidos/`.
+
+Para actualizar: copia `data/`, baja la versión nueva y `docker compose up -d
+--build`. Las migraciones de la base se aplican solas al arrancar. Si tienes
+conversiones en marcha, `up -d` las corta: espera a que la cola esté vacía o
+reinicia solo la app (ver «Convertir en otra máquina»).
+
 ## Seguridad
 
 Por defecto la app **no pide acceso**: está pensada para una red de confianza.
 En **Ajustes → Acceso** puedes activar usuario y contraseña (guarda la clave con
 PBKDF2 y una cookie firmada; los agentes quedan fuera para que sigan trabajando).
+El login admite 5 fallos por IP y luego espera 5 minutos.
+
+La API de los agentes (`/api/worker/*`) se puede cerrar con un token: define
+`WORKER_TOKEN` en el `.env` (o déjalo en `data/worker_token`, que se puede cambiar
+sin recrear el contenedor) y pon el mismo valor en cada agente
+(`docker-compose.worker.yml`). Sin la cabecera `X-Worker-Token` responde 401, así
+que nadie en la red puede dar por terminado un trabajo ni falsear un resultado.
+Si no defines nada, funciona como siempre. El agente, además, rechaza cualquier
+comando que no sea `HandBrakeCLI` sobre rutas de `/media`, `/output`, `/data` o
+`/tmp`.
+
 Aun así, para exponerla fuera de tu LAN es mejor un proxy con autenticación o una
 VPN, y no publiques el puerto directamente en Internet. El `.env` contiene el
 token del bot: no lo subas al repositorio (ya está en `.gitignore`).
@@ -399,5 +421,14 @@ MIT. Ver `LICENSE`.
   copia en `_Originales` si tienes «guardar originales» activado.
 - Los `.iso` (imágenes de Blu-ray) se excluyen: ffprobe no puede leerlos.
 - Archivos sin pista de vídeo salen como "Sin pista de vídeo".
+- Los ficheros generados y los sustituidos los crea el contenedor como root: los
+  deja con el dueño de `FILE_UID`/`FILE_GID` (por defecto 1000:1000). Si tu
+  usuario no es el 1000 —en un NAS suele no serlo—, defínelos con `id -u`/`id -g`
+  o Jellyfin puede no poder escribir junto a ellos.
+- La primera vez no hay medidas, así que los tiempos y el ahorro salen como «sin
+  datos»: se rellenan solos con la primera conversión o lanzando la prueba de
+  velocidad en **Ajustes → Estimaciones** (720p, 1080p y 4K por máquina).
+- El idioma por defecto es el del navegador; se puede fijar en español o inglés
+  en **Ajustes → Idioma**, o volver a «Automático».
 - El rescan manual (botón) solo analiza ficheros nuevos o modificados
   (compara tamaño + mtime). Para reprocesar todo, `POST /api/scan?force=true`.

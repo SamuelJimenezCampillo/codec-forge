@@ -35,7 +35,10 @@ const state = {
 const _rawFetch = window.fetch.bind(window);
 window.fetch = async (url, opts) => {
   const r = await _rawFetch(url, opts);
-  if (r.status === 401 && !String(url).includes("/api/login")) { location.href = "/login"; }
+  // un solo 401 no debe meter la página en un bucle de redirecciones
+  if (r.status === 401 && !String(url).includes("/api/login") && location.pathname !== "/login") {
+    location.href = "/login";
+  }
   return r;
 };
 
@@ -119,6 +122,14 @@ const t = (key, vars) => {
 };
 // texto corto en línea: L("español", "english")
 const L = (es, en) => (LANG === "en" ? en : es);
+
+// idioma vacío = el del navegador (para que un amigo que no habla español
+// no se encuentre la interfaz en español)
+function idiomaDe(st) {
+  const v = st && st.lang;
+  if (v === "es" || v === "en") return v;
+  return String(navigator.language || "es").toLowerCase().startsWith("es") ? "es" : "en";
+}
 
 function applyI18n(root = document) {
   root.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -1174,7 +1185,7 @@ function renderPending(d, other) {
     : L(`≈${t.hours} h de conversión`, `≈${t.hours} h of conversion`);
   $("#pendinginfo").textContent = L(
     `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`,
-    `${t.count} files in ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`) +
+    `${t.count} file${t.count === 1 ? "" : "s"} in ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`) +
     (d.recompress && t.saving != null
       ? (t.saving < 0 ? L(" · aviso: este cambio no ahorra nada, AV1 es más eficiente que H.265", " · warning: this saves nothing, AV1 is more efficient than H.265")
                       : L(" · recomprimir un codec ya moderno ahorra mucho menos", " · recompressing an already modern codec saves much less"))
@@ -1255,15 +1266,14 @@ function renderPending(d, other) {
 
   // en una carpeta sin subcarpetas no hay filas que enseñar: se resume en una
   const folders = d.by_folder.length ? d.by_folder
-    : (t.count ? [{ name: L("(esta carpeta)", "(this folder)"), count: t.count, size: t.size,
-                    hours: t.hours, saving: t.saving, self: true }] : []);
+    : (t.count ? [{ count: t.count, size: t.size, hours: t.hours, saving: t.saving, self: true }] : []);
   const tipNoTime = L("Todavía no hay conversiones medidas: no se puede estimar cuánto tardará.",
                       "No measured conversions yet: the duration can't be estimated.");
   const tipNoSaving = L("Todavía no hay conversiones medidas: no se puede estimar cuánto espacio se ahorrará.",
                         "No measured conversions yet: the saving can't be estimated.");
   const rows = folders.map((f) => `
     <tr>
-      <td>${f.self ? `<span class="fname dim">${esc(f.name)}</span>`
+      <td>${f.self ? `<span class="fname dim">${L("(esta carpeta)", "(this folder)")}</span>`
         : `<a class="fname pfile" data-goto="${esc(rel ? rel + "/" + f.name : f.name)}" title="${L("Abrir", "Open")}">${esc(f.name)}</a>`}</td>
       <td class="num dim">${f.count}</td>
       <td class="num">${fmtSize(f.size)}</td>
@@ -1537,7 +1547,8 @@ function renderSettings() {
       <div class="setrow">
         <label for="setlang">${L("Idioma", "Language")}</label>
         <select id="setlang">
-          <option value="es" ${st.lang !== "en" ? "selected" : ""}>Español</option>
+          <option value="" ${!st.lang ? "selected" : ""}>${L("Automático (el del navegador)", "Automatic (browser language)")}</option>
+          <option value="es" ${st.lang === "es" ? "selected" : ""}>Español</option>
           <option value="en" ${st.lang === "en" ? "selected" : ""}>English</option>
         </select>
       </div>
@@ -1819,7 +1830,9 @@ $("#settingssave").addEventListener("click", async () => {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { toast(d.detail || L("No se pudo guardar", "Could not save"), "bad"); return; }
   state.settings = d.settings || values;
-  LANG = state.settings.lang === "en" ? "en" : "es";
+  const antes = LANG;
+  LANG = idiomaDe(state.settings);
+  if (antes !== LANG) { location.reload(); return; }   // repinta todo, sin restos
   applyTheme(state.settings.theme);
   applyI18n();
   updateScopeLabels();
@@ -1833,7 +1846,7 @@ async function loadSettings() {
     const d = await (await fetch("/api/settings")).json();
     state.settings = d.settings || {};
   } catch (e) { state.settings = {}; }
-  LANG = state.settings.lang === "en" ? "en" : "es";
+  LANG = idiomaDe(state.settings);
 }
 
 /* ---------------- perfiles de HandBrake ---------------- */

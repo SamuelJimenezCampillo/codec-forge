@@ -155,7 +155,8 @@ async def _auth_mw(request: Request, call_next):
       cualquiera podría reclamar un trabajo o darlo por terminado.
     """
     path = request.url.path
-    if path.startswith("/api/worker"):
+    # ojo: "/api/workers" (la lista para la web) NO es la API de los agentes
+    if path == "/api/worker" or path.startswith("/api/worker/"):
         if not auth.worker_ok(request.headers.get(auth.WORKER_HEADER)):
             return JSONResponse({"detail": "token de agente incorrecto"}, status_code=401)
         return await call_next(request)
@@ -694,10 +695,13 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
             c["saving"] += saving
             c["known"] += 1
         rest = r["path"][len(base) + 1:]
-        top = rest.split("/", 1)[0] if "/" in rest else "(esta carpeta)"
+        # los ficheros de esta misma carpeta no llevan nombre: el idioma se
+        # decide en la web, no aquí
+        propio = "/" not in rest
+        top = None if propio else rest.split("/", 1)[0]
         f = by_folder.setdefault(top, {"name": top, "count": 0, "size": 0,
                                        "duration": 0, "sec": 0.0, "sec_known": True,
-                                       "saving": 0, "known": 0})
+                                       "saving": 0, "known": 0, "self": propio})
         f["count"] += 1
         f["size"] += size
         f["duration"] += dur

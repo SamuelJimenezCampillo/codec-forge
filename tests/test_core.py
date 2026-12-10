@@ -67,7 +67,8 @@ class TestSettings(Base):
         db.set_meta(conn, settings.KEY, "no es json")
         conn.commit()
         conn.close()
-        self.assertEqual(settings.get("lang"), "es")
+        # idioma por defecto: automático (lo resuelve el navegador)
+        self.assertEqual(settings.get("lang"), "")
 
 
 class TestAvisosPorTipo(Base):

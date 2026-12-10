@@ -21,6 +21,10 @@ services:
       - PRESETS_FILE=/presets/presets.json
       - DB_PATH=/data/library.db
       - TZ=${TZ:-Europe/Madrid}
+      # dueño de los ficheros generados: si tu usuario no es el 1000,
+      # define FILE_UID/FILE_GID (con `id -u` y `id -g`)
+      - FILE_UID=${FILE_UID:-1000}
+      - FILE_GID=${FILE_GID:-1000}
     volumes:
       - ./biblioteca:/media:ro
       - ./biblioteca:/library

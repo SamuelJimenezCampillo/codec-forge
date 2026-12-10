@@ -21,6 +21,9 @@ services:
       - WORKER_HOST=${WORKER_HOST:-}
       - TZ=${TZ:-Europe/Madrid}
       - WORKER_POLL=10
+      # si el servidor tiene token de agentes (WORKER_TOKEN o /data/worker_token),
+      # ponlo aquí con el mismo valor: WORKER_TOKEN=... en el .env
+      - WORKER_TOKEN=${WORKER_TOKEN:-}
       # perfiles: el agente se descarga /api/presets/file del servidor
       - PRESETS_FILE=/data/presets.json
     volumes:

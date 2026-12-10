@@ -13,7 +13,7 @@ KEY = "settings"
 
 DEFAULTS = {
     # interfaz
-    "lang": "es",                      # es | en
+    "lang": "",                        # es | en | vacío = el del navegador
     # audio
     "audio_langs": "",                 # "spa,eng" (orden de preferencia); vacío = las del perfil
     "audio_fallback": "all",           # all = todas las del fichero | first = solo la primera | none = sin audio
@@ -57,7 +57,7 @@ DEFAULTS = {
 }
 
 _ALLOWED = {
-    "lang": {"es", "en"},
+    "lang": {"", "es", "en"},
     "audio_fallback": {"all", "first", "none"},
     "jellyfin_action": {"suspend", "requeue"},
     "theme": {"dark", "light"},
