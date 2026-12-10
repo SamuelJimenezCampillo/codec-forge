@@ -1200,7 +1200,6 @@ function renderPending(d, other) {
           ` · ${vel} at 1080p on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
     : L(" · sin datos todavía", " · no data yet");
   pi.dataset.tip = tip;              // toda la línea responde al ratón
-  pi.title = tip;
   const sp = document.createElement("span");
   sp.className = "tipper";
   sp.textContent = `${estTxt} ⓘ`;
@@ -1212,7 +1211,6 @@ function renderPending(d, other) {
     // H.265→AV1, y "todo" excluye el codec de destino): compararlos engaña
     cmp.innerHTML = "";
     delete cmp.dataset.tip;
-    cmp.title = "";
   } else if (cmp) {
     const parts = [];
     for (const [data, isCur] of [[d, true], [other, false]]) {
@@ -1227,12 +1225,10 @@ function renderPending(d, other) {
     cmp.innerHTML = parts.length > 1 ? L("Comparativa · ", "Comparison · ") + parts.join(" &nbsp;|&nbsp; ") : "";
     if (parts.length <= 1) {
       delete cmp.dataset.tip;
-      cmp.title = "";
     } else {
       const ctip = L("Compara convertir todo lo pendiente a AV1 o a H.265: archivos, horas estimadas y espacio que se ahorraría. Si pone «sin datos» es que todavía no hay conversiones medidas para calcularlo.",
                      "Compares converting everything pending to AV1 or H.265: files, estimated hours and space saved. «no data» means there are no measured conversions yet.");
       cmp.dataset.tip = ctip;
-      cmp.title = ctip;
     }
   }
 
@@ -1389,6 +1385,56 @@ const AUDIO_FALLBACK = {
   first: ["solo la primera pista (audio principal)", "only the first track (main audio)"],
   none: ["nada: dejar la salida sin audio", "nothing: leave the output without audio"],
 };
+
+/* ---------- burbujas de ayuda: una sola, colocada junto al elemento ---------- */
+let tipBox = null;
+
+function showTip(target) {
+  const texto = target.getAttribute("data-tip");
+  if (!texto) return;
+  if (!tipBox) {
+    tipBox = document.createElement("div");
+    tipBox.className = "floattip";
+    document.body.appendChild(tipBox);
+  }
+  tipBox.textContent = texto;
+  tipBox.style.display = "block";
+
+  const r = target.getBoundingClientRect();
+  const vw = window.innerWidth, vh = window.innerHeight;
+  tipBox.style.maxWidth = Math.min(340, vw - 16) + "px";
+  const bw = tipBox.offsetWidth, bh = tipBox.offsetHeight;
+
+  // centrada en el elemento, pero sin salirse por los lados
+  let left = r.left + r.width / 2 - bw / 2;
+  left = Math.max(8, Math.min(left, vw - bw - 8));
+  // encima si cabe; si no, debajo
+  let top = r.top - bh - 8;
+  if (top < 8) top = Math.min(vh - bh - 8, r.bottom + 8);
+  tipBox.style.left = Math.round(left) + "px";
+  tipBox.style.top = Math.round(top) + "px";
+  if (target.hasAttribute("title")) target.removeAttribute("title");
+}
+
+function hideTip() {
+  if (tipBox) tipBox.style.display = "none";
+}
+
+document.addEventListener("mouseover", (e) => {
+  const el = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
+  if (el) showTip(el);
+});
+document.addEventListener("mouseout", (e) => {
+  const el = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
+  if (el && !(e.relatedTarget && el.contains(e.relatedTarget))) hideTip();
+});
+document.addEventListener("focusin", (e) => {
+  const el = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
+  if (el) showTip(el);
+});
+document.addEventListener("focusout", hideTip);
+window.addEventListener("scroll", hideTip, { passive: true });
+window.addEventListener("resize", hideTip);
 
 function hace(ts) {
   if (!ts) return "—";
