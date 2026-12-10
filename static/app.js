@@ -1924,8 +1924,13 @@ function presetEditor(p) {
   const nombre = p.imported ? p.name : `${p.name} (editado)`;
   const velocidades = Array.isArray(p.speeds) ? p.speeds : [];
   const usaCrf = p.quality_type == null || Number(p.quality_type) === 2;
+  const qmin = p.quality_min != null ? Number(p.quality_min) : 0;
+  const qmax = p.quality_max != null ? Number(p.quality_max) : 63;
   const crf = usaCrf
-    ? `<input data-quality type="number" min="0" max="63" step="0.5" value="${Number(p.quality ?? 25)}">`
+    ? `<input data-quality type="number" min="${qmin}" max="${qmax}" step="0.5" value="${Number(p.quality ?? 25)}"
+         data-tip="${esc(L(
+           `CRF de ${qmin} a ${qmax} con ${p.encoder || "este codificador"}: 0 es pérdida cero (fichero enorme) y ${qmax} la peor calidad. Fuera de ese rango HandBrake lo rechaza.`,
+           `CRF from ${qmin} to ${qmax} with ${p.encoder || "this encoder"}: 0 is lossless (huge file) and ${qmax} the worst quality. Outside that range HandBrake rejects it.`))}">`
     : `<div class="dim small">${L(
         `Este perfil va por bitrate (${p.bitrate ?? "?"} kbps), no por CRF: solo se pueden cambiar la velocidad y el nombre.`,
         `This profile uses bitrate (${p.bitrate ?? "?"} kbps), not CRF: only speed and name can be changed.`)}</div>`;
@@ -2034,7 +2039,23 @@ $("#presetslist").addEventListener("click", async (e) => {
   const qEl = box.querySelector("[data-quality]");
   const sEl = box.querySelector("[data-speed]");
   const nEl = box.querySelector("[data-name]");
-  if (qEl) body.quality = Number(String(qEl.value).replace(",", "."));
+  if (qEl) {
+    // vacío no puede convertirse en 0 (CRF 0 es pérdida cero): se corta aquí
+    const raw = String(qEl.value || "").trim().replace(",", ".");
+    const q = Number(raw);
+    const lo = qEl.getAttribute("min") != null ? Number(qEl.getAttribute("min")) : 0;
+    const hi = qEl.getAttribute("max") != null ? Number(qEl.getAttribute("max")) : 63;
+    if (!raw || !Number.isFinite(q)) {
+      toast(L("Escribe la calidad (CRF): un número.", "Enter the quality (CRF): a number."), "bad");
+      return;
+    }
+    if (q < lo || q > hi) {
+      toast(L(`El CRF va de ${lo} a ${hi} con este codificador.`,
+              `CRF goes from ${lo} to ${hi} with this encoder.`), "bad");
+      return;
+    }
+    body.quality = q;
+  }
   if (sEl) body.speed = String(sEl.value || "").trim();
   if (nEl) body.name = nEl.value.trim();
   sv.disabled = true;

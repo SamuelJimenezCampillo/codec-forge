@@ -529,6 +529,26 @@ class TestEditarPerfil(Base):
         _, err = jobs.edit_preset("AV1 Prueba", quality=80)
         self.assertIn("63", err)
 
+    def test_rango_de_crf_por_codificador(self):
+        self.assertEqual(jobs.quality_range("svt_av1_10bit"), (0.0, 63.0))
+        self.assertEqual(jobs.quality_range("x265"), (0.0, 51.0))
+        self.assertEqual(jobs.quality_range("h264_nvenc"), (0.0, 51.0))
+        self.assertEqual(jobs.quality_range("vp9"), (0.0, 63.0))
+        # x265 no llega a 60; SVT-AV1 sí
+        _, err = jobs.edit_preset("H265 Prueba", quality=60)
+        self.assertIn("51", err)
+        res, err = jobs.edit_preset("AV1 Prueba", quality=60)
+        self.assertIsNone(err)
+        self.assertEqual(res["quality"], 60)
+        # negativos, decimales fuera de rango, texto y NaN se rechazan
+        for malo in (-1, 63.5, "abc", "nan", float("inf")):
+            _, err = jobs.edit_preset("AV1 Prueba", quality=malo)
+            self.assertIsNotNone(err, f"aceptó {malo!r}")
+        # y con coma decimal se acepta lo válido
+        res, err = jobs.edit_preset("AV1 Prueba", quality="34,5")
+        self.assertIsNone(err)
+        self.assertEqual(res["quality"], 34.5)
+
     def test_perfil_inexistente(self):
         _, err = jobs.edit_preset("No Existe", quality=30)
         self.assertIn("no existe", err)

@@ -416,6 +416,12 @@ próximas conversiones.
   más rápido), **x264/x265** de `ultrafast` a `placebo`, hardware (NVENC/QSV)
   de `fastest` a `slowest`. En la lista solo se ofrecen los válidos; uno
   incorrecto se rechaza con el motivo.
+- La **calidad** es el CRF y su rango también depende del codificador:
+  **SVT-AV1 y VP8/VP9: 0–63**; **x264/x265 y hardware (NVENC/QSV/VCE): 0–51**;
+  **VideoToolbox: 0–100**. El formulario no admite un valor fuera de rango y
+  tampoco lo deja vacío (vacío no se interpreta como 0, que sería pérdida
+  cero); el servidor lo vuelve a comprobar y el error dice el rango de ese
+  codificador.
 - Si el perfil va por **bitrate** (no por CRF), el campo de calidad se
   deshabilita y solo se pueden cambiar velocidad y nombre.
 - El nombre nuevo no puede coincidir con uno de la GUI (HandBrake busca por

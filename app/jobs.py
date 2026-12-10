@@ -592,6 +592,25 @@ def speed_choices(encoder):
     return []
 
 
+def quality_range(encoder):
+    """Rango de CRF que admite HandBrake con ese codificador: (mínimo, máximo).
+
+    0 es pérdida cero (ficheros enormes) y el máximo, la peor calidad. Los
+    codificadores x264/x265 y los de hardware llegan a 51; SVT-AV1 y VP8/VP9 a
+    63; VideoToolbox usa otra escala (0-100). Un codificador desconocido se deja
+    en 0-63, que es el rango común.
+    """
+    enc = (encoder or "").lower()
+    if "svt_av1" in enc or enc.startswith("av1") or enc.startswith(("vp8", "vp9")):
+        return 0.0, 63.0
+    if enc.startswith(("x264", "x265")) or any(
+            k in enc for k in ("_nvenc", "_qsv", "_vce")):
+        return 0.0, 51.0
+    if "_videotoolbox" in enc:
+        return 0.0, 100.0
+    return 0.0, 63.0
+
+
 def count_preset_stats(full):
     """Muestras guardadas de un perfil (tabla `stats`, por ruta exacta)."""
     if not (full or "").strip():
@@ -645,16 +664,19 @@ def edit_preset(full, quality=None, speed=None, name=None):
         return None, "no existe ese perfil"
 
     if quality is not None:
-        try:
-            q = round(float(str(quality).replace(",", ".")), 2)
-        except (TypeError, ValueError):
-            return None, "la calidad no es un número"
-        if not 0 <= q <= 63:
-            return None, "la calidad (CRF) va de 0 a 63"
         if original.get("VideoQualityType") not in (None, 2):
             return None, "ese perfil usa bitrate, no CRF"
+        try:
+            q = float(str(quality).replace(",", "."))
+        except (TypeError, ValueError):
+            return None, "la calidad (CRF) tiene que ser un número"
+        # NaN e infinito también caen aquí: cualquier comparación con NaN es False
+        lo, hi = quality_range(original.get("VideoEncoder"))
+        if not lo <= q <= hi:
+            return None, (f"el CRF de {original.get('VideoEncoder') or 'este perfil'} "
+                          f"va de {lo:g} a {hi:g}")
         original["VideoQualityType"] = 2
-        original["VideoQualitySlider"] = q
+        original["VideoQualitySlider"] = round(q, 2)
     if speed is not None and str(speed).strip():
         sp = str(speed).strip()
         validas = speed_choices(original.get("VideoEncoder"))
@@ -664,7 +686,7 @@ def edit_preset(full, quality=None, speed=None, name=None):
 
     nombre_viejo = original.get("PresetName") or ""
     es_importado = full.startswith("Importados/")
-    nuevo = (name or "").strip()
+    nuevo = (name or "").strip()[:80]
     if not nuevo:
         nuevo = nombre_viejo if es_importado else f"{nombre_viejo} (editado)"
 
@@ -745,6 +767,8 @@ def load_presets():
                 "encoder": p.get("VideoEncoder"),
                 "quality": p.get("VideoQualitySlider"),
                 "quality_type": p.get("VideoQualityType"),
+                "quality_min": quality_range(p.get("VideoEncoder"))[0],
+                "quality_max": quality_range(p.get("VideoEncoder"))[1],
                 "speed": p.get("VideoPreset"),
                 "speeds": speed_choices(p.get("VideoEncoder")),
                 "bitrate": p.get("VideoQualitySlider")
