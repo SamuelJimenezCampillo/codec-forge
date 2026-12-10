@@ -5,6 +5,7 @@
 import os
 import time
 import unittest
+from unittest import mock
 
 from app import auth, db, jobs, settings
 from tests.base import LIB, PRESET, Base
@@ -54,12 +55,37 @@ class TestSettings(Base):
         settings.update({"audio_langs": ""})
         self.assertEqual(settings.audio_langs(), [])
 
+    def test_avisos_de_maquina_se_pueden_desactivar(self):
+        self.assertTrue(settings.get("notify_workers"))
+        settings.update({"notify_workers": False})
+        self.assertFalse(settings.get("notify_workers"))
+        settings.update({"notify_workers": "true"})     # se acepta como booleano
+        self.assertTrue(settings.get("notify_workers"))
+
     def test_json_corrupto_no_rompe(self):
         conn = db.connect()
         db.set_meta(conn, settings.KEY, "no es json")
         conn.commit()
         conn.close()
         self.assertEqual(settings.get("lang"), "es")
+
+
+class TestAvisosPorTipo(Base):
+    def test_el_aviso_de_maquina_respeta_su_casilla(self):
+        sent = []
+        with mock.patch.object(jobs, "notify", lambda t: sent.append(t)):
+            settings.update({"notify_workers": True})
+            jobs.notify_event("workers", "caída")
+            settings.update({"notify_workers": False})
+            jobs.notify_event("workers", "vuelta")
+        self.assertEqual(sent, ["caída"])
+
+    def test_los_demas_avisos_no_dependen_de_esa_casilla(self):
+        sent = []
+        with mock.patch.object(jobs, "notify", lambda t: sent.append(t)):
+            settings.update({"notify_workers": False, "notify_error": True})
+            jobs.notify_event("error", "error de conversión")
+        self.assertEqual(sent, ["error de conversión"])
 
 
 class TestAuth(Base):

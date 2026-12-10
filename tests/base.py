@@ -18,7 +18,11 @@ class Base(unittest.TestCase):
     def setUp(self):
         settings.update({"auth_enabled": False, "auth_user": "", "auth_pass": "",
                          "auth_secret": "", "retention_days": 0,
-                         "keep_originals": False, "lang": "es"})
+                         "keep_originals": False, "lang": "es",
+                         # los avisos no se tocan entre pruebas: cada una parte
+                         # del valor por defecto
+                         "notify_done": True, "notify_error": True,
+                         "notify_replace": True, "notify_workers": True})
         self.conn = db.connect()
         self.conn.execute("DELETE FROM jobs")
         self.conn.execute("DELETE FROM stats")

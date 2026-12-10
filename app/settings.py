@@ -46,6 +46,7 @@ DEFAULTS = {
     "notify_done": True,
     "notify_error": True,
     "notify_replace": True,
+    "notify_workers": True,             # caídas y vueltas de las máquinas
     # apariencia
     "theme": "dark",                   # dark | light
     # acceso (opcional): si se activa, la web pide usuario y contraseña

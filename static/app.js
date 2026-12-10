@@ -1669,6 +1669,7 @@ function renderSettings() {
       ${check("setndone", st.notify_done, L("Avisar de conversiones terminadas", "Notify finished jobs"))}
       ${check("setnerror", st.notify_error, L("Avisar de errores", "Notify errors"))}
       ${check("setnreplace", st.notify_replace, L("Avisar de sustituciones", "Notify replacements"))}
+      ${check("setnworkers", st.notify_workers, L("Avisar si una máquina se cae o vuelve", "Notify when a machine goes offline or comes back"))}
       <div class="setrow">
         <label for="setretention">${L("Borrar del historial los trabajos sustituidos tras (días)", "Delete replaced jobs from history after (days)")}</label>
         <div>
@@ -1804,6 +1805,7 @@ $("#settingssave").addEventListener("click", async () => {
     auth_enabled: $("#setauthen").checked,
     auth_user: $("#setauthuser").value.trim(),
     notify_replace: $("#setnreplace").checked,
+    notify_workers: $("#setnworkers").checked,
     retention_days: Number($("#setretention").value || 0),
   };
   const key = $("#setjfkey").value.trim();

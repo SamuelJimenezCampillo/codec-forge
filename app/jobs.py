@@ -601,7 +601,8 @@ def _chk_label(c):
 
 def notify_event(kind, text):
     """Envía el aviso solo si ese tipo de evento está activado en los ajustes."""
-    key = {"done": "notify_done", "error": "notify_error", "replace": "notify_replace"}.get(kind)
+    key = {"done": "notify_done", "error": "notify_error",
+           "replace": "notify_replace", "workers": "notify_workers"}.get(kind)
     try:
         if key and not cfg.get(key):
             return
@@ -718,7 +719,7 @@ def _watchdog_loop(interval=120, limit=600):
             pass
         # avisar fuera de la conexión: el envío a Telegram puede tardar
         for texto in avisos:
-            notify_event("error", texto)
+            notify_event("workers", texto)
 
 
 def _maintenance_loop(interval=6 * 3600):
