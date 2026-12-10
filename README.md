@@ -75,6 +75,172 @@ Las conversiones se escriben en `OUTPUT_PATH` y, al sustituir un original, la
 conversión ocupa su sitio en la biblioteca. El `presets.json` de la GUI de
 HandBrake se monta **en solo lectura** en `/presets`.
 
+Si prefieres escribir el compose tú, abajo están los ejemplos completos:
+[Ejemplos de docker-compose](#ejemplos-de-docker-compose).
+
+## Ejemplos de docker-compose
+
+El fichero oficial ya está hecho (`docker-compose.image.yml`), pero esto es lo
+mismo escrito a mano, por si prefieres adaptarlo o saber qué hace cada línea.
+Se guarda como `docker-compose.yml` y se arranca con `docker compose up -d`.
+
+### 1. El mínimo
+
+    services:
+      codec-forge:
+        image: ghcr.io/samueljimenezcampillo/codec-forge:1.0.0
+        container_name: codec-forge
+        restart: unless-stopped
+        ports:
+          - "8099:8080"
+        environment:
+          - LIBRARY_ROOT=/media
+          - LIBRARY_RW=/library
+          - OUTPUT_ROOT=/output
+          - PRESETS_FILE=/presets/presets.json
+          - DB_PATH=/data/library.db
+          - TZ=Europe/Madrid
+          - FILE_UID=1000          # el número que da id -u
+          - FILE_GID=1000          # el número que da id -g
+        volumes:
+          - /ruta/a/tu/biblioteca:/media:ro     # leer: escanear y convertir
+          - /ruta/a/tu/biblioteca:/library      # escribir: sustituir
+          - /ruta/a/convertidos:/output
+          - /ruta/a/handbrake/ghb:/presets:ro   # carpeta con presets.json
+          - ./data:/data
+
+Dos cosas que se atragantan si no se saben:
+
+- **La biblioteca va montada dos veces.** `/media` en solo lectura (escanear y
+  convertir) y `/library` con escritura, que solo se toca cuando apruebas
+  sustituir un original. Sin el segundo montaje la app funciona, pero no puede
+  sustituir.
+- **`FILE_UID`/`FILE_GID`**: si no los pones, los ficheros generados salen como
+  `root` y Jellyfin puede no poder escribir al lado. Se sacan con `id -u` y
+  `id -g` en el equipo.
+
+### 2. Con avisos, Jellyfin y token de agentes
+
+Las mismas líneas más las opcionales:
+
+    services:
+      codec-forge:
+        image: ghcr.io/samueljimenezcampillo/codec-forge:1.0.0
+        container_name: codec-forge
+        restart: unless-stopped
+        ports:
+          - "8099:8080"
+        environment:
+          - LIBRARY_ROOT=/media
+          - LIBRARY_RW=/library
+          - OUTPUT_ROOT=/output
+          - PRESETS_FILE=/presets/presets.json
+          - DB_PATH=/data/library.db
+          - TZ=Europe/Madrid
+          - FILE_UID=1000
+          - FILE_GID=1000
+          # avisos por Telegram
+          - TELEGRAM_BOT_TOKEN=123456:ABC...
+          - TELEGRAM_CHAT_ID=123456789
+          - PUBLIC_URL=http://192.168.1.10:8099
+          # pausa si Jellyfin está transcodificando
+          - JELLYFIN_URL=http://192.168.1.10:8096
+          - JELLYFIN_API_KEY=xxxxxxxxxxxxxxxx
+          # cerrar la API de los agentes (el mismo valor en cada agente)
+          - WORKER_TOKEN=una-cadena-larga-al-azar
+        volumes:
+          - /ruta/a/tu/biblioteca:/media:ro
+          - /ruta/a/tu/biblioteca:/library
+          - /ruta/a/convertidos:/output
+          - /ruta/a/handbrake/ghb:/presets:ro
+          - ./data:/data
+
+Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
+(como antes de la 1.0).
+
+### 3. Con un `.env` al lado (sin repetir valores)
+
+`docker-compose.yml`:
+
+    services:
+      codec-forge:
+        image: ghcr.io/samueljimenezcampillo/codec-forge:${TAG:-latest}
+        container_name: codec-forge
+        restart: unless-stopped
+        ports:
+          - "${PORT:-8099}:8080"
+        env_file: .env
+        volumes:
+          - ${LIBRARY_PATH}:/media:ro
+          - ${LIBRARY_PATH}:/library
+          - ${OUTPUT_PATH}:/output
+          - ${PRESETS_DIR}:/presets:ro
+          - ./data:/data
+
+`.env`:
+
+    TAG=1.0.0
+    PORT=8099
+    LIBRARY_PATH=/volume1/Biblioteca
+    OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
+    PRESETS_DIR=/volume1/docker/handbrake/ghb
+    LIBRARY_ROOT=/media
+    LIBRARY_RW=/library
+    OUTPUT_ROOT=/output
+    PRESETS_FILE=/presets/presets.json
+    DB_PATH=/data/library.db
+    TZ=Europe/Madrid
+    FILE_UID=1026
+    FILE_GID=100
+    TELEGRAM_BOT_TOKEN=
+    TELEGRAM_CHAT_ID=
+    WORKER_TOKEN=
+
+Con `env_file` los valores llegan tal cual al contenedor y las rutas del host se
+interpolan en los volúmenes.
+
+### 4. Agente en otra máquina
+
+Va aparte y no abre puertos: pide trabajo al servidor.
+
+    services:
+      worker:
+        image: ghcr.io/samueljimenezcampillo/codec-forge-worker:1.0.0
+        container_name: codec-forge-worker
+        restart: unless-stopped
+        environment:
+          - WORKER_SERVER=http://192.168.1.10:8099
+          - WORKER_NAME=mi-pc
+          - WORKER_HOST=Mi PC
+          - WORKER_TOKEN=una-cadena-larga-al-azar   # el mismo del servidor
+          - TZ=Europe/Madrid
+          - WORKER_POLL=10
+          - PRESETS_FILE=/data/presets.json
+        volumes:
+          - /ruta/a/la/biblioteca:/media:ro
+          - /ruta/a/convertidos:/output
+          - ./worker-data:/data
+
+Las rutas de dentro tienen que ser las mismas que en el servidor (`/media` y
+`/output`), porque el comando de HandBrake que llega usa esas rutas. El agente se
+descarga el `presets.json` efectivo del servidor.
+
+### 5. Con GPU
+
+El perfil de HandBrake tiene que usar el codificador por hardware (NVENC o QSV);
+además hay que pasarle el dispositivo al contenedor:
+
+    services:
+      codec-forge:
+        # … lo de arriba …
+        gpus: all                      # NVIDIA, con nvidia-container-toolkit
+        # devices:
+        #   - /dev/dri:/dev/dri        # Intel QSV
+        # group_add:
+        #   - "video"                  # Intel, para poder usar /dev/dri
+
+En el agente se pone igual, en su servicio.
+
 ## Ajustes (en la web) e idiomas
 
 La pestaña **Ajustes** guarda en la base de datos todo lo que no viene del perfil
