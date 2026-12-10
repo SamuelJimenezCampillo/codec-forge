@@ -162,6 +162,26 @@ class TestEstimaciones(Base):
         self.assertGreater(rapido["speed"], lento["speed"])
         self.assertTrue(rapido["worker"])
 
+    def test_la_gpu_no_se_mezcla_con_la_cpu_de_la_misma_maquina(self):
+        """nvenc_av1 y svt_av1 en el mismo PC van a velocidades incomparables."""
+        ahora = time.time()
+        muestras = [("Importados/prueba grafica", 60), (PRESET, 3600)]
+        for i, (preset, seg) in enumerate(muestras, start=1):
+            self.conn.execute(
+                "INSERT INTO stats (job_id,preset_full,preset_name,src,target,in_size,out_size,"
+                "duration,seconds,finished,worker,width,height,fps)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (i, preset, preset.split("/")[-1], "h264", "av1", 1000, 700, 3600, seg,
+                 ahora, "pcsamuel", 1920, 1080, 24.0))
+        self.conn.commit()
+        gpu = jobs.estimates(self.conn, "av1", "Importados/prueba grafica", "pcsamuel")
+        cpu = jobs.estimates(self.conn, "av1", PRESET, "pcsamuel")
+        self.assertAlmostEqual(gpu["speed"], 60.0, places=3)      # 3600 s en 60 s
+        self.assertAlmostEqual(cpu["speed"], 1.0, places=3)
+        # un perfil nuevo sin muestras sigue tirando de su máquina
+        nuevo = jobs.estimates(self.conn, "av1", "Otro/perfil", "pcsamuel")
+        self.assertIsNotNone(nuevo["speed"])
+
     def test_un_4k_tarda_mas_que_un_1080p(self):
         """La velocidad se mide por píxeles: 4K = 4 veces los píxeles de 1080p."""
         ahora = time.time()

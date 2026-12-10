@@ -2006,8 +2006,14 @@ def _drop_outputs(out_base):
             pass
 
 
-def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt, pausado):
-    """Cierra un trabajo: éxito con verificación, cancelado, reencolado o error."""
+def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt, pausado,
+               finished=None):
+    """Cierra un trabajo: éxito con verificación, cancelado, reencolado o error.
+
+    `finished` permite pasar el instante en que terminó de verdad (el agente lo
+    sabe antes que el servidor, que puede tardar en ver el fichero por NFS).
+    """
+    fin = finished or time.time()
     out_base = os.path.splitext(out_path or "")[0]
     if rc == 0 and not canceled and job.get("kind") == "bench":
         # prueba de velocidad: solo interesa la muestra (velocidad y ratio),
@@ -2018,11 +2024,11 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             size = os.path.getsize(final) if final else None
         except OSError:
             size = None
-        _update(conn, job["id"], status="done", progress=100.0, finished=time.time(),
+        _update(conn, job["id"], status="done", progress=100.0, finished=fin,
                 out_path=None, out_size=size, message="prueba de velocidad",
                 log="\n".join(log_lines[-8:]))
         try:
-            _record_stat(conn, dict(job, out_size=size, finished=time.time(),
+            _record_stat(conn, dict(job, out_size=size, finished=fin,
                                     label=_bench_label_of(job.get("name"))))
         except Exception:  # noqa: BLE001
             pass
@@ -2050,14 +2056,14 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         except Exception as e:  # noqa: BLE001
             checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
         ok = bool(checks) and all(c["ok"] for c in checks)
-        _update(conn, job["id"], status="done", progress=100.0, finished=time.time(),
+        _update(conn, job["id"], status="done", progress=100.0, finished=fin,
                 out_path=final or out_base, out_size=size, eta=0, paused_sec=pausado,
                 verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
                 message=("completado y verificado" if ok else "completado, revisar") + note,
                 log="\n".join(log_lines[-25:]))
         # muestra para las estimaciones (no depende de que el historial se borre)
         try:
-            _record_stat(conn, dict(job, out_size=size, finished=time.time()))
+            _record_stat(conn, dict(job, out_size=size, finished=fin))
         except Exception:  # noqa: BLE001
             pass
         notify_event("done", _done_message(job, size, ok, checks))
@@ -2085,11 +2091,11 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                   f"⏸ <b>Conversion re-queued</b>\nJellyfin is transcoding, so "
                   f"<i>{_tg(job['name'][:80])}</i> goes back to the queue."))
     elif canceled:
-        _update(conn, job["id"], status="canceled", finished=time.time(), paused_sec=pausado,
+        _update(conn, job["id"], status="canceled", finished=fin, paused_sec=pausado,
                 message="cancelado por el usuario", log="\n".join(log_lines[-15:]))
         _drop_outputs(out_base)
     else:
-        _update(conn, job["id"], status="error", finished=time.time(), paused_sec=pausado,
+        _update(conn, job["id"], status="error", finished=fin, paused_sec=pausado,
                 message=f"HandBrake salió con código {rc}",
                 log="\n".join(log_lines[-25:]))
         notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
@@ -2682,7 +2688,7 @@ def _record_stat(conn, job):
         if fila:
             job["started"] = fila["started"] or job.get("started")
             job["finished"] = fila["finished"] or job.get("finished")
-        target = _encoder_codec(job["preset_full"] or "")
+        target = _preset_target(job["preset_full"] or "")
         src = w = h = f = None
         row = conn.execute("SELECT vcodec, width, height, fps FROM files WHERE path = ?",
                            (job["path"],)).fetchone()
@@ -2736,6 +2742,24 @@ def backfill_stats(conn=None):
 
 # píxeles por segundo de referencia: 1080p a 24 fps
 REF_PX = 1920.0 * 1080.0 * 24.0
+
+
+def _preset_target(preset_full):
+    """Codec de salida del perfil, por su codificador (no por su nombre).
+
+    Antes se miraba el *nombre* del perfil: «AV1 Pelis» caía en av1 por
+    casualidad, pero «prueba grafica» (que codifica con nvenc_av1) se quedaba
+    en NULL y su muestra no contaba para ninguna estimación.
+    """
+    try:
+        for p in load_presets():
+            if p["full"] == (preset_full or ""):
+                t = _encoder_codec(p.get("encoder") or "")
+                if t:
+                    return t
+    except Exception:  # noqa: BLE001
+        pass
+    return _encoder_codec(preset_full or "")
 
 
 def _preset_size(preset_full):
@@ -2802,6 +2826,12 @@ def estimates(conn, target="av1", preset=None, worker=None, px=None):
     speed_rows = [r for r in plain if worker and (r["worker"] or "local") == worker]
     if not speed_rows:                      # con una sola muestra ya se estima
         speed_rows = plain
+    # la velocidad depende de la máquina Y del codificador: una GPU y el SVT-AV1
+    # de la CPU de la misma máquina no se parecen en nada. Si hay medidas de
+    # este mismo perfil, mandan ellas; si no, las de la máquina.
+    propio = [r for r in speed_rows if preset and (r["preset_full"] or "") == preset]
+    if propio:
+        speed_rows = propio
     if px:
         # si hay medidas de una resolución parecida, esas manda (el rendimiento
         # en píxeles/segundo no es idéntico a 720p, 1080p y 4K)
@@ -3268,7 +3298,11 @@ def claim(worker_name):
                     message=f"no se pudo preparar: {type(e).__name__}: {e}"[:200])
             conn.commit()
             return {"error": "error al preparar el trabajo"}
-        _update(conn, job["id"], status="running", started=time.time(),
+        # `started` se deja vacío: el agente puede tardar (descargar presets,
+        # tareas de SSIM antes de arrancar) y contar desde el claim hincha los
+        # segundos → velocidades falsas. Lo pone el primer reporte de progreso,
+        # que es cuando HandBrake está convirtiendo de verdad.
+        _update(conn, job["id"], status="running", started=None,
                 claimed_at=time.time(), progress=0.0, out_path=out_path,
                 cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0,
                 pause_auto=0, pause_manual=0, pause_since=None, pid=None,
@@ -3393,12 +3427,15 @@ def performance():
 
 def worker_progress(job_id, pct=None, fps=None, eta=None, message=None):
     conn = db.connect()
-    row = conn.execute("SELECT status, cancel_requested, pause_requested"
+    row = conn.execute("SELECT status, cancel_requested, pause_requested, started"
                        " FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row:
         conn.close()
         return {"ok": False, "cancel": True}
     fields = {}
+    if row["started"] is None and (pct is not None or fps is not None):
+        # primer reporte del agente: aquí empieza a contar el tiempo real
+        fields["started"] = time.time()
     if pct is not None:
         fields["progress"] = max(0.0, min(100.0, float(pct)))
     if fps is not None:
@@ -3446,11 +3483,14 @@ def worker_finish(job_id, rc, log_text=""):
     job = dict(row)
     logs = [ln for ln in (log_text or "").splitlines() if ln.strip()][-25:]
     canceled = bool(job.get("cancel_requested"))
+    # el instante de cierre es AHORA (el agente acaba de terminar); esperar a
+    # ver la salida por NFS puede tardar minutos y eso hinchaba los segundos
+    fin = time.time()
     if not canceled and rc == 0:
         _wait_for_output(job.get("out_path"))
     # tiempo en pausa: el agente no lo cuenta, lo acumula el servidor
     _close_job(conn, job, rc, job.get("out_path"), "", logs, canceled,
-               bool(job.get("requeue_after_jf")), _sum_paused(job))
+               bool(job.get("requeue_after_jf")), _sum_paused(job), finished=fin)
     conn.close()
     return True, None
 

@@ -586,6 +586,40 @@ class TestEditarPerfil(Base):
         self.assertEqual(jobs.clear_preset_stats(""), 0)
 
 
+class TestCodecDelPerfil(Base):
+    """El codec de salida se saca del codificador del perfil, no de su nombre."""
+
+    def test_target_sale_del_codificador(self):
+        # un perfil de GPU llamado «prueba grafica» no dice su codec en el nombre
+        with mock.patch.object(jobs, "load_presets", return_value=[
+                {"full": "Importados/prueba grafica", "encoder": "nvenc_av1"}]):
+            self.assertEqual(jobs._preset_target("Importados/prueba grafica"), "av1")
+        with mock.patch.object(jobs, "load_presets", return_value=[]):
+            # sin el perfil a mano se sigue mirando el nombre (lo de siempre)
+            self.assertIsNone(jobs._preset_target("prueba grafica"))
+            self.assertEqual(jobs._preset_target("My Presets/AV1 Pelis"), "av1")
+
+
+class TestTiempoDeLosRemotos(Base):
+    """El reloj de un trabajo remoto empieza cuando convierte, no al reclamarlo."""
+
+    def test_started_se_marca_con_el_primer_progreso(self):
+        job = self.add_job("remoto.mkv", status="queued", worker="pcsamuel")
+        with mock.patch.object(jobs, "_build_cmd",
+                               return_value=(["true"], "/tmp/o.mkv", "")):
+            res = jobs.claim("pcsamuel")
+        self.assertEqual(res["job_id"], job)
+        # reclamado no es lo mismo que convertiendo: aún no hay tiempo
+        self.assertIsNone(self.job(job)["started"])
+        self.assertIsNotNone(self.job(job)["claimed_at"])
+        jobs.worker_progress(job, pct=1.5)
+        primero = self.job(job)["started"]
+        self.assertIsNotNone(primero)
+        time.sleep(0.05)
+        jobs.worker_progress(job, pct=2.0)
+        self.assertAlmostEqual(self.job(job)["started"], primero, places=3)
+
+
 class TestPruebasDeVelocidad(Base):
     """H.264 y H.265 se miden igual: sus URLs, tres resoluciones por codec."""
 

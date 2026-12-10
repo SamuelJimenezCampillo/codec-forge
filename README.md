@@ -263,6 +263,29 @@ Si eso muestra la tarjeta, `gpus: all` en el servicio ya sirve. Los nombres de
 codificador de HandBrake son `nvenc_h264`, `nvenc_h265` y `nvenc_av1` (los
 perfiles de la GUI «Hardware/H.26x NVENC» ya los usan).
 
+En **WSL (Windows)** hay dos trampas más, comprobadas con una RTX 5070:
+
+1. Hace falta registrar el runtime la primera vez:
+
+        nvidia-ctk runtime configure --runtime=docker
+        systemctl restart docker
+
+   Si no, `gpus: all` falla con `could not select device driver "" with
+   capabilities: [[gpu]]`.
+2. Con `gpus: all` el `nvidia-smi` funciona dentro del contenedor, pero
+   HandBrake no encontraba `libnvidia-encode.so.1` (la librería de NVENC vive
+   en `/usr/lib/wsl/lib` y el toolkit no la inyecta). Se monta y se apunta
+   `LD_LIBRARY_PATH` ahí:
+
+        environment:
+          - LD_LIBRARY_PATH=/usr/lib/wsl/lib
+        volumes:
+          - /usr/lib/wsl/lib:/usr/lib/wsl/lib:ro
+
+3. Los perfiles NVENC de AV1 no aceptan `VideoProfile` distinto de `auto`
+   (`Error setting option profile to value main`). Los perfiles que trae la GUI
+   ya vienen con `auto`; uno hecho a mano, que lo lleve.
+
 Medido en un equipo con RTX 5070, 30 s de 1080p:
 
 | Encoder | Tiempo | Tamaño |
@@ -275,6 +298,18 @@ Medido en un equipo con RTX 5070, 30 s de 1080p:
 Es **12-17 veces más rápido**, pero AV1 por GPU da ficheros bastante más grandes
 a igual ajuste. Si el objetivo es ahorrar espacio, el CPU sigue comprimiendo
 mejor; la GPU compensa para pasar rápido o para el material que importa menos.
+
+Con la misma RTX 5070 y un perfil propio `nvenc_av1` (CQ 32, `medium`), medido
+con las pruebas de velocidad (clips de 30 s):
+
+| Prueba | Velocidad | Tamaño vs. original |
+|---|---|---|
+| 720p → 1220×544 | 358 fps | 80 % |
+| 1080p → 1794×816 | 287 fps | 73 % |
+| 4K → 1080p | 298 fps | 56 % |
+
+El mismo PC con SVT-AV1 por CPU va a ~22 fps a 1080p y deja el fichero en ~34 %.
+La cuenta es la de siempre: la GPU acaba antes, la CPU ahorra más disco.
 
 Intel necesita además el driver iHD, que no viene en Debian main; se añade con
 un `Dockerfile` propio:
