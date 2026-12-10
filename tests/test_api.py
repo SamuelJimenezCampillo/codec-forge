@@ -94,6 +94,21 @@ class TestAcceso(Base):
         self.assertEqual(r.headers["location"], "/login")
 
 
+class TestVersion(Base):
+    def test_la_version_esta_declarada_y_se_sirve(self):
+        from app import version
+        self.assertRegex(version.__version__, r"^\d+\.\d+\.\d+$")
+        r = TestClient(main.app).get("/api/version")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["version"], version.__version__)
+
+    def test_el_html_lleva_la_version_y_el_sello(self):
+        r = TestClient(main.app).get("/")
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("__VERSION__", r.text)
+        self.assertNotIn("__V__", r.text)
+
+
 class TestTokenDeAgente(Base):
     """Con WORKER_TOKEN, la API de los agentes pide la cabecera."""
 

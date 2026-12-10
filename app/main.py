@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import auth, db, jobs, scanner, settings
+from . import version
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -395,6 +396,11 @@ def workers_list():
 
 class SettingsIn(BaseModel):
     values: dict = {}
+
+
+@app.get("/api/version")
+def api_version():
+    return {"version": version.__version__}
 
 
 @app.get("/api/settings")
@@ -872,7 +878,7 @@ def index():
     except (OSError, ValueError):
         stamp = "1"
     with open(html_path, encoding="utf-8") as fh:
-        html = fh.read().replace("__V__", stamp)
+        html = fh.read().replace("__V__", stamp).replace("__VERSION__", version.__version__)
     return Response(html, media_type="text/html",
                     headers={"Cache-Control": "no-store, must-revalidate"})
 
