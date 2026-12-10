@@ -2575,7 +2575,9 @@ def _bench_run(worker, preset, pedidos):
         # viejos). Las de otras máquinas u otros perfiles se conservan.
         conn.execute("DELETE FROM stats WHERE label IS NOT NULL AND worker = ?"
                      " AND preset_full = ?", (worker, preset))
-        conn.execute("DELETE FROM jobs WHERE kind = 'bench'")
+        # solo los de esa máquina: otra prueba en otro equipo sigue viva
+        conn.execute("DELETE FROM jobs WHERE kind = 'bench' AND COALESCE(worker, ?) = ?",
+                     (LOCAL_WORKER, worker))
         for codec, etiqueta, path, size, dur in prepared:
             nombre = f"Prueba de velocidad {etiqueta} ({BENCH_CODEC_NAMES[codec]})"
             cur = conn.execute(
@@ -2620,6 +2622,22 @@ def start_benchmark(worker, preset, codecs=None, wait=False):
     pedidos = [c for c in (codecs or ["h264"]) if c in BENCH_CODECS] or ["h264"]
     worker = worker or LOCAL_WORKER
     _bench_plan(pedidos)             # valida que haya vídeos, aquí y no en el hilo
+    # dos pruebas a la vez se pisaban: la segunda borraba los trabajos de la
+    # primera, incluso el que estaba convirtiendo, y se quedaba un HandBrake
+    # huérfano. Se rechaza la segunda con un mensaje claro.
+    prep = _BENCH_PREP["v"] or {}
+    if prep and not prep.get("finished"):
+        raise ValueError("ya hay una prueba de velocidad en marcha; espera a que acabe")
+    conn = db.connect()
+    try:
+        en_curso = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE kind = 'bench' AND status IN ('running','queued')"
+            " AND COALESCE(worker, ?) = ?", (LOCAL_WORKER, worker)).fetchone()[0]
+    finally:
+        conn.close()
+    if en_curso:
+        raise ValueError("ya hay una prueba en la cola para esa máquina; "
+                         "espera a que termine o cancélala")
 
     if wait:
         _prep(worker=worker, preset=preset, phase="start", index=0, total=0,

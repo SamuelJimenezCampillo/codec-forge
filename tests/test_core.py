@@ -275,7 +275,11 @@ class TestBenchmark(Base):
         finally:
             jobs.ensure_bench_clip, jobs._probe_duration, jobs.bench_urls = orig
         self.assertEqual(len(ids2), 1)
-        self.assertEqual(self.conn.execute("SELECT count(*) FROM jobs WHERE kind='bench'").fetchone()[0], 1)
+        # cada máquina tiene su tanda: la de local sustituye solo la de local
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM jobs WHERE kind='bench' AND worker='local'").fetchone()[0], 1)
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM jobs WHERE kind='bench' AND worker='pcsamuel'").fetchone()[0], 3)
 
 
 class TestRetencion(Base):

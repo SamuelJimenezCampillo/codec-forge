@@ -807,6 +807,20 @@ class TestPruebasDeVelocidad(Base):
              time.time(), "local", 1920, 1080, 24.0, "1080p"))
         self.conn.commit()
 
+    def test_no_permite_dos_pruebas_a_la_vez(self):
+        with mock.patch.object(jobs, "load_presets",
+                               return_value=[{"full": PRESET, "name": "AV1 Prueba"}]):
+            jobs._BENCH_PREP["v"] = {"phase": "download", "finished": False}
+            try:
+                with self.assertRaises(ValueError):
+                    jobs.start_benchmark("local", PRESET, ["h264"])
+            finally:
+                jobs._BENCH_PREP["v"] = None
+            # y con un trabajo de prueba en la cola, tampoco
+            self.add_job("prueba.mkv", status="queued", kind="bench")
+            with self.assertRaises(ValueError):
+                jobs.start_benchmark("local", PRESET, ["h264"])
+
     def test_cada_codec_usa_su_lista_de_urls(self):
         h264, h265 = jobs.bench_urls("h264"), jobs.bench_urls("h265")
         self.assertEqual(len(h264), 3)
@@ -822,7 +836,7 @@ class TestPruebasDeVelocidad(Base):
 
     def test_tres_pruebas_por_codec_y_borra_las_anteriores(self):
         clip = self.write(os.path.join(OUT, ".benchmark", "clip.mp4"), b"0" * 5000)
-        viejo = self.add_job("viejo.mkv", status="done", kind="bench")
+        viejo = self.add_job("viejo.mkv", status="done", kind="bench", worker="pcsamuel")
         # muestra vieja de la MISMA máquina y perfil: se reemplaza
         self.conn.execute("INSERT INTO stats (job_id, preset_full, src, target, in_size,"
                           " out_size, duration, seconds, finished, worker, label)"
@@ -841,7 +855,7 @@ class TestPruebasDeVelocidad(Base):
             ids = jobs.start_benchmark("pcsamuel", PRESET, ["h264", "h265"], wait=True)
         self.assertEqual(len(ids), 6)                       # 3 resoluciones × 2 codecs
         filas = [dict(r) for r in self.conn.execute(
-            "SELECT * FROM jobs WHERE kind = 'bench'")]
+            "SELECT * FROM jobs WHERE kind = 'bench' AND worker = 'pcsamuel'")]
         self.assertEqual({f["worker"] for f in filas}, {"pcsamuel"})
         self.assertEqual({f["name"].rsplit("(", 1)[-1].rstrip(")") for f in filas},
                          {"H.264", "H.265"})
