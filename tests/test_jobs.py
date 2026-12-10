@@ -600,6 +600,52 @@ class TestCodecDelPerfil(Base):
             self.assertEqual(jobs._preset_target("My Presets/AV1 Pelis"), "av1")
 
 
+class TestSsimEnElAviso(Base):
+    """La calidad entra en el mismo mensaje de «conversión terminada»."""
+
+    def test_linea_de_calidad_y_umbral(self):
+        settings.update({"ssim_min": 0.95})
+        self.assertIn("Calidad (SSIM) 0.9871", jobs._linea_ssim(0.9871))
+        self.assertNotIn("⚠", jobs._linea_ssim(0.9871))
+        bajo = jobs._linea_ssim(0.9)
+        self.assertIn("0.9000", bajo)
+        self.assertIn("umbral 0.95", bajo)
+        self.assertEqual(jobs._linea_ssim(None), "")
+
+    def test_al_guardar_el_ssim_se_edita_el_aviso(self):
+        settings.update({"ssim_min": 0.95})
+        jid = self.add_job("Peli.mkv", status="done", out_size=1024,
+                           verify_ok=1, verify="[]", tg_msg_id=555,
+                           started=time.time() - 120, finished=time.time())
+        enviados = []
+        with mock.patch.object(jobs, "edit_msg",
+                               lambda mid, txt: enviados.append((mid, txt)) or (True, None)):
+            jobs.save_ssim(jid, 0.9871)
+        self.assertEqual(len(enviados), 1)
+        mid, texto = enviados[0]
+        self.assertEqual(mid, 555)
+        self.assertIn("Conversión terminada", texto)
+        self.assertIn("Peli.mkv", texto)
+        self.assertIn("Calidad (SSIM) 0.9871", texto)
+
+    def test_sin_mensaje_guardado_no_se_edita_nada(self):
+        jid = self.add_job("Otra.mkv", status="done", out_size=1024)
+        with mock.patch.object(jobs, "edit_msg", lambda mid, txt: enviados.append(1)):
+            enviados = []
+            jobs.save_ssim(jid, 0.99)
+        self.assertEqual(enviados, [])
+        self.assertAlmostEqual(self.job(jid)["ssim"], 0.99, places=4)
+
+    def test_el_aviso_de_fin_guarda_su_id(self):
+        settings.update({"notify_done": True})
+        jid = self.add_job("Tercera.mkv", status="done")
+        with mock.patch.object(jobs, "notify_msg", lambda txt: (777, None)):
+            self.assertEqual(jobs._notify_done_msg(self.job(jid), "hola"), 777)
+        settings.update({"notify_done": False})
+        with mock.patch.object(jobs, "notify_msg", lambda txt: (888, None)):
+            self.assertIsNone(jobs._notify_done_msg(self.job(jid), "hola"))
+
+
 class TestTiempoDeLosRemotos(Base):
     """El reloj de un trabajo remoto empieza cuando convierte, no al reclamarlo."""
 

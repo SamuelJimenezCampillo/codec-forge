@@ -117,6 +117,9 @@ MIGRATIONS = [
     ("jobs", "pause_auto", "INTEGER DEFAULT 0"),
     ("jobs", "pause_since", "REAL"),
     ("jobs", "requeue_after_jf", "INTEGER DEFAULT 0"),
+    # id del mensaje de Telegram del aviso de fin, para editarlo y añadir el
+    # SSIM cuando termina el análisis
+    ("jobs", "tg_msg_id", "INTEGER"),
 ]
 
 

@@ -333,33 +333,59 @@ def _find_pid(job_id):
 
 
 
-def notify(text, chat=None, token=None):
-    """Manda un mensaje por Telegram. Devuelve (ok, detalle)."""
+def _tg_call(method, params, chat=None, token=None, timeout=15):
+    """Llama a la API del bot. Devuelve (resultado, error)."""
     tok = (token or TG_TOKEN).strip()
     cid = (chat or TG_CHAT).strip()
     if not (tok and cid):
-        return False, "sin token o sin chat configurado"
+        return None, "sin token o sin chat configurado"
+    datos = dict(params)
+    datos.setdefault("chat_id", cid)
     try:
-        data = urllib.parse.urlencode({
-            "chat_id": cid, "text": text[:3800],
-            "parse_mode": "HTML", "disable_web_page_preview": "true",
-        }).encode()
+        data = urllib.parse.urlencode(datos).encode()
         with urllib.request.urlopen(
-            f"https://api.telegram.org/bot{tok}/sendMessage", data=data, timeout=15
+            f"https://api.telegram.org/bot{tok}/{method}", data=data, timeout=timeout
         ) as fh:
             resp = json.loads(fh.read() or b"{}")
         if resp.get("ok"):
-            return True, None
-        return False, str(resp.get("description") or resp)[:200]
+            return resp.get("result"), None
+        return None, str(resp.get("description") or resp)[:200]
     except urllib.error.HTTPError as e:
         body = (e.read() or b"").decode("utf-8", "replace")
         try:
             desc = json.loads(body).get("description", body)
         except json.JSONDecodeError:
             desc = body
-        return False, f"HTTP {e.code}: {desc}"[:200]
+        return None, f"HTTP {e.code}: {desc}"[:200]
     except Exception as e:  # noqa: BLE001
-        return False, f"{type(e).__name__}: {e}"[:200]
+        return None, f"{type(e).__name__}: {e}"[:200]
+
+
+def notify(text, chat=None, token=None):
+    """Manda un mensaje por Telegram. Devuelve (ok, detalle)."""
+    res, err = _tg_call("sendMessage", {
+        "text": text[:3800], "parse_mode": "HTML",
+        "disable_web_page_preview": "true",
+    }, chat=chat, token=token)
+    return (res is not None), err
+
+
+def notify_msg(text):
+    """Como notify() pero devuelve (message_id, error) para poder editarlo."""
+    res, err = _tg_call("sendMessage", {
+        "text": text[:3800], "parse_mode": "HTML",
+        "disable_web_page_preview": "true",
+    })
+    return ((res or {}).get("message_id"), err)
+
+
+def edit_msg(message_id, text):
+    """Cambia el texto de un mensaje ya enviado (editMessageText)."""
+    res, err = _tg_call("editMessageText", {
+        "message_id": int(message_id), "text": text[:4000],
+        "parse_mode": "HTML", "disable_web_page_preview": "true",
+    })
+    return (res is not None), err
 
 
 def notify_check():
@@ -1486,9 +1512,10 @@ def _ssim_available(job):
 def save_ssim(job_id, value, error=None):
     """Guarda el resultado (lo use este servidor o un agente) y avisa si es bajo."""
     conn = db.connect()
+    fila = None
     try:
-        row = conn.execute("SELECT name FROM jobs WHERE id = ?", (job_id,)).fetchone()
-        name = row["name"] if row else f"job {job_id}"
+        fila = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        name = fila["name"] if fila else f"job {job_id}"
         if error:
             _update(conn, job_id, message=f"SSIM: {error}"[:200], ssim_requested=0)
         else:
@@ -1496,6 +1523,12 @@ def save_ssim(job_id, value, error=None):
         conn.commit()
     finally:
         conn.close()
+    # el aviso de fin ya enviado: se edita para que lleve la calidad al final
+    if value is not None and not error and fila and fila["tg_msg_id"]:
+        try:
+            edit_msg(fila["tg_msg_id"], _done_message_con_ssim(dict(fila), value))
+        except Exception:  # noqa: BLE001
+            pass
     if value is None or error:
         return
     try:
@@ -2066,7 +2099,14 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             _record_stat(conn, dict(job, out_size=size, finished=fin))
         except Exception:  # noqa: BLE001
             pass
-        notify_event("done", _done_message(job, size, ok, checks))
+        # el aviso se guarda con su id: cuando llegue el SSIM se edita y se
+        # añade la calidad al mismo mensaje, sin mandar otro
+        mid = _notify_done_msg(job, _done_message(job, size, ok, checks))
+        if mid:
+            try:
+                _update(conn, job["id"], tg_msg_id=mid)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             if cfg.get("ssim_auto") and final:
                 request_ssim(job["id"])
@@ -2159,6 +2199,45 @@ def _elapsed(job):
         return max(0.0, float(fin) - float(st))
     except (TypeError, ValueError):
         return 0.0
+
+
+def _linea_ssim(valor):
+    """Línea de calidad para el aviso, con aviso si baja del umbral."""
+    try:
+        umbral = float(cfg.get("ssim_min") or 0.95)
+    except Exception:  # noqa: BLE001
+        umbral = 0.95
+    try:
+        v = float(valor)
+    except (TypeError, ValueError):
+        return ""
+    if v < umbral:
+        return _T(f"\n⚠️ Calidad (SSIM) {v:.4f}, por debajo del umbral {umbral:.2f}",
+                  f"\n⚠️ Quality (SSIM) {v:.4f}, below the {umbral:.2f} threshold")
+    return _T(f"\n🎚️ Calidad (SSIM) {v:.4f}", f"\n🎚️ Quality (SSIM) {v:.4f}")
+
+
+def _done_message_con_ssim(job, valor):
+    """El mismo aviso de fin, reconstruido, con la calidad añadida al final."""
+    try:
+        checks = json.loads(job.get("verify") or "[]")
+    except Exception:  # noqa: BLE001
+        checks = []
+    return (_done_message(job, job.get("out_size"), bool(job.get("verify_ok")), checks)
+            + _linea_ssim(valor))
+
+
+def _notify_done_msg(job, texto):
+    """Manda el aviso de fin y devuelve el id del mensaje (None si no toca)."""
+    try:
+        if not cfg.get("notify_done"):
+            return None
+    except Exception:  # noqa: BLE001
+        pass
+    mid, err = notify_msg(texto)
+    if err:
+        return None
+    return mid
 
 
 def _done_message(job, size, ok, checks):

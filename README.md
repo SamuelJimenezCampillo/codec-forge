@@ -704,6 +704,13 @@ histórico**, junto a la casilla de Telegram, está **Probar aviso**: manda un
 mensaje de prueba para validar token y destino, y el texto de al lado dice si el
 bot está configurado o falta algo.
 
+Si tienes activado **analizar la calidad (SSIM) automáticamente**, cuando
+termina el análisis el mismo mensaje de «conversión terminada» se **edita** para
+añadir al final la línea de calidad: `🎚️ Calidad (SSIM) 0.9871`, o
+`⚠️ Calidad (SSIM) 0.9000, por debajo del umbral 0.95` si no llega al mínimo de
+Ajustes. No llega un segundo mensaje: se reescribe el que ya tenías, así que no
+se duplica el aviso.
+
 ### Comando `/status`
 
 El bot también escucha: escribe **`/status`** (o `/estado`, o `/cola`) en el chat
@@ -883,8 +890,8 @@ reloj y el ahorro parcial incluidos), edición y validación de perfiles, cola
 (orden, mover, cambiar de máquina, cancelar), cierre de trabajos (terminado /
 prueba / cancelado / error), las pruebas de velocidad por codec, la sustitución
 del original con su deshacer, los filtros de la API, el agente y el comando
-`/status` del bot (texto, escapado, pausa, chat ajeno). Ahora mismo son **124
-pruebas**.
+`/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
+de fin (línea, umbral y edición del mensaje). Ahora mismo son **128 pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura.
 
 ## Licencia
