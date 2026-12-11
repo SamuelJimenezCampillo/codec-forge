@@ -3466,6 +3466,10 @@ def undo_replace(job_id):
         shutil.move(cur, salida)
         shutil.move(backup, src_rw)
         _fix_owner(src_rw)
+        # /library y /output son dos montajes del mismo NFS: el movimiento de
+        # vuelta es copia + borrado y el fichero sale con el dueño del proceso
+        # (root). Se deja como el resto de conversiones.
+        _fix_owner(salida)
         # deja limpias las carpetas vacías que hubiera en _Originales
         carpeta = os.path.dirname(backup)
         raiz_orig = os.path.join(LIBRARY_RW, ORIGINALS_NAME)

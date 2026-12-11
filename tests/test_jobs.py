@@ -348,8 +348,14 @@ class TestSustitucion(Base):
                            size=4096, replaced=1)
         settings.update({"keep_originals": True})
 
-        ok, err = jobs.undo_replace(jid)
+        arreglados = []
+        with mock.patch.object(jobs, "_fix_owner", lambda p: arreglados.append(p)):
+            ok, err = jobs.undo_replace(jid)
         self.assertTrue(ok, err)
+        # el fichero que vuelve a convertidos tiene que quedar con el dueño
+        # configurado: /library y /output son montajes distintos y shutil.move
+        # lo dejaba con el dueño del proceso (root)
+        self.assertIn(out, arreglados)
         self.assertTrue(os.path.exists(out), "la conversión debe volver a convertidos/Otra.mkv")
         self.assertEqual(self.digest(out), b"C" * 1024)
         self.assertEqual(self.digest(orig), b"O" * 4096)

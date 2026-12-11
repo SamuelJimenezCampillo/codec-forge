@@ -88,6 +88,9 @@ las máquinas remotas y el bot de Telegram contesta `/status` y `/sustituir`.
   destino: antes la muestra se guardaba sin destino y no estimaba nada.
 - La biblioteca se refresca al deshacer una sustitución (antes seguía enseñando
   el fichero sustituido hasta el siguiente escaneo).
+- Al deshacer, la conversión vuelve a `Convertidos` con el dueño de
+  `FILE_UID`/`FILE_GID`: son dos montajes del mismo NFS y el fichero se quedaba
+  de root.
 
 ## 1.0.0 — 2026-12-10
 
