@@ -100,7 +100,7 @@ Si no quieres el código en tu equipo, basta con un fichero:
 
 La imagen (`ghcr.io/samueljimenezcampillo/codec-forge`) se publica en cada
 versión para `amd64` y `arm64`. Por defecto baja `latest`; para fijar una
-versión, `TAG=1.0.0 docker compose up -d`.
+versión, `TAG=1.1.0 docker compose up -d`.
 
 ### Con rutas propias <a id="con-rutas-propias"></a>
 
@@ -127,7 +127,7 @@ Se guarda como `docker-compose.yml` y se arranca con `docker compose up -d`.
 
     services:
       codec-forge:
-        image: ghcr.io/samueljimenezcampillo/codec-forge:1.0.0
+        image: ghcr.io/samueljimenezcampillo/codec-forge:1.1.0
         container_name: codec-forge
         restart: unless-stopped
         ports:
@@ -164,7 +164,7 @@ Las mismas líneas más las opcionales:
 
     services:
       codec-forge:
-        image: ghcr.io/samueljimenezcampillo/codec-forge:1.0.0
+        image: ghcr.io/samueljimenezcampillo/codec-forge:1.1.0
         container_name: codec-forge
         restart: unless-stopped
         ports:
@@ -218,7 +218,7 @@ Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
 
 `.env`:
 
-    TAG=1.0.0
+    TAG=1.1.0
     PORT=8099
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
@@ -244,7 +244,7 @@ Va aparte y no abre puertos: pide trabajo al servidor.
 
     services:
       worker:
-        image: ghcr.io/samueljimenezcampillo/codec-forge-worker:1.0.0
+        image: ghcr.io/samueljimenezcampillo/codec-forge-worker:1.1.0
         container_name: codec-forge-worker
         restart: unless-stopped
         environment:
@@ -353,7 +353,7 @@ La cuenta es la de siempre: la GPU acaba antes, la CPU ahorra más disco.
 Intel necesita además el driver iHD, que no viene en Debian main; se añade con
 un `Dockerfile` propio:
 
-    FROM ghcr.io/samueljimenezcampillo/codec-forge:1.0.0
+    FROM ghcr.io/samueljimenezcampillo/codec-forge:1.1.0
     USER root
     RUN apt-get update && apt-get install -y --no-install-recommends \
           intel-media-va-driver-non-free vainfo \
@@ -968,7 +968,7 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **138 pruebas**.
+chat ajeno). Ahora mismo son **145 pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura.
 
 ## Licencia <a id="licencia"></a>
