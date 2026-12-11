@@ -1,5 +1,21 @@
 # Cambios
 
+## 1.1.1 — 2026-12-11
+
+Arreglos de la 1.1.0.
+
+- La descarga del vídeo de prueba con `ffmpeg` vuelve a tener tope de tiempo: si
+  el servidor no contesta, se corta y la prueba no se queda «en marcha» para
+  siempre (bloqueaba lanzar otra hasta reiniciar la app).
+- Volver a Ajustes mientras se prepara una prueba enseña el avance en vez de
+  fallar por dentro, y la casilla «Ficheros de subcarpetas» recupera su
+  alineación al volver a Biblioteca.
+- Los vídeos de prueba H.264 de fábrica son tres resoluciones (el 4K de Big Buck
+  Bunny) si se borra la lista de Ajustes: antes la tercera entrada era una
+  cadena muerta.
+- Un agente que acaba de reclamar un trabajo no se marca como «se reinició»: el
+  margen de 90 s cuenta desde el claim si aún no hay primer reporte de progreso.
+
 ## 1.1.0 — 2026-12-11
 
 Mejoras sobre la 1.0: los perfiles se editan desde la web, las estimaciones se

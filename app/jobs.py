@@ -2428,11 +2428,13 @@ def list_jobs(limit=200):
 
 
 BENCH_DIR = os.path.join(OUTPUT_ROOT, ".benchmark")
-# por defecto: Sintel (Blender Foundation), CC BY 3.0 — 52 s, H.264
+# por defecto: Sintel (Blender Foundation) en 720p y 1080p y Big Buck Bunny 4K
+# (CC BY 3.0). Es el mismo juego que los ajustes de fábrica (settings.DEFAULTS).
 BENCH_DEFAULT_URLS = [
     "https://download.blender.org/durian/trailer/sintel_trailer-720p.mp4",
     "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4",
-    "auto",
+    "https://archive.org/download/bbb_sunflower_2160p_60fps_normal/"
+    "bbb_sunflower_2160p_60fps_normal.mp4",
 ]
 # H.265: Big Buck Bunny (test-videos.co.uk, SDR) en 720p y 1080p y el 4K HEVC
 # HDR10 del espejo de Jellyfin (CC BY-SA, 10 bits). Comprobados con ffprobe.
@@ -2498,25 +2500,41 @@ def _download(url, path, progress=None):
 BENCH_SECONDS = 30
 
 
-def _fetch_cut(url, path, seconds=BENCH_SECONDS, progress=None):
+def _fetch_cut(url, path, seconds=BENCH_SECONDS, progress=None, limit=900):
     """Baja solo los primeros segundos con -c copy (sin recodificar): un 4K de
     10 minutos se queda en ~10 MB en vez de 670.
 
     ffmpeg no informa del avance por stdout, pero va escribiendo el .part: se
     mira su tamaño mientras corre para que la web enseñe algo.
+
+    `limit` es el tope de tiempo (antes lo ponía el timeout de subprocess.run):
+    con Popen hay que mirarlo a mano o un ffmpeg colgado deja la preparación sin
+    terminar para siempre, la prueba «en marcha» y no se puede lanzar otra.
     """
     tmp = path + ".part.mp4"
     proc = subprocess.Popen(["ffmpeg", "-v", "error", "-ss", "0", "-t", str(seconds),
                              "-i", url, "-c", "copy", "-y", tmp])
-    while proc.poll() is None:
-        if progress:
-            try:
-                progress(os.path.getsize(tmp), 0)
-            except OSError:
-                pass
-        time.sleep(0.5)
-    if proc.returncode:
-        raise subprocess.CalledProcessError(proc.returncode, "ffmpeg")
+    tope = time.time() + float(limit)
+    try:
+        while proc.poll() is None:
+            if time.time() > tope:
+                proc.kill()
+                try:
+                    proc.wait(timeout=10)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise TimeoutError(f"ffmpeg no terminó en {limit:g} s: {url}")
+            if progress:
+                try:
+                    progress(os.path.getsize(tmp), 0)
+                except OSError:
+                    pass
+            time.sleep(0.5)
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, "ffmpeg")
+    finally:
+        if proc.poll() is None:        # cualquier salida deja el proceso vivo
+            proc.kill()
     os.replace(tmp, path)
 
 
@@ -3514,9 +3532,14 @@ def touch_worker(name, host="", version="", job_id=None, reports_jobs=False):
     conn.commit()
     if reports_jobs and job_id is None:
         rows = [dict(r) for r in conn.execute(
-            "SELECT id, started FROM jobs WHERE status='running' AND worker = ?", (name,))]
+            "SELECT id, started, claimed_at FROM jobs WHERE status='running' AND worker = ?",
+            (name,))]
         for r in rows:
-            if time.time() - (r["started"] or 0) > 90:   # margen para arrancar
+            # `started` se escribe con el primer reporte de progreso: hasta
+            # entonces el reloj de referencia es el claim, no cero (que daría
+            # «se reinició» en el acto).
+            desde = r["started"] or r.get("claimed_at") or 0
+            if time.time() - desde > 90:   # margen para arrancar
                 _update(conn, r["id"], status="error", finished=time.time(),
                         message=f"la máquina {name} se reinició y ya no lo estaba convirtiendo")
                 notify_event("error", _T(f"❌ <b>Conversión perdida</b>\n<i>{_tg(name)}</i> se reinició a mitad de un trabajo.",
