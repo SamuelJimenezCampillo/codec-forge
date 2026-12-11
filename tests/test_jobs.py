@@ -223,6 +223,54 @@ class TestQuitar(Base):
         self.assertIsNotNone(self.job(running))
 
 
+class TestPausaLocal(Base):
+    """La pausa de un trabajo local tiene que sobrevivir a un reinicio."""
+
+    def child(self):
+        import subprocess
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(p.kill)
+        self.addCleanup(p.wait)
+        return p
+
+    def tag(self, jid, pid):
+        with jobs._lock:
+            jobs._state.update(job_id=jid, pid=pid, suspended=False, manual=False,
+                               paused=None, stop=False)
+
+        def limpiar():
+            with jobs._lock:
+                jobs._state.update(job_id=None, pid=None, suspended=False,
+                                   manual=False, paused=None)
+        self.addCleanup(limpiar)
+
+    def test_pausar_y_reanudar_guardan_la_bandera(self):
+        p = self.child()
+        jid = self.add_job("a.mkv", status="running", pid=p.pid)
+        self.tag(jid, p.pid)
+        ok, err = jobs.pause(jid)
+        self.assertTrue(ok, err)
+        time.sleep(0.3)
+        job = self.job(jid)
+        self.assertEqual(job["pause_manual"], 1)      # para saberlo tras reiniciar
+        self.assertTrue(job["pause_since"])
+        self.assertTrue(jobs._pid_suspended(p.pid))
+        ok, err = jobs.resume(jid)
+        self.assertTrue(ok, err)
+        time.sleep(0.3)
+        self.assertEqual(self.job(jid)["pause_manual"], 0)
+        self.assertEqual(self.job(jid)["pause_requested"], 0)
+        self.assertFalse(jobs._pid_suspended(p.pid))
+
+    def test_el_texto_de_una_pausa_recuperada_distingue_el_motivo(self):
+        self.assertIsNone(jobs._recover_pause_text({"pause_manual": 1}, False))
+        self.assertEqual(jobs._recover_pause_text({"pause_manual": 1}, True), "pausa manual")
+        # sin la bandera la congeló Jellyfin: se reanudará sola
+        self.assertEqual(jobs._recover_pause_text({"pause_manual": 0}, True),
+                         "pausado por Jellyfin")
+        self.assertEqual(jobs._recover_pause_text({}, True), "pausado por Jellyfin")
+
+
 class TestRendimiento(Base):
     """La tabla de Ajustes: una fila por perfil y resolución, no mezclados."""
 

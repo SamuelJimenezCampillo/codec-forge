@@ -1795,7 +1795,11 @@ def pause(job_id):
             _state["paused"] = "pausa manual"
     _mark_paused()
     conn = db.connect()
-    _update(conn, job_id, message="⏸ pausado por ti")
+    # el estado se guarda también en la fila: si la app se reinicia mientras el
+    # trabajo está congelado, al reengancharlo hay que saber si la pausa la pidió
+    # el usuario (se queda) o Jellyfin (se reanuda sola)
+    _update(conn, job_id, message="⏸ pausado por ti", pause_manual=1,
+            pause_since=job.get("pause_since") or time.time())
     conn.close()
     return True, None
 
@@ -1839,7 +1843,8 @@ def resume(job_id):
             _state["paused"] = None
     _mark_resumed()
     conn = db.connect()
-    _update(conn, job_id, message="▶ reanudado")
+    _update(conn, job_id, message="▶ reanudado", pause_manual=0, pause_auto=0,
+            paused_sec=_sum_paused(job) if row else 0.0, pause_since=None)
     conn.close()
     return True, None
 
@@ -2182,6 +2187,13 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
     conn.close()
 
 
+def _recover_pause_text(job, suspended):
+    """Cómo se describe una pausa recuperada al reiniciar la app (None si no lo está)."""
+    if not suspended:
+        return None
+    return "pausa manual" if job.get("pause_manual") else "pausado por Jellyfin"
+
+
 def _watch(job_id, job, pid, out_path, note=""):
     """Vigila un trabajo ya lanzado y lo cierra cuando HandBrake termina.
 
@@ -2200,14 +2212,22 @@ def _watch(job_id, job, pid, out_path, note=""):
             del log_lines[-60:]
 
     suspended = _pid_suspended(pid) if pid else False
+    # Si el proceso está congelado hay que saber por qué: una pausa manual se
+    # queda (la pidió el usuario), una de Jellyfin se reanuda sola en cuanto
+    # Jellyfin deja de transcodificar. Antes se daba siempre por manual y un
+    # reinicio de la app durante una pausa de Jellyfin dejaba la conversión
+    # congelada para siempre.
+    manual = bool(job.get("pause_manual")) and suspended
     with _lock:
         _state.update(pid=pid, job_id=job_id, stop=False, suspended=suspended,
-                      manual=suspended, paused=("pausa manual" if suspended else None),
+                      manual=manual, paused=(_recover_pause_text(job, suspended)),
                       paused_total=float(job.get("paused_sec") or 0.0),
-                      pause_since=(time.time() if suspended else None),
+                      pause_since=(float(job.get("pause_since") or time.time()) if suspended else None),
                       jf_interrupt=False)
     if suspended:
-        _update(conn, job_id, message="⏸ pausado por ti (recuperado tras reinicio)")
+        _update(conn, job_id, message=("⏸ pausado por ti (recuperado tras reinicio)"
+                                       if manual else
+                                       "⏸ pausado por Jellyfin (recuperado tras reinicio)"))
     if pid:
         threading.Thread(target=_pause_monitor, args=(pid, job_id),
                          daemon=True, name="pause-monitor").start()
