@@ -1,5 +1,21 @@
 # Cambios
 
+## 1.1.2 — 2026-12-11
+
+Arreglo de la cola.
+
+- **Quitar un trabajo terminado borra también su conversión.** Antes solo se
+  iba la entrada de la cola y el vídeo convertido se quedaba en la carpeta de
+  salida, ocupando sitio y sin forma de encontrarlo desde la app. Ahora, al
+  pulsar **Quitar** (o **Quitar N de la cola**), se enseña antes la lista exacta
+  de ficheros que se van a borrar con su tamaño, y al confirmar desaparecen el
+  trabajo y su conversión (y las carpetas que quedaron vacías). Nunca toca nada
+  de la biblioteca: solo se borra dentro de la carpeta de salida. Si un fichero
+  no se puede borrar, el trabajo se queda con el error a la vista en vez de
+  quedar huérfano.
+- Quitar un trabajo que está en cola o convirtiendo responde ahora con un error
+  claro («está en cola o convirtiendo») en lugar de un OK que no borraba nada.
+
 ## 1.1.1 — 2026-12-11
 
 Arreglos de la 1.1.0.

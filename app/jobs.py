@@ -2841,31 +2841,125 @@ def retry(job_id):
     return True
 
 
-def delete(job_id):
+def output_file(job):
+    """Fichero convertido de un trabajo, si su copia sigue en la carpeta de salida.
+
+    None cuando no hay ruta, cuando apunta fuera de OUTPUT_ROOT (nunca se borra
+    nada de la biblioteca) o cuando ya no está (sustituido, borrado a mano…).
+    """
+    out = (job.get("out_path") or "").strip()
+    if not out:
+        return None
+    root = os.path.realpath(OUTPUT_ROOT)
+    real = os.path.realpath(out)
+    if not real.startswith(root + os.sep):
+        return None
+    return real if os.path.isfile(real) else None
+
+
+def _remove_output(job):
+    """Borra la conversión descartada. Devuelve (ruta borrada, error)."""
+    f = output_file(job)
+    if not f:
+        return None, None
+    try:
+        os.remove(f)
+    except OSError as e:
+        return None, f"{os.path.basename(f)}: {e.strerror or e}"
+    # HandBrake creó la carpeta (Peliculas/2001/): se dejan limpias las que
+    # quedan vacías, como al deshacer una sustitución
+    root = os.path.realpath(OUTPUT_ROOT)
+    d = os.path.dirname(f)
+    while d != root and d.startswith(root + os.sep):
+        try:
+            os.rmdir(d)
+        except OSError:
+            break
+        d = os.path.dirname(d)
+    return f, None
+
+
+def _removable(conn, jid):
+    """Fila del trabajo que se puede quitar, o (None, motivo)."""
+    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
+    if not row:
+        return None, {"id": jid, "error": _T("no existe", "does not exist")}
+    if row["status"] in ("queued", "running"):
+        return None, {"id": jid, "name": row["name"],
+                      "error": _T("está en cola o convirtiendo", "queued or encoding")}
+    return dict(row), None
+
+
+def remove_preview(ids):
+    """Qué se borraría al quitar esos trabajos. No toca nada.
+
+    Devuelve (ficheros, omitidos): una entrada por conversión que desaparecería
+    de la carpeta de salida.
+    """
     conn = db.connect()
-    conn.execute("DELETE FROM jobs WHERE id = ? AND status NOT IN ('queued','running')", (job_id,))
-    conn.commit()
-    conn.close()
+    files, skipped = [], []
+    try:
+        for jid in [int(i) for i in ids]:
+            job, err = _removable(conn, jid)
+            if err:
+                skipped.append(err)
+                continue
+            f = output_file(job)
+            if f:
+                files.append({"id": job["id"], "name": job["name"], "file": f,
+                              "rel": os.path.relpath(f, os.path.realpath(OUTPUT_ROOT)),
+                              "size": job.get("out_size")})
+    finally:
+        conn.close()
+    return files, skipped
+
+
+def delete(job_id):
+    """Quita un trabajo terminado y borra su conversión si sigue en la salida.
+
+    Devuelve (quitado, ruta borrada, error). Si el fichero no se puede borrar no
+    se quita la fila: el trabajo se quedaría huérfano sin forma de encontrarlo.
+    """
+    conn = db.connect()
+    try:
+        job, err = _removable(conn, job_id)
+        if err:
+            return False, None, err["error"]
+        f, ferr = _remove_output(job)
+        if ferr:
+            return False, None, ferr
+        conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        conn.commit()
+        return True, f, None
+    finally:
+        conn.close()
 
 
 def delete_many(ids):
-    """Quita de la cola varios trabajos terminados. Devuelve (borrados, omitidos)."""
+    """Quita varios trabajos terminados y borra sus conversiones.
+
+    Devuelve (quitados, omitidos, ficheros borrados).
+    """
     conn = db.connect()
-    deleted, skipped = [], []
-    for jid in [int(i) for i in ids]:
-        row = conn.execute("SELECT status, name FROM jobs WHERE id = ?", (jid,)).fetchone()
-        if not row:
-            skipped.append({"id": jid, "error": _T("no existe", "does not exist")})
-            continue
-        if row["status"] in ("queued", "running"):
-            skipped.append({"id": jid, "name": row["name"],
-                            "error": _T("está en cola o convirtiendo", "queued or encoding")})
-            continue
-        conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
-        deleted.append(jid)
-    conn.commit()
-    conn.close()
-    return deleted, skipped
+    deleted, skipped, files = [], [], []
+    try:
+        for jid in [int(i) for i in ids]:
+            job, err = _removable(conn, jid)
+            if err:
+                skipped.append(err)
+                continue
+            f, ferr = _remove_output(job)
+            if ferr:
+                skipped.append({"id": jid, "name": job["name"], "error": ferr})
+                continue
+            conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
+            deleted.append(jid)
+            if f:
+                files.append(f)
+        conn.commit()
+    finally:
+        conn.close()
+    return deleted, skipped, files
 
 
 def prune_finished():

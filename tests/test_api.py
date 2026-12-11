@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import auth, db, jobs, main, settings
-from tests.base import LIB, PRESET, Base
+from tests.base import LIB, OUT, PRESET, Base
 
 URL = "http://testserver"
 
@@ -206,6 +206,26 @@ class TestColaApi(Base):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(len(r.json()["jobs"]), 1)
         self.assertEqual(self.client.get("/api/performance").status_code, 200)
+
+    def test_quitar_dice_que_fichero_borra_y_lo_borra(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "a.mkv"), b"B" * 7)
+        jid = self.add_job("a.mkv", status="done", out_path=out, out_size=7)
+        r = self.client.post("/api/jobs/bulk-delete", json={"ids": [jid], "dry": True})
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertTrue(d["dry_run"])
+        self.assertEqual([f["id"] for f in d["files"]], [jid])
+        self.assertTrue(os.path.exists(out))          # el dry-run no toca nada
+        r = self.client.delete(f"/api/jobs/{jid}")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["removed"], [os.path.realpath(out)])
+        self.assertFalse(os.path.exists(out))
+
+    def test_quitar_un_trabajo_en_marcha_da_conflicto(self):
+        jid = self.add_job("a.mkv", status="running")
+        r = self.client.delete(f"/api/jobs/{jid}")
+        self.assertEqual(r.status_code, 409)
+        self.assertIsNotNone(self.job(jid))
 
 
 class TestAhorroParcial(Base):

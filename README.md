@@ -100,7 +100,7 @@ Si no quieres el código en tu equipo, basta con un fichero:
 
 La imagen (`ghcr.io/samueljimenezcampillo/codec-forge`) se publica en cada
 versión para `amd64` y `arm64`. Por defecto baja `latest`; para fijar una
-versión, `TAG=1.1.0 docker compose up -d`.
+versión, `TAG=1.1.2 docker compose up -d`.
 
 ### Con rutas propias <a id="con-rutas-propias"></a>
 
@@ -218,7 +218,7 @@ Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
 
 `.env`:
 
-    TAG=1.1.0
+    TAG=1.1.2
     PORT=8099
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
@@ -587,8 +587,14 @@ marca o desmarca todas de una vez.
 - Mientras un trabajo está **en cola** se puede **subir o bajar** dentro de la
   cola de su máquina y **cambiar de máquina** con el desplegable de su tarjeta.
   En cuanto empieza, ambas cosas desaparecen.
-- **Quitar en lote** solo borra entradas de la cola (no toca ningún fichero de
-  la biblioteca) y nunca quita trabajos que estén en cola o convirtiendo.
+- **Quitar en lote** no toca ningún fichero de la biblioteca ni quita trabajos
+  que estén en cola o convirtiendo; de cada trabajo terminado **borra también su
+  conversión** de la carpeta de salida (si se sustituyó, ya no queda ninguna).
+  Antes de borrar enseña la lista exacta de ficheros que desaparecen y su
+  tamaño, y se puede cancelar.
+- Lo mismo hace el botón **Quitar** de cada tarjeta: un trabajo terminado y su
+  conversión se van juntos, con la lista de lo que se borra en la confirmación.
+  Así no quedan conversiones descartadas ocupando sitio en la carpeta de salida.
 
 ## Vista «Pendientes» <a id="vista-pendientes"></a>
 
@@ -963,12 +969,13 @@ ficheros de vídeo falsos en un directorio temporal. Cubren ajustes, control de
 acceso, estimaciones (por máquina, perfil, resolución y codec de origen, con el
 reloj y el ahorro parcial incluidos), edición y validación de perfiles, cola
 (orden, mover, cambiar de máquina, cancelar), cierre de trabajos (terminado /
-prueba / cancelado / error), las pruebas de velocidad por codec, la sustitución
+prueba / cancelado / error), quitar de la cola con el borrado de su conversión,
+las pruebas de velocidad por codec, la sustitución
 del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **145 pruebas**.
+chat ajeno). Ahora mismo son **155 pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura.
 
 ## Licencia <a id="licencia"></a>

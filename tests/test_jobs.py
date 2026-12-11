@@ -144,6 +144,85 @@ class TestCierre(Base):
         self.assertIn("código 1", job["message"])
 
 
+class TestQuitar(Base):
+    """Quitar un trabajo terminado se lleva también su conversión."""
+
+    def done_job(self, name="a.mkv", **extra):
+        src = self.write(os.path.join(LIB, "Peliculas", name), b"A" * 10)
+        out = self.write(os.path.join(OUT, "Peliculas", name), b"B" * 7)
+        jid = self.add_job(name, status="done", out_path=out, out_size=7,
+                           verify_ok=1, **extra)
+        return jid, src, out
+
+    def test_quitar_borra_la_conversion(self):
+        jid, src, out = self.done_job()
+        ok, removed, err = jobs.delete(jid)
+        self.assertTrue(ok)
+        self.assertIsNone(err)
+        self.assertEqual(removed, os.path.realpath(out))
+        self.assertFalse(os.path.exists(out))
+        self.assertTrue(os.path.exists(src))          # el original no se toca
+        self.assertIsNone(self.job(jid))
+
+    def test_quitar_limpia_la_carpeta_que_deja_vacia(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "2001", "x.mkv"), b"B" * 7)
+        jid = self.add_job("x.mkv", status="done", out_path=out, out_size=7)
+        jobs.delete(jid)
+        self.assertFalse(os.path.exists(os.path.dirname(out)))
+        self.assertTrue(os.path.isdir(OUT))           # la raíz de salida se queda
+
+    def test_quitar_no_toca_ficheros_de_la_biblioteca(self):
+        # una ruta de salida que apunta a la biblioteca no se borra nunca
+        src = self.write(os.path.join(LIB, "Peliculas", "a.mkv"), b"A" * 10)
+        jid = self.add_job("a.mkv", status="done", out_path=src, out_size=10)
+        ok, removed, err = jobs.delete(jid)
+        self.assertTrue(ok)
+        self.assertIsNone(removed)
+        self.assertTrue(os.path.exists(src))
+        self.assertIsNone(self.job(jid))
+
+    def test_quitar_en_cola_no_toca_nada(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "a.mkv"), b"B" * 7)
+        jid = self.add_job("a.mkv", status="queued", out_path=out)
+        ok, removed, err = jobs.delete(jid)
+        self.assertFalse(ok)
+        self.assertIsNone(removed)
+        self.assertIn("cola", err)
+        self.assertTrue(os.path.exists(out))
+        self.assertIsNotNone(self.job(jid))
+
+    def test_sustituido_o_sin_conversion_no_falla(self):
+        jid = self.add_job("a.mkv", status="done")
+        self.assertEqual(jobs.delete(jid), (True, None, None))
+        jid = self.add_job("b.mkv", status="done", out_path=os.path.join(OUT, "Peliculas", "b.mkv"))
+        self.assertEqual(jobs.delete(jid), (True, None, None))
+
+    def test_dry_run_lista_y_no_borra(self):
+        jid, src, out = self.done_job()
+        files, skipped = jobs.remove_preview([jid])
+        self.assertEqual(files, [{"id": jid, "name": "a.mkv",
+                                  "file": os.path.realpath(out),
+                                  "rel": "Peliculas/a.mkv", "size": 7}])
+        self.assertEqual(skipped, [])
+        self.assertTrue(os.path.exists(out))
+        self.assertIsNotNone(self.job(jid))
+
+    def test_lote_borra_las_conversiones_y_omite_lo_que_corre(self):
+        j1, _, o1 = self.done_job("a.mkv")
+        j2, _, o2 = self.done_job("b.mkv")
+        running = self.add_job("c.mkv", status="running",
+                               out_path=self.write(os.path.join(OUT, "Peliculas", "c.mkv"), b"C"))
+        deleted, skipped, files = jobs.delete_many([j1, j2, running])
+        self.assertEqual(deleted, [j1, j2])
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0]["id"], running)
+        self.assertEqual(sorted(files), sorted([os.path.realpath(o1), os.path.realpath(o2)]))
+        self.assertFalse(os.path.exists(o1))
+        self.assertFalse(os.path.exists(o2))
+        self.assertTrue(os.path.exists(self.job(running)["out_path"]))
+        self.assertIsNotNone(self.job(running))
+
+
 class TestRendimiento(Base):
     """La tabla de Ajustes: una fila por perfil y resolución, no mezclados."""
 
