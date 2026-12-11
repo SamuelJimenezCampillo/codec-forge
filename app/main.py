@@ -629,6 +629,7 @@ def job_undo_replace(job_id: int):
 class BulkIds(BaseModel):
     ids: list[int] = []
     confirm: bool = False
+    dry: bool = False
 
 
 @app.post("/api/jobs/bulk-replace")
@@ -651,8 +652,12 @@ def job_bulk_replace(body: BulkIds):
 def job_bulk_delete(body: BulkIds):
     if not body.ids:
         raise HTTPException(400, jobs._T("sin trabajos seleccionados", "no jobs selected"))
-    deleted, skipped = jobs.delete_many(body.ids)
-    return {"deleted": deleted, "skipped": skipped}
+    if body.dry:
+        # comprobación no destructiva: qué conversiones se borrarían
+        files, skipped = jobs.remove_preview(body.ids)
+        return {"dry_run": True, "files": files, "skipped": skipped}
+    deleted, skipped, files = jobs.delete_many(body.ids)
+    return {"deleted": deleted, "skipped": skipped, "files": files}
 
 
 @app.get("/api/pending")
@@ -869,8 +874,10 @@ def system_status():
 
 @app.delete("/api/jobs/{job_id}")
 def job_delete(job_id: int):
-    jobs.delete(job_id)
-    return {"ok": True}
+    ok, removed, err = jobs.delete(job_id)
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": ok, "removed": [removed] if removed else []}
 
 
 @app.post("/api/scan")

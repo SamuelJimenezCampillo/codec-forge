@@ -587,8 +587,14 @@ marca o desmarca todas de una vez.
 - Mientras un trabajo está **en cola** se puede **subir o bajar** dentro de la
   cola de su máquina y **cambiar de máquina** con el desplegable de su tarjeta.
   En cuanto empieza, ambas cosas desaparecen.
-- **Quitar en lote** solo borra entradas de la cola (no toca ningún fichero de
-  la biblioteca) y nunca quita trabajos que estén en cola o convirtiendo.
+- **Quitar en lote** no toca ningún fichero de la biblioteca ni quita trabajos
+  que estén en cola o convirtiendo; de cada trabajo terminado **borra también su
+  conversión** de la carpeta de salida (si se sustituyó, ya no queda ninguna).
+  Antes de borrar enseña la lista exacta de ficheros que desaparecen y su
+  tamaño, y se puede cancelar.
+- Lo mismo hace el botón **Quitar** de cada tarjeta: un trabajo terminado y su
+  conversión se van juntos, con la lista de lo que se borra en la confirmación.
+  Así no quedan conversiones descartadas ocupando sitio en la carpeta de salida.
 
 ## Vista «Pendientes» <a id="vista-pendientes"></a>
 

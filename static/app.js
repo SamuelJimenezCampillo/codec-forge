@@ -620,6 +620,59 @@ function queuedEstimateTip(j) {
         "Estimated from the average of all machines (this one has no samples for this profile yet) and the profile ratio.")) + coste;
 }
 
+// Quitar de la cola un trabajo terminado borra también su conversión: antes de
+// nada se pide al servidor la lista exacta de lo que desaparecería (dry-run) y
+// se enseña en la confirmación, como en las sustituciones.
+async function removePreview(ids) {
+  try {
+    const r = await fetch("/api/jobs/bulk-delete", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, dry: true }),
+    });
+    return r.ok ? await r.json() : { files: [], skipped: [] };
+  } catch (e) {
+    return { files: [], skipped: [] };
+  }
+}
+
+function removeConfirmText(jobs, pv) {
+  const files = pv.files || [];
+  const skipped = pv.skipped || [];
+  const root = ((state.system && state.system.output_root) || "").replace(/\/+$/, "");
+  const una = (f) => {
+    // el servidor manda la ruta relativa a la carpeta de salida
+    const rel = f.rel || (root && f.file.startsWith(root + "/") ? f.file.slice(root.length + 1) : f.file);
+    const size = f.size ? ` · ${fmtSize(f.size)}` : "";
+    return `  · ${rel}${size}`;
+  };
+  const partes = [];
+  const n = jobs.length - skipped.length;
+  if (n <= 0) {
+    partes.push(L("No se puede quitar ningún trabajo seleccionado.", "None of the selected jobs can be removed."));
+  } else if (n === 1 && jobs.length === 1) {
+    partes.push(L(`¿Quitar «${jobs[0].name}»?`, `Remove “${jobs[0].name}”?`));
+  } else {
+    partes.push(L(`¿Quitar ${n} trabajo${n === 1 ? "" : "s"} de la cola?`,
+                  `Remove ${n} job${n === 1 ? "" : "s"} from the queue?`));
+  }
+  if (files.length) {
+    partes.push(L("Se BORRARÁ también la conversión (no se puede deshacer):",
+                  "The conversion will also be DELETED (cannot be undone):"));
+    partes.push(files.slice(0, 8).map(una).join("\n")
+      + (files.length > 8 ? `\n  · ${L(`y ${files.length - 8} más`, `and ${files.length - 8} more`)}` : ""));
+    partes.push(L("Los originales de la biblioteca no se tocan.", "Files in the library are untouched."));
+  } else if (n > 0) {
+    partes.push(L("No hay conversión que borrar: no se toca ningún fichero.",
+                  "There is no conversion to delete: no file is touched."));
+  }
+  if (skipped.length) {
+    const why = skipped.slice(0, 3).map((s) => `  · ${s.name || "#" + s.id}: ${s.error}`).join("\n");
+    partes.push(L(`${skipped.length} no se puede${skipped.length === 1 ? "" : "n"} quitar:`,
+                  `${skipped.length} cannot be removed:`) + "\n" + why);
+  }
+  return partes.join("\n\n");
+}
+
 function renderJobs() {
   syncQueueSticky();
   const box = $("#jobs");
@@ -890,7 +943,23 @@ function renderJobs() {
         await pollJobs();
         return;
       }
-      if (act === "del") await fetch(`/api/jobs/${id}`, { method: "DELETE" });
+      if (act === "del") {
+        const job = state.jobs.find((x) => String(x.id) === String(id));
+        const pv = await removePreview([id]);
+        if (!confirm(removeConfirmText(job ? [job] : [{ name: "" }], pv))) return;
+        const r = await fetch(`/api/jobs/${id}`, { method: "DELETE" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          toast(d.detail || L("No se pudo quitar", "Could not remove"), "bad");
+          await pollJobs();
+          return;
+        }
+        if ((d.removed || []).length) {
+          toast(L("Quitado de la cola y borrada su conversión", "Removed and its conversion deleted"), "ok");
+        }
+        await pollJobs();
+        return;
+      }
       if (act === "cancel") await fetch(`/api/jobs/${id}/cancel`, { method: "POST" });
       if (act === "retry") await fetch(`/api/jobs/${id}/retry`, { method: "POST" });
       await pollJobs();
@@ -1016,16 +1085,19 @@ $("#bulkdel").addEventListener("click", async () => {
   const jobs = state.jobs.filter((j) =>
     state.jobSel.has(j.id) && j.status !== "queued" && j.status !== "running");
   if (!jobs.length) return;
-  if (!confirm(L(`¿Quitar ${jobs.length} trabajo${jobs.length === 1 ? "" : "s"} de la cola?\n\nNo borra ningún fichero de la biblioteca.`,
-                `Remove ${jobs.length} job${jobs.length === 1 ? "" : "s"} from the queue?\n\nNo files in the library are deleted.`))) return;
+  const pv = await removePreview(jobs.map((j) => j.id));
+  if (!confirm(removeConfirmText(jobs, pv))) return;
   const r = await fetch("/api/jobs/bulk-delete", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ids: jobs.map((j) => j.id) }),
   });
   const d = await r.json().catch(() => ({}));
   state.jobSel.clear();
-  toast(L(`${(d.deleted || []).length} quitado(s) de la cola` + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} omitidos` : ""),
-          `${(d.deleted || []).length} removed from the queue` + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} skipped` : "")), "ok");
+  const nfiles = (d.files || []).length;
+  toast(L(`${(d.deleted || []).length} quitado(s)` + (nfiles ? ` · ${nfiles} conversión(es) borrada(s)` : "")
+          + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} omitidos` : ""),
+          `${(d.deleted || []).length} removed` + (nfiles ? ` · ${nfiles} conversion(s) deleted` : "")
+          + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} skipped` : "")), "ok");
   await pollJobs();
 });
 
