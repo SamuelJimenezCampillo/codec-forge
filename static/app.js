@@ -47,8 +47,8 @@ const I18N = {
     "title": "Codec Forge · Biblioteca",
     "tab.library": "Biblioteca", "tab.pending": "Pendientes", "tab.queue": "Cola", "tab.settings": "Ajustes",
     "search": "Buscar por nombre…",
-    "recursive": "Subcarpetas",
-    "recursive.title": "Lista también los ficheros de todas las subcarpetas; las carpetas siguen visibles para navegar",
+    "recursive": "Ficheros de subcarpetas",
+    "recursive.title": "Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.",
     "rescan": "Rescanear", "presets.button": "Perfiles",
     "selectall": "Seleccionar los visibles",
     "col.name": "Archivo", "col.codec": "Codec", "col.res": "Resolución", "col.bits": "Bits",
@@ -61,13 +61,13 @@ const I18N = {
     "pending.enqueueAll": "Encolar todo",
     "queue.title": "Cola de conversión", "queue.subtitle": "Los trabajos se ejecutan de uno en uno.",
     "queue.selectall": "Seleccionar todo", "queue.selectall.title": "Marcar o desmarcar todos los trabajos de la lista",
-    "queue.test": "Probar aviso", "queue.empty": "No hay conversiones en la cola.",
+    "queue.empty": "No hay conversiones en la cola.",
     "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
     "settings.title": "Ajustes",
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
     "settings.save": "Guardar",
     "presets.title": "Perfiles de HandBrake",
-    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original.",
+    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con Editar cambias el CRF y la velocidad de un perfil; si es de la GUI, se guarda una copia en «Importados».",
     "presets.import": "Importar presets.json…", "presets.download": "Descargar los actuales",
     "presets.clear": "Quitar los importados",
     "presets.drop": "Arrastra aquí el presets.json exportado de HandBrake",
@@ -81,8 +81,8 @@ const I18N = {
     "title": "Codec Forge · Library",
     "tab.library": "Library", "tab.pending": "Pending", "tab.queue": "Queue", "tab.settings": "Settings",
     "search": "Search by name…",
-    "recursive": "Subfolders",
-    "recursive.title": "Also list files from every subfolder; folder cards stay visible for browsing",
+    "recursive": "Files in subfolders",
+    "recursive.title": "Also lists the files inside subfolders, not just this folder’s. The folders are still there to go into.",
     "rescan": "Rescan", "presets.button": "Profiles",
     "selectall": "Select visible files",
     "col.name": "File", "col.codec": "Codec", "col.res": "Resolution", "col.bits": "Bits",
@@ -95,13 +95,13 @@ const I18N = {
     "pending.enqueueAll": "Enqueue all",
     "queue.title": "Conversion queue", "queue.subtitle": "Jobs run one at a time.",
     "queue.selectall": "Select all", "queue.selectall.title": "Check or uncheck every job in the list",
-    "queue.test": "Test notification", "queue.empty": "The queue is empty.",
+    "queue.empty": "The queue is empty.",
     "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
     "settings.title": "Settings",
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
     "settings.save": "Save",
     "presets.title": "HandBrake profiles",
-    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file.",
+    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With Edit you change a profile's CRF and speed; for a GUI profile a copy is saved under «Importados».",
     "presets.import": "Import presets.json…", "presets.download": "Download current file",
     "presets.clear": "Remove imported",
     "presets.drop": "Drop the presets.json exported from HandBrake here",
@@ -115,6 +115,16 @@ const I18N = {
 
 let LANG = "es";
 const dict = () => I18N[LANG] || I18N.es;
+
+// Todas las peticiones llevan el idioma que se está viendo: así los mensajes
+// que devuelve el servidor (avisos de error) salen en ese idioma y no en el de
+// fábrica. Se manda explícito porque el navegador no siempre manda
+// Accept-Language en las peticiones de la propia página.
+const _fetchOriginal = window.fetch.bind(window);
+window.fetch = (url, opts = {}) => {
+  const cabeceras = Object.assign({}, opts.headers || {}, { "Accept-Language": LANG });
+  return _fetchOriginal(url, Object.assign({}, opts, { headers: cabeceras }));
+};
 const t = (key, vars) => {
   let s = dict()[key] ?? I18N.es[key] ?? key;
   if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, v);
@@ -175,6 +185,13 @@ function fmtDur(s) {
   if (h) return `${h} h ${String(m).padStart(2, "0")} min`;
   if (m) return `${m} min`;
   return `${Math.round(s)} s`;
+}
+// euros con dos decimales; por debajo de un céntimo se dice así, no «0,00 €»
+function fmtEur(v) {
+  if (v == null) return "—";
+  if (v > 0 && v < 0.01) return L("<0,01 €", "<€0.01");
+  const txt = Number(v).toFixed(2);
+  return L(txt.replace(".", ",") + " €", "€" + txt);
 }
 // los importados cuentan como propios: se agrupan en "Mis perfiles"
 const presetGroup = (p) => (p.mine || p.imported ? "Mis perfiles" : (p.folder || "Otros"));
@@ -551,6 +568,7 @@ const MSGS = [
   [/^sustituyendo el original…$/i, () => "replacing the original…"],
   [/^sustitución deshecha$/i, () => "replacement undone"],
   [/^▶ reanudado$/i, () => "▶ resumed"],
+  [/^⏸ pausado: Jellyfin transcodificando — (.+)$/i, (m, w) => `⏸ paused: Jellyfin transcoding — ${w}`],
   [/^⏸ pausado por ti$/i, () => "⏸ paused by you"],
   [/^⏸ pausado por ti \(recuperado tras reinicio\)$/i, () => "⏸ paused by you (restored after restart)"],
   [/^⏸ pausa pedida a (.+)$/i, (m, w) => `⏸ pause requested on ${w}`],
@@ -579,6 +597,7 @@ function queuedEstimate(j) {
   const parts = [];
   if (j.est_seconds) parts.push(`≈${fmtDur(j.est_seconds)}`);
   if (j.est_size) parts.push(`≈${fmtSize(j.est_size)}`);
+  if (j.est_cost != null) parts.push(`≈${fmtEur(j.est_cost)}`);
   const head = L("en espera", "waiting");
   if (!parts.length) return L("en espera · estimación: sin datos", "waiting · estimate: no data");
   return `${head} · ${parts.join(" · ")}`;
@@ -586,15 +605,19 @@ function queuedEstimate(j) {
 
 function queuedEstimateTip(j) {
   const maquina = (j.worker || "local") === "local" ? L("este servidor", "this server") : j.worker;
+  const coste = j.est_cost != null
+    ? L(` Coste eléctrico: ${j.watts} W en ${maquina} al precio del kWh de Ajustes. Cuenta el tiempo de reloj, pausas incluidas.`,
+        ` Electricity: ${j.watts} W on ${maquina} at the price per kWh set in Settings. It counts wall time, pauses included.`)
+    : "";
   if (!j.est_seconds && !j.est_size) {
     return L(`Todavía no hay conversiones medidas para este perfil en ${maquina}.`,
              `No measured conversions for this profile on ${maquina} yet.`);
   }
-  return j.est_worker
+  return (j.est_worker
     ? L(`Estimado con las conversiones medidas en ${maquina} y el ratio del perfil.`,
         `Estimated from measured conversions on ${maquina} and the profile ratio.`)
     : L("Estimado con la media de todas las máquinas (esta todavía no tiene muestras de este perfil) y el ratio del perfil.",
-        "Estimated from the average of all machines (this one has no samples for this profile yet) and the profile ratio.");
+        "Estimated from the average of all machines (this one has no samples for this profile yet) and the profile ratio.")) + coste;
 }
 
 function renderJobs() {
@@ -602,6 +625,7 @@ function renderJobs() {
   const box = $("#jobs");
   const jobs = state.jobs;
   $("#jobsempty").hidden = jobs.length > 0;
+  $("#joball").hidden = jobs.length === 0;
   const act = jobs.filter((j) => j.status === "running" || j.status === "queued").length;
   $("#queuecount").textContent = act;
   $("#queuecount").classList.toggle("hot", act > 0);
@@ -675,10 +699,12 @@ function renderJobs() {
       const efectivo = Math.max(0, seg - pausa);
       const veces = j.duration ? L(` · ${(efectivo / j.duration).toFixed(2)}× la duración`, ` · ${(efectivo / j.duration).toFixed(2)}× the duration`) : "";
       const pausaTxt = pausa >= 60 ? L(` · <b>${fmtDur(pausa)}</b> en pausa`, ` · <b>${fmtDur(pausa)}</b> paused`) : "";
-      tiempo = `<div class="dim small">⏱ ${L("reloj", "wall")} <b>${fmtDur(seg)}</b> · ${L("efectivo", "effective")} <b>${fmtDur(efectivo)}</b>${veces}${pausaTxt}</div>`;
+      const luzTxt = j.cost != null ? ` · ≈<b>${fmtEur(j.cost)}</b>` : "";
+      tiempo = `<div class="dim small">⏱ ${L("reloj", "wall")} <b>${fmtDur(seg)}</b> · ${L("efectivo", "effective")} <b>${fmtDur(efectivo)}</b>${veces}${pausaTxt}${luzTxt}</div>`;
     } else if (j.status === "running" && j.started) {
       const seg = Math.max(0, Date.now() / 1000 - j.started);
-      tiempo = `<div class="dim small">⏱ ${L("lleva", "running")} <b>${fmtDur(seg)}</b>${pausedNow ? L(" (en pausa)", " (paused)") : ""}</div>`;
+      const luzTxt = j.cost != null ? ` · ≈<b>${fmtEur(j.cost)}</b>` : "";
+      tiempo = `<div class="dim small">⏱ ${L("lleva", "running")} <b>${fmtDur(seg)}</b>${pausedNow ? L(" (en pausa)", " (paused)") : ""}${luzTxt}</div>`;
     }
     const canCancel = j.status === "running" || j.status === "queued";
     let verifyHtml = "";
@@ -1039,16 +1065,22 @@ async function pollJobs() {
   } catch (e) { /* red caída: reintenta */ }
 }
 
-$("#testnotify").addEventListener("click", async () => {
-  $("#testnotify").disabled = true;
+async function testNotify(btn) {
+  if (btn) btn.disabled = true;
   try {
     const r = await fetch("/api/notify/test", { method: "POST" });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { toast(d.detail || L("No se pudo enviar", "Could not send"), "bad"); return; }
     toast(L(`Enviado con @${d.bot || "?"}`, `Sent with @${d.bot || "?"}`), "ok");
   } finally {
-    $("#testnotify").disabled = false;
+    if (btn) btn.disabled = false;
   }
+}
+
+// Ajustes se repinta cada poco: se escucha en el documento en vez de en el botón
+document.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest("#setnotify");
+  if (b) testNotify(b);
 });
 
 async function watchSsim(id) {
@@ -1073,6 +1105,8 @@ function setView(v) {
   $("#tab-pending").classList.toggle("on", v === "pending");
   $("#tab-settings").classList.toggle("on", v === "settings");
   $("#search").style.display = v === "lib" ? "" : "none";
+  // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
+  $("#reclabel").style.display = v === "lib" ? "" : "none";
   if (v === "queue") pollJobs();
   if (v === "pending") { updateScopeLabels(); loadPending(); }
   if (v === "settings") renderSettings();
@@ -1180,12 +1214,19 @@ function renderPending(d, other) {
     : (t.saving < 0
       ? L(`≈${fmtSize(-t.saving)} MÁS de espacio (la salida crece)`, `≈${fmtSize(-t.saving)} MORE space (output grows)`)
       : L(`≈${fmtSize(t.saving)} de ahorro`, `≈${fmtSize(t.saving)} saved`));
+  // el ahorro se suma con lo medido; si algún fichero se queda fuera se dice
+  const faltan = t.partial
+    ? L(` (faltan ${t.unknown} sin ratio medido)`, ` (${t.unknown} without a measured ratio)`)
+    : "";
   const tiempo = t.hours == null
     ? L("tiempo: sin datos", "time: no data")
     : L(`≈${t.hours} h de conversión`, `≈${t.hours} h of conversion`);
+  const coste = t.cost == null ? ""
+    : L(` · ≈${fmtEur(t.cost)} de luz`, ` · ≈${fmtEur(t.cost)} of power`);
   $("#pendinginfo").textContent = L(
-    `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`,
-    `${t.count} file${t.count === 1 ? "" : "s"} in ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}`) +
+    `${t.count} archivos en ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}${faltan}`,
+    `${t.count} file${t.count === 1 ? "" : "s"} in ${what} · ${fmtSize(t.size)} · ${tiempo} · ${ahorro}${faltan}`) +
+    coste +
     (d.recompress && t.saving != null
       ? (t.saving < 0 ? L(" · aviso: este cambio no ahorra nada, AV1 es más eficiente que H.265", " · warning: this saves nothing, AV1 is more efficient than H.265")
                       : L(" · recomprimir un codec ya moderno ahorra mucho menos", " · recompressing an already modern codec saves much less"))
@@ -1208,6 +1249,10 @@ function renderPending(d, other) {
         "As soon as the first conversion finishes, the estimated time and size will show up: speed is measured on the chosen machine, size with the profile ratio.");
   const pi = $("#pendinginfo");
   const vel = d.est_fps ? `${d.est_fps} fps` : `${d.est_speed}×`;
+  const tipCoste = t.cost == null ? "" : L(
+    ` Coste eléctrico: ${d.watts} W en ${d.est_worker} al precio del kWh de Ajustes, aplicado a las horas estimadas. Si esa máquina está encendida igualmente, es lo que cuesta el rato de conversión, no el consumo total del equipo.`,
+    ` Electricity: ${d.watts} W on ${d.est_worker} at the price per kWh set in Settings, applied to the estimated hours. If that machine is on anyway, this is what the conversion stint costs, not the whole machine's consumption.`);
+  const tipTodo = tip + tipCoste;
   const estTxt = (d.est_samples && d.est_speed)
     ? (d.est_by_worker
       ? L(` · ${vel} a 1080p en ${d.est_worker}${d.est_samples === 1 ? " (1 muestra)" : ""}`,
@@ -1215,11 +1260,11 @@ function renderPending(d, other) {
       : L(` · ${vel} a 1080p de media${d.est_samples === 1 ? " (1 muestra)" : ` (${d.est_samples} muestras)`}`,
           ` · ${vel} at 1080p on average${d.est_samples === 1 ? " (1 sample)" : ` (${d.est_samples} samples)`}`))
     : L(" · sin datos todavía", " · no data yet");
-  pi.dataset.tip = tip;              // toda la línea responde al ratón
+  pi.dataset.tip = tipTodo;              // toda la línea responde al ratón
   const sp = document.createElement("span");
   sp.className = "tipper";
   sp.textContent = `${estTxt} ⓘ`;
-  sp.dataset.tip = tip;
+  sp.dataset.tip = tipTodo;
   pi.appendChild(sp);
   const cmp = $("#pendingcompare");
   if (cmp && scope !== "pending") {
@@ -1235,15 +1280,17 @@ function renderPending(d, other) {
       const sav = data.total.saving == null ? nodata
         : (data.total.saving < 0 ? `+${fmtSize(-data.total.saving)}` : `−${fmtSize(data.total.saving)}`);
       const h = data.total.hours == null ? nodata : `${data.total.hours} h`;
-      const txt = L(`${lbl}: ${data.total.count} archivos · ${h} · ${sav}`, `${lbl}: ${data.total.count} files · ${h} · ${sav}`);
+      // el asterisco avisa de que hay ficheros sin ratio que no entran en la cifra
+      const marca = data.total.partial ? "*" : "";
+      const txt = L(`${lbl}: ${data.total.count} archivos · ${h} · ${sav}${marca}`, `${lbl}: ${data.total.count} files · ${h} · ${sav}${marca}`);
       parts.push(isCur ? `<b>${txt}</b>` : txt);
     }
     cmp.innerHTML = parts.length > 1 ? L("Comparativa · ", "Comparison · ") + parts.join(" &nbsp;|&nbsp; ") : "";
     if (parts.length <= 1) {
       delete cmp.dataset.tip;
     } else {
-      const ctip = L("Compara convertir todo lo pendiente a AV1 o a H.265: archivos, horas estimadas y espacio que se ahorraría. Si pone «sin datos» es que todavía no hay conversiones medidas para calcularlo.",
-                     "Compares converting everything pending to AV1 or H.265: files, estimated hours and space saved. «no data» means there are no measured conversions yet.");
+      const ctip = L("Compara convertir todo lo pendiente a AV1 o a H.265: archivos, horas estimadas y espacio que se ahorraría. Si pone «sin datos» es que todavía no hay conversiones medidas para calcularlo. El asterisco indica que hay ficheros sin ratio medido que no entran en la cifra.",
+                     "Compares converting everything pending to AV1 or H.265: files, estimated hours and space saved. «no data» means there are no measured conversions yet. The asterisk means some files have no measured ratio and are not part of the figure.");
       cmp.dataset.tip = ctip;
     }
   }
@@ -1266,11 +1313,17 @@ function renderPending(d, other) {
 
   // en una carpeta sin subcarpetas no hay filas que enseñar: se resume en una
   const folders = d.by_folder.length ? d.by_folder
-    : (t.count ? [{ count: t.count, size: t.size, hours: t.hours, saving: t.saving, self: true }] : []);
+    : (t.count ? [{ count: t.count, size: t.size, hours: t.hours, saving: t.saving,
+                    known: t.known, unknown: t.unknown, partial: t.partial, self: true }] : []);
   const tipNoTime = L("Todavía no hay conversiones medidas: no se puede estimar cuánto tardará.",
                       "No measured conversions yet: the duration can't be estimated.");
   const tipNoSaving = L("Todavía no hay conversiones medidas: no se puede estimar cuánto espacio se ahorrará.",
                         "No measured conversions yet: the saving can't be estimated.");
+  // carpeta con parte de los ficheros sin ratio: se suma lo medido y se dice
+  const tipParcial = (f) => L(
+    `Solo cuentan ${f.known} de ${f.count} ficheros. Los demás son de un codec sin ratio medido para este destino (los MPEG-4/XviD antiguos, por ejemplo) y no se inventa una cifra para ellos.`,
+    `Only ${f.known} of ${f.count} files are counted. The rest have a source codec with no measured ratio for this target (old MPEG-4/XviD, for instance), and no figure is invented for them.`);
+  const showCost = t.cost != null;
   const rows = folders.map((f) => `
     <tr>
       <td>${f.self ? `<span class="fname dim">${L("(esta carpeta)", "(this folder)")}</span>`
@@ -1278,14 +1331,15 @@ function renderPending(d, other) {
       <td class="num dim">${f.count}</td>
       <td class="num">${fmtSize(f.size)}</td>
       <td class="num dim"${f.hours == null ? ` data-tip="${esc(tipNoTime)}"` : ""}>${f.hours == null ? nodata : `≈${f.hours} h`}</td>
-      <td class="num${f.saving == null ? " tip-r" : ""}"${f.saving == null ? ` data-tip="${esc(tipNoSaving)}" style="color:var(--dim)"` : ` style="color:${f.saving < 0 ? "var(--other)" : "var(--h265)"}"`}>${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}</td>
+      <td class="num${f.saving == null ? " tip-r" : ""}"${f.saving == null ? ` data-tip="${esc(tipNoSaving)}" style="color:var(--dim)"` : ` style="color:${f.saving < 0 ? "var(--other)" : "var(--h265)"}"`}>${f.saving == null ? nodata : (f.saving < 0 ? "+" + fmtSize(-f.saving) : "−" + fmtSize(f.saving))}${f.partial ? `<div class="dim small" data-tip="${esc(tipParcial(f))}">${f.known}/${f.count}</div>` : ""}</td>
+      ${showCost ? `<td class="num${f.cost == null ? " dim" : ""}">${f.cost == null ? nodata : "≈" + fmtEur(f.cost)}</td>` : ""}
     </tr>`).join("");
 
   $("#pendingbox").innerHTML = `
     <table class="ptable">
-      <colgroup><col><col style="width:90px"><col style="width:130px"><col style="width:120px"><col style="width:130px"></colgroup>
-      <thead><tr><th>${L("Carpeta", "Folder")}</th><th class="num">${L("Archivos", "Files")}</th><th class="num">${L("Tamaño", "Size")}</th><th class="num">${L("Tiempo", "Time")}</th><th class="num">${L("Ahorro", "Saved")}</th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="5" class="dim">${L("Nada pendiente por aquí.", "Nothing pending here.")}</td></tr>`}</tbody>
+      <colgroup><col><col style="width:90px"><col style="width:130px"><col style="width:120px"><col style="width:130px">${showCost ? `<col style="width:110px">` : ""}</colgroup>
+      <thead><tr><th>${L("Carpeta", "Folder")}</th><th class="num">${L("Archivos", "Files")}</th><th class="num">${L("Tamaño", "Size")}</th><th class="num">${L("Tiempo", "Time")}</th><th class="num">${L("Ahorro", "Saved")}</th>${showCost ? `<th class="num">${L("Coste", "Cost")}</th>` : ""}</tr></thead>
+      <tbody>${rows || `<tr><td colspan="${showCost ? 6 : 5}" class="dim">${L("Nada pendiente por aquí.", "Nothing pending here.")}</td></tr>`}</tbody>
     </table>
     <div class="codelist">${d.by_codec.map((c) =>
       `<span class="chip on" style="cursor:default"><span class="dot" style="background:${dotColor(c.codec)}"></span>
@@ -1502,24 +1556,38 @@ async function loadPerformance() {
     return;
   }
   const res = (w, h) => (w && h ? `${w}×${h}` : "—");
-  box.innerHTML = `<div class="dim small" style="margin-bottom:2px">${esc(nombre(maquina))} · ${esc(perfilNombre)}</div>
-    <table class="perftable">
+  // codec de origen de la muestra: H.264 y H.265 se miden por separado
+  const srcName = (c) => (c === "h265" ? "H.265" : c === "h264" ? "H.264"
+    : c === "av1" ? "AV1" : c ? String(c).toUpperCase() : "—");
+  const costeHora = rows[0] && rows[0].cost_hour;
+  // se ven 4 filas y el resto se desliza dentro de la tabla (cabecera fija)
+  const visibles = 4;
+  const pista = rows.length > visibles
+    ? `<div class="dim small" style="margin-top:4px">${L(
+        `Desliza dentro de la tabla para ver las ${rows.length} filas.`,
+        `Scroll inside the table to see all ${rows.length} rows.`)}</div>` : "";
+  box.innerHTML = `<div class="dim small" style="margin-bottom:2px">${esc(nombre(maquina))} · ${esc(perfilNombre)}${costeHora
+    ? ` · ${esc(fmtEur(costeHora))} ${L("por hora de conversión", "per hour of conversion")}` : ""}</div>
+    <div class="perfscroll"><table class="perftable">
     <thead><tr>
+      <th>${L("Origen", "Source")}</th>
       <th>${L("Entrada", "Input")}</th>
       <th>${L("Salida", "Output")}</th>
       <th class="num">fps</th><th class="num">${L("Tamaño", "Size")}</th>
       <th class="num">${L("Muestras", "Samples")}</th>
       <th class="num">${L("Última", "Last")}</th></tr></thead>
     <tbody>${rows.map((r) => `<tr>
+      <td class="dim"${r.label ? ` title="${esc(L("Clip de prueba", "Test clip") + " " + r.label)}"` : ""}>${srcName(r.src)}</td>
       <td class="dim"${r.label ? ` title="${esc(L("Clip de prueba", "Test clip") + " " + r.label)}"` : ""}>${res(r.in_width, r.in_height)}</td>
       <td class="dim">${r.width}×${r.height}</td>
       <td class="num">${r.fps}</td>
       <td class="num">${r.ratio ? Math.round(r.ratio * 100) + " %" : "—"}</td>
       <td class="num dim">${r.samples}</td>
-      <td class="num dim">${hace(r.last)}</td></tr>`).join("")}</tbody></table>
+      <td class="num dim">${hace(r.last)}</td></tr>`).join("")}</tbody></table></div>
+    ${pista}
     <div class="dim small" style="margin-top:6px">${L(
-      "Entrada es la resolución del vídeo original y salida la del fichero convertido. Si no coinciden, lo más probable es que el original tuviera bandas negras y HandBrake las haya recortado.",
-      "Input is the source video resolution and output the converted file’s. If they differ, the most likely reason is that the source had black bars and HandBrake cropped them.")}</div>`;
+      "Origen es el codec del vídeo de partida: H.264 y H.265 se miden por separado porque un H.265 ya comprimido se queda mucho más grande que un H.264 al pasar a AV1. Entrada es la resolución del vídeo original y salida la del fichero convertido; si no coinciden, lo más probable es que el original tuviera bandas negras y HandBrake las haya recortado.",
+      "Source is the starting codec: H.264 and H.265 are measured separately because an already-compressed H.265 stays much larger than an H.264 when converted to AV1. Input is the source resolution and output the converted file’s; if they differ, the most likely reason is that the source had black bars and HandBrake cropped them.")}</div>`;
 }
 
 function applyTheme(theme) {
@@ -1636,6 +1704,32 @@ function renderSettings() {
     <div class="setgroup">
       <div class="settitle">${L("Estimaciones", "Estimates")}</div>
       <div class="setrow">
+        <label for="setprice">${L("Precio de la luz (€/kWh)", "Electricity price (€/kWh)")}</label>
+        <div>
+          <input id="setprice" type="number" min="0" max="2" step="0.001" value="${Number(st.price_kwh || 0)}">
+          <div class="dim small">${L("Con el precio y los vatios de cada máquina se estima lo que cuesta convertir. 0 = no se enseña coste.", "With the price and each machine's watts the app estimates what a conversion costs. 0 = no cost shown.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label>${L("Consumo de cada máquina", "Consumption per machine")}</label>
+        <div id="setwatts">
+          ${(() => {
+            const guardados = {};
+            String(st.worker_watts || "").split("\n").forEach((ln) => {
+              const i = ln.indexOf("=");
+              if (i > 0) guardados[ln.slice(0, i).trim()] = ln.slice(i + 1).trim();
+            });
+            const lista = [...new Set(["local", ...(state.workers || []).map((w) => w.name), ...Object.keys(guardados)])];
+            return lista.map((m) => `<div class="wrow">
+              <span class="wlabel">${esc(m === "local" ? L("este servidor", "this server") : m)}</span>
+              <input data-watts="${esc(m)}" type="number" min="0" max="5000" step="1" placeholder="—" value="${esc(guardados[m] ?? "")}">
+              <span class="dim small">W</span>
+            </div>`).join("");
+          })()}
+          <div class="dim small">${L("Vatios que consume la máquina mientras convierte (de pared, si lo tienes medido). En blanco = esa máquina no cuenta para el coste.", "Watts the machine draws while converting (wall power, if you measured it). Blank = that machine isn't counted.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
         <label>${L("Medir una máquina", "Measure a machine")}</label>
         <div>
           <div class="benchrow">
@@ -1644,14 +1738,24 @@ function renderSettings() {
             <select id="setbenchpreset">${presets.map((p) =>
               `<option value="${esc(p.full)}" ${p.full === (st.default_preset || (presets[0] || {}).full) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
             <button class="btn tiny" id="setbenchgo">${L("Probar ahora", "Test now")}</button>
+            <label class="bchk" data-tip="${esc(L(
+              "Mide con los vídeos de prueba en H.264 (lista de abajo): 720p, 1080p y 4K.",
+              "Measures with the H.264 test videos (list below): 720p, 1080p and 4K."))}">
+              <input type="checkbox" id="benchh264" checked> H.264</label>
+            <label class="bchk" data-tip="${esc(L(
+              "Mide con los vídeos de prueba en H.265 (su propia lista): 720p, 1080p y 4K. Igual que H.264, se descargan y se cortan a 30 s; así el ratio H.265→destino sale medido y no de una constante.",
+              "Measures with the H.265 test videos (its own list): 720p, 1080p and 4K. Like H.264 they are downloaded and cut to 30 s, so the H.265→target ratio is measured instead of taken from a constant."))}">
+              <input type="checkbox" id="benchh265"> H.265</label>
           </div>
           <div id="benchprog" class="benchprog"></div>
           <div class="dim small" style="margin:8px 0 4px">${L("Vídeos de prueba: una URL por línea (720p, 1080p, 4K). Se descarga solo un trozo de 30 s la primera vez.", "Test videos: one URL per line (720p, 1080p, 4K). Only a 30 s chunk is downloaded the first time.")}</div>
           <textarea id="setbenchs" rows="3" spellcheck="false">${esc(st.bench_urls || "")}</textarea>
-          <div class="dim small" id="setbenchinfo">${L("Convierte 52 s de Sintel (Creative Commons) en cada resolución para medir velocidad y tamaño reales. Se descargan una sola vez. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts 52 s of Sintel (Creative Commons) at each resolution to measure real speed and size. Downloaded once. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
+          <div class="dim small" style="margin:8px 0 4px">${L("Vídeos de prueba en H.265: una URL por línea (720p, 1080p, 4K).", "H.265 test videos: one URL per line (720p, 1080p, 4K).")}</div>
+          <textarea id="setbenchsh265" rows="3" spellcheck="false">${esc(st.bench_urls_h265 || "")}</textarea>
+          <div class="dim small" id="setbenchinfo">${L("Convierte un trozo corto de cada vídeo de prueba (Sintel y Big Buck Bunny, Creative Commons) en cada resolución para medir velocidad y tamaño reales: tres pruebas en H.264 y, si lo marcas, tres en H.265. Se descargan una sola vez. Ocupa la máquina unos minutos (si está ocupada, espera su turno) y no toca tu biblioteca.", "Converts a short chunk of each test video (Sintel and Big Buck Bunny, Creative Commons) at each resolution to measure real speed and size: three H.264 tests and, if ticked, three H.265 tests. Downloaded once. Uses the machine for a few minutes (it waits if the machine is busy) and never touches your library.")}</div>
         </div>
       </div>
-      <div class="setrow">
+      <div class="setrow stack">
         <label>${L("Rendimiento medido", "Measured speed")}</label>
         <div id="perfbox" class="dim small">${L("Cargando…", "Loading…")}</div>
       </div>
@@ -1682,6 +1786,15 @@ function renderSettings() {
       ${check("setnreplace", st.notify_replace, L("Avisar de sustituciones", "Notify replacements"))}
       ${check("setnworkers", st.notify_workers, L("Avisar si una máquina se cae o vuelve", "Notify when a machine goes offline or comes back"))}
       <div class="setrow">
+        <label>Telegram</label>
+        <div>
+          <button class="btn tiny ghost" id="setnotify">${L("Probar aviso", "Test notification")}</button>
+          <div class="dim small">${(state.system && state.system.notify)
+            ? L("El bot está configurado (TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env). Escribe <b>/status</b> en el chat para ver la cola desde el móvil; «Probar aviso» manda un mensaje de prueba.", "The bot is set up (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env). Type <b>/status</b> in the chat to see the queue from your phone; “Test notification” sends a test message.")
+            : L("Sin configurar: define TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env y reinicia el contenedor. El bot tiene que haber recibido un /start de ese chat.", "Not set up: define TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env and restart the container. The bot must have received a /start from that chat.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
         <label for="setretention">${L("Borrar del historial los trabajos sustituidos tras (días)", "Delete replaced jobs from history after (days)")}</label>
         <div>
           <input id="setretention" type="number" min="0" max="3650" value="${Number(st.retention_days ?? 0)}">
@@ -1704,16 +1817,25 @@ async function runBenchmark() {
   const worker = $("#setbenchworker").value;
   const nombre = worker === "local" ? L("este servidor", "this server") : worker;
   if (!preset) { toast(L("Elige un perfil", "Pick a profile"), "bad"); return; }
+  const codecs = [];
+  if ($("#benchh264") && $("#benchh264").checked) codecs.push("h264");
+  if ($("#benchh265") && $("#benchh265").checked) codecs.push("h265");
+  if (!codecs.length) {
+    toast(L("Marca H.264, H.265 o los dos", "Tick H.264, H.265 or both"), "bad");
+    return;
+  }
   if (prog) prog.innerHTML = `<div class="dim small">${L(
-    `Descargando los vídeos de prueba y preparando los trabajos en ${nombre}… (la primera vez tarda un poco)`,
-    `Downloading the test videos and preparing the jobs on ${nombre}… (takes a while the first time)`)}</div>`;
+    `Empezando la prueba en ${nombre}…`,
+    `Starting the test on ${nombre}…`)}</div>`;
   const r = await fetch("/api/benchmark", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ worker, preset }),
+    body: JSON.stringify({ worker, preset, codecs }),
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (prog) prog.innerHTML = `<div class="bpct bad">${esc(d.detail || L("No se pudo empezar", "Could not start"))}</div>`;
+    // si ya había una prueba sondeando, que no borre el motivo al repintar
+    clearTimeout(benchTimer);
+    if (prog) prog.innerHTML = `<div class="bpct bad berr">${esc(d.detail || L("No se pudo empezar", "Could not start"))}</div>`;
     return;
   }
   clearTimeout(benchTimer);
@@ -1729,13 +1851,50 @@ async function benchTick(worker, presetNombre) {
     let st = {};
     try { st = await (await fetch("/api/benchmark/status")).json(); } catch (e) { /* reintenta */ }
     const items = (st.items || []).filter((x) => (x.worker || "local") === worker);
+    const prep = st.preparing;
+    // mientras se descargan y cortan los clips no hay trabajos todavía: se
+    // enseña qué vídeo va y cuánto lleva, en vez de una pantalla en blanco
+    if (prep && !prep.finished) {
+      const etiqueta = (prep.label || "") + (prep.codec
+        ? ` · ${prep.codec === "h265" ? "H.265" : "H.264"}` : "");
+      let cabecera, texto = "", pct = 0;
+      if (prep.phase === "download") {
+        cabecera = L(`Preparando vídeo ${prep.index || 1} de ${prep.total || 3}`,
+                     `Preparing video ${prep.index || 1} of ${prep.total || 3}`);
+        pct = prep.size ? Math.min(100, Math.round((prep.bytes / prep.size) * 100)) : 0;
+        texto = prep.size
+          ? `${pct} % · ${fmtSize(prep.bytes)} / ${fmtSize(prep.size)}`
+          : `${fmtSize(prep.bytes)} ${L("descargados", "downloaded")}`;
+      } else if (prep.phase === "queue") {
+        cabecera = L(`Vídeos listos: encolando las pruebas en ${nombre}`,
+                     `Videos ready: queueing the tests on ${nombre}`);
+        texto = L("encolando…", "queueing…");
+      } else {
+        cabecera = L(`Preparando la prueba en ${nombre}`, `Preparing the test on ${nombre}`);
+        texto = L("empezando…", "starting…");
+      }
+      caja.innerHTML = `<div class="dim small bhead">${esc(cabecera)}`
+        + (etiqueta ? ` · ${esc(etiqueta)}` : "") + `</div>
+        <div class="bprog"><span class="bres">${L("vídeo de prueba", "test video")}</span>
+        <span class="bbar">${prep.size
+          ? `<i style="width:${pct}%"></i>`
+          : `<i class="indet"></i>`}</span>
+        <span class="bpct">${esc(texto)}</span></div>`;
+      benchTimer = setTimeout(paso, 1500);
+      return;
+    }
+    if (prep && prep.finished && prep.phase === "error") {
+      caja.innerHTML = `<div class="bpct bad berr">${esc(prep.error || L("No se pudo preparar", "Could not prepare"))}</div>`;
+      return;
+    }
     if (!items.length) {
       caja.innerHTML = `<div class="dim small">${L("Empezando…", "Starting…")}</div>`;
       benchTimer = setTimeout(paso, 2000);
       return;
     }
     const filas = items.map((it) => {
-      const res = it.label || (it.name.match(/(720p|1080p|4K)/) || [, "?"])[1];
+      const res = (it.label || (it.name.match(/(720p|1080p|4K)/) || [, "?"])[1])
+        + (it.codec ? ` · ${it.codec === "h265" ? "H.265" : "H.264"}` : "");
       const pct = it.status === "done" ? 100 : Math.max(0, Math.min(100, Math.round(it.progress || 0)));
       let texto = "", cls = "dim";
       if (it.status === "queued") {
@@ -1779,10 +1938,16 @@ async function benchTick(worker, presetNombre) {
 async function syncBench() {
   let st = {};
   try { st = await (await fetch("/api/benchmark/status")).json(); } catch (e) { return; }
+  if (!$("#benchprog")) return;
   const activos = (st.items || []).filter((x) => ["queued", "running"].includes(x.status));
-  if (!activos.length || !$("#benchprog")) return;
+  const prep = st.preparing || {};
+  // mientras se descargan los clips todavía no hay trabajos: la máquina la dice
+  // la preparación (usar activos[0] a ciegas reventaba con la lista vacía)
+  const worker = activos.length ? (activos[0].worker || "local")
+    : (!prep.finished && prep.worker) ? prep.worker : null;
+  if (!worker) return;
   clearTimeout(benchTimer);
-  benchTick(activos[0].worker || "local", null);
+  benchTick(worker, null);
 }
 
 document.addEventListener("click", (e) => {
@@ -1801,6 +1966,7 @@ $("#settingssave").addEventListener("click", async () => {
     audio_prefer_lightest: $("#setlightest").checked,
     default_preset: $("#setpreset").value,
     keep_originals: $("#setkeep").checked,
+    price_kwh: Number(String($("#setprice").value).replace(",", ".") || 0),
     ssim_auto: $("#setssimauto").checked,
     ssim_min: Number($("#setssimmin").value || 0.95),
     jellyfin_url: $("#setjfurl").value,
@@ -1813,12 +1979,19 @@ $("#settingssave").addEventListener("click", async () => {
     notify_done: $("#setndone").checked,
     notify_error: $("#setnerror").checked,
     bench_urls: $("#setbenchs").value,
+    bench_urls_h265: $("#setbenchsh265").value,
     auth_enabled: $("#setauthen").checked,
     auth_user: $("#setauthuser").value.trim(),
     notify_replace: $("#setnreplace").checked,
     notify_workers: $("#setnworkers").checked,
     retention_days: Number($("#setretention").value || 0),
   };
+  const wattsOff = [];
+  document.querySelectorAll("#setwatts [data-watts]").forEach((el) => {
+    const v = Number(String(el.value).replace(",", ".").trim());
+    if (v > 0) wattsOff.push(`${el.dataset.watts}=${v}`);
+  });
+  values.worker_watts = wattsOff.join("\n");
   const key = $("#setjfkey").value.trim();
   if (key) values.jellyfin_key = key;
   const pw = $("#setauthpass").value;
@@ -1850,6 +2023,46 @@ async function loadSettings() {
 }
 
 /* ---------------- perfiles de HandBrake ---------------- */
+function presetEditor(p) {
+  const nombre = p.imported ? p.name : `${p.name} (editado)`;
+  const velocidades = Array.isArray(p.speeds) ? p.speeds : [];
+  const usaCrf = p.quality_type == null || Number(p.quality_type) === 2;
+  const qmin = p.quality_min != null ? Number(p.quality_min) : 0;
+  const qmax = p.quality_max != null ? Number(p.quality_max) : 63;
+  // cómo llama HandBrake a la calidad en ese codificador: CRF (software),
+  // CQ (NVENC), ICQ (QSV)… en una tarjeta no es "CRF"
+  const qn = p.quality_name || "CRF";
+  const qlabel = qn === "Calidad" ? L("Calidad", "Quality") : L(`Calidad (${qn})`, `Quality (${qn})`);
+  const crf = usaCrf
+    ? `<input data-quality type="number" min="${qmin}" max="${qmax}" step="0.5" value="${Number(p.quality ?? 25)}"
+         data-tip="${esc(L(
+           `${qn} de ${qmin} a ${qmax} con ${p.encoder || "este codificador"}: menor = mejor calidad y fichero más grande; ${qmax} es la peor. Fuera de ese rango HandBrake lo rechaza.`,
+           `${qn} from ${qmin} to ${qmax} with ${p.encoder || "this encoder"}: lower = better quality and bigger file; ${qmax} is the worst. Outside that range HandBrake rejects it.`))}">`
+    : `<div class="dim small">${L(
+        "Este perfil va por bitrate, no por calidad constante: solo se pueden cambiar la velocidad y el nombre.",
+        "This profile uses bitrate, not constant quality: only speed and name can be changed.")}</div>`;
+  const vel = velocidades.length
+    ? `<select data-speed data-tip="${esc(L(
+        "Menor = mejor calidad por bit y más lento. En SVT-AV1, 0 es el más lento y 13 el más rápido.",
+        "Lower = better quality per bit and slower. With SVT-AV1, 0 is the slowest and 13 the fastest."))}">
+         ${velocidades.map((s) => `<option value="${esc(s)}" ${String(s) === String(p.speed) ? "selected" : ""}>${esc(s)}</option>`).join("")}
+       </select>`
+    : `<input data-speed type="text" value="${esc(p.speed || "")}" placeholder="${L("p. ej. slow", "e.g. slow")}">`;
+  return `<div class="pledit" data-full="${esc(p.full)}">
+    <div class="pleditrow"><span>${qlabel}</span><div>${crf}</div></div>
+    <div class="pleditrow"><span>${L("Velocidad", "Speed")}</span><div>${vel}</div></div>
+    <div class="pleditrow"><span>${L("Nombre", "Name")}</span><div><input data-name type="text" value="${esc(nombre)}"></div></div>
+    <div class="pleditfoot">
+      <button class="btn tiny" data-save="${esc(p.full)}">${L("Guardar", "Save")}</button>
+      <button class="btn tiny ghost" data-cancel="1">${L("Cancelar", "Cancel")}</button>
+      <span class="dim small">${p.imported
+        ? L("Se modifica este perfil importado.", "This imported profile is modified in place.")
+        : L("Los perfiles de HandBrake son de solo lectura: al guardar se crea una copia en «Importados», y esa es la que se usa al convertir.",
+            "HandBrake's profiles are read-only: saving creates a copy under «Importados», which is the one used to convert.")}</span>
+    </div>
+  </div>`;
+}
+
 async function renderPresetsList() {
   const box = $("#presetslist");
   box.innerHTML = `<p class="dim small">${L("Cargando…", "Loading…")}</p>`;
@@ -1860,15 +2073,116 @@ async function renderPresetsList() {
     const g = presetGroup(p);
     (groups[g] = groups[g] || []).push(p);
   }
-  box.innerHTML = Object.entries(groups).map(([g, items]) => `
+  const ask = state.presetAsk;
+  const aviso = ask ? `<div class="plask">
+      <div><b>${L("Perfil guardado", "Profile saved")}</b>: ${esc(ask.full)}</div>
+      <div class="dim small">${L(
+        `Hay ${ask.samples} conversión(es) medidas con este perfil y son de antes del cambio. Si las conservas, el tiempo y el tamaño que estime la app mezclarán los dos ajustes (CRF/velocidad antiguos y nuevos).`,
+        `There are ${ask.samples} measured conversion(s) for this profile, all from before the change. If you keep them, the time and size the app estimates will mix both settings (old and new CRF/speed).`)}</div>
+      <div class="dim small">${L(
+        "Solo se borran las medidas de este perfil (tiempos, tamaños y resoluciones). El historial de trabajos y los ficheros no se tocan.",
+        "Only this profile's measurements are deleted (times, sizes and resolutions). Job history and files are untouched.")}</div>
+      <div class="pleditfoot">
+        <button class="btn tiny" data-stats-clear="${esc(ask.full)}">${L(`Borrar las ${ask.samples} muestras`, `Delete those ${ask.samples} samples`)}</button>
+        <button class="btn tiny ghost" data-stats-keep="1">${L("Conservarlas", "Keep them")}</button>
+      </div>
+    </div>` : "";
+  box.innerHTML = aviso + (Object.entries(groups).map(([g, items]) => `
     <div class="plgroup">
       <div class="plgt">${esc(g)} <span class="dim small">(${items.length})</span></div>
-      ${items.map((p) => `<div class="plitem">
-        <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
-        <small class="dim">${esc(p.encoder || "")}${p.quality != null ? " · q" + p.quality : ""}</small>
-      </div>`).join("")}
-    </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`;
+      ${items.map((p) => {
+        const abierto = state.presetEdit === p.full;
+        const meta = [p.encoder, p.quality != null ? `q${p.quality}` : "",
+                      p.speed ? `v${p.speed}` : ""].filter(Boolean).join(" · ");
+        return `<div class="plitem${abierto ? " editing" : ""}">
+          <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
+          <small class="dim">${esc(meta)}</small>
+          <button class="btn tiny ghost" data-edit="${esc(p.full)}">${L("Editar", "Edit")}</button>
+        </div>${abierto ? presetEditor(p) : ""}`;
+      }).join("")}
+    </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
 }
+
+$("#presetslist").addEventListener("click", async (e) => {
+  if (e.target.closest("[data-stats-keep]")) {
+    state.presetAsk = null;
+    renderPresetsList();
+    return;
+  }
+  const st = e.target.closest("[data-stats-clear]");
+  if (st) {
+    st.disabled = true;
+    const r = await fetch("/api/presets/stats/clear", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full: st.dataset.statsClear }),
+    });
+    const d = await r.json().catch(() => ({}));
+    st.disabled = false;
+    if (!r.ok) { toast(d.detail || L("No se pudo borrar", "Could not delete"), "bad"); return; }
+    state.presetAsk = null;
+    toast(L(`${d.deleted} muestras borradas: las estimaciones de ese perfil se calcularán de nuevo.`,
+            `${d.deleted} samples deleted: that profile's estimates will be recalculated.`), "ok");
+    renderPresetsList();
+    if (state.view === "settings") renderSettings();
+    if (state.view === "pending") loadPending();
+    return;
+  }
+  const ed = e.target.closest("[data-edit]");
+  if (ed) {
+    state.presetEdit = state.presetEdit === ed.dataset.edit ? null : ed.dataset.edit;
+    renderPresetsList();
+    return;
+  }
+  if (e.target.closest("[data-cancel]")) {
+    state.presetEdit = null;
+    renderPresetsList();
+    return;
+  }
+  const sv = e.target.closest("[data-save]");
+  if (!sv) return;
+  const box = sv.closest(".pledit");
+  if (!box) return;
+  const body = { full: sv.dataset.save };
+  const qEl = box.querySelector("[data-quality]");
+  const sEl = box.querySelector("[data-speed]");
+  const nEl = box.querySelector("[data-name]");
+  if (qEl) {
+    // vacío no puede convertirse en 0 (CRF 0 es pérdida cero): se corta aquí
+    const raw = String(qEl.value || "").trim().replace(",", ".");
+    const q = Number(raw);
+    const lo = qEl.getAttribute("min") != null ? Number(qEl.getAttribute("min")) : 0;
+    const hi = qEl.getAttribute("max") != null ? Number(qEl.getAttribute("max")) : 63;
+    if (!raw || !Number.isFinite(q)) {
+      toast(L("Escribe la calidad (CRF): un número.", "Enter the quality (CRF): a number."), "bad");
+      return;
+    }
+    if (q < lo || q > hi) {
+      toast(L(`La calidad va de ${lo} a ${hi} con este codificador.`,
+              `Quality goes from ${lo} to ${hi} with this encoder.`), "bad");
+      return;
+    }
+    body.quality = q;
+  }
+  if (sEl) body.speed = String(sEl.value || "").trim();
+  if (nEl) body.name = nEl.value.trim();
+  sv.disabled = true;
+  const r = await fetch("/api/presets/edit", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const d = await r.json().catch(() => ({}));
+  sv.disabled = false;
+  if (!r.ok) { toast(d.detail || L("No se pudo guardar", "Could not save"), "bad"); return; }
+  state.presetEdit = null;
+  // si el perfil ya tenía medidas, son de antes del cambio: se pregunta
+  state.presetAsk = d.samples > 0 ? { full: d.full, samples: d.samples } : null;
+  toast(L(`Perfil guardado: ${d.full}`, `Profile saved: ${d.full}`), "ok");
+  await loadPresets();                    // todos los selectores, no solo este
+  await renderPresetsList();
+  fillPendingPresets();
+  if (state.view === "pending") loadPending();
+  if (state.view === "settings") renderSettings();
+});
 
 function openPresets(on) {
   $("#presetsmodal").hidden = !on;

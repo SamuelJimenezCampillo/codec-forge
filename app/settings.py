@@ -33,6 +33,14 @@ DEFAULTS = {
                    "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4\n"
                    "https://archive.org/download/bbb_sunflower_2160p_60fps_normal/"
                    "bbb_sunflower_2160p_60fps_normal.mp4"),
+    # vídeos de prueba en H.265 (720p, 1080p y 4K). Los dos codecs se comportan
+    # igual: se descargan y se cortan a 30 s
+    "bench_urls_h265": ("https://test-videos.co.uk/vids/bigbuckbunny/mp4/h265/720/"
+                        "Big_Buck_Bunny_720_10s_10MB.mp4\n"
+                        "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h265/1080/"
+                        "Big_Buck_Bunny_1080_10s_20MB.mp4\n"
+                        "https://syd1.mirror.jellyfin.org/test-videos/HDR/HDR10/HEVC/"
+                        "Test%20Jellyfin%204K%20HEVC%20HDR10%2040M.mp4"),
     # calidad
     "ssim_auto": True,                 # medir la calidad al terminar cada conversión
     "ssim_min": 0.95,
@@ -42,6 +50,9 @@ DEFAULTS = {
     "jellyfin_pause": os.environ.get("JELLYFIN_PAUSE", "1") == "1",
     "jellyfin_pause_audio": os.environ.get("JELLYFIN_PAUSE_ON_AUDIO", "0") == "1",
     "jellyfin_action": os.environ.get("JELLYFIN_STOP_ON_PLAYBACK", "suspend"),
+    # consumo eléctrico: precio de la luz y vatios por máquina
+    "price_kwh": 0.0,                  # €/kWh; 0 = sin configurar (no se enseña coste)
+    "worker_watts": "",                # una línea por máquina: "local=45"
     # trabajos terminados: 0 = no borrar nunca
     "retention_days": 0,
     # qué avisa por Telegram
@@ -75,10 +86,13 @@ def _clean(values):
         if isinstance(default, bool):
             out[key] = bool(val)
         elif isinstance(default, float):
+            # 0,15 y 0.15 valen igual: en español se escribe con coma
             try:
-                out[key] = min(1.0, max(0.0, float(val)))
+                num = float(str(val).replace(",", "."))
             except (TypeError, ValueError):
                 continue
+            # ssim_min va de 0 a 1; un precio de la luz tiene otro techo
+            out[key] = min(2.0 if key == "price_kwh" else 1.0, max(0.0, num))
         elif isinstance(default, int):
             try:
                 out[key] = max(0, int(val))
@@ -86,14 +100,14 @@ def _clean(values):
                 continue
         else:
             val = str(val if val is not None else "").strip()
-            if key == "bench_urls":
+            if key in ("bench_urls", "bench_urls_h265"):
                 val = [ln.strip() for ln in str(val).splitlines() if ln.strip()][:3]
                 buenas = []
                 for ln in val:
                     if ln.lower().startswith(("http://", "https://")):
                         buenas.append(ln)
                 if not val:                        # vacío = las de por defecto
-                    out[key] = DEFAULTS["bench_urls"]
+                    out[key] = DEFAULTS[key]
                 elif buenas:
                     out[key] = "\n".join(buenas)
                 # si escribes algo que no es una URL, se queda lo anterior
@@ -104,6 +118,24 @@ def _clean(values):
                     val = DEFAULTS["bench_url"]
                 elif not val.lower().startswith(("http://", "https://")):
                     continue           # no es una URL: se queda la anterior
+            if key == "worker_watts":
+                # "máquina=vatios", una por línea. Vacío = ninguna configurada
+                # (y entonces no se enseña coste). Una línea mala se descarta
+                # sola, sin borrar las demás.
+                buenas = []
+                for ln in str(val).splitlines():
+                    if "=" not in ln:
+                        continue
+                    nombre, _, vatios = ln.partition("=")
+                    nombre = nombre.strip()
+                    try:
+                        w = float(vatios.strip().replace(",", "."))
+                    except ValueError:
+                        continue
+                    if nombre and 0 < w <= 5000:
+                        buenas.append(f"{nombre}={w:g}")
+                out[key] = "\n".join(buenas)
+                continue
             if key == "audio_fallback" and val == "any":
                 val = "all"            # valor antiguo
             if key in _ALLOWED and val not in _ALLOWED[key]:

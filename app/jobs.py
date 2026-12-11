@@ -1,4 +1,6 @@
 """Cola de conversiones con HandBrakeCLI."""
+import contextvars
+import copy
 import errno
 import hashlib
 import html
@@ -56,6 +58,56 @@ def keep_originals():
         return bool(cfg.get("keep_originals"))
     except Exception:  # noqa: BLE001
         return KEEP_ORIGINALS
+
+
+# ------------------------------------------------------------ coste eléctrico
+def watts_map(raw=None):
+    """Vatios por máquina desde los ajustes («local=45», una línea por máquina)."""
+    if raw is None:
+        try:
+            raw = cfg.get("worker_watts") or ""
+        except Exception:  # noqa: BLE001
+            raw = ""
+    out = {}
+    for ln in str(raw).splitlines():
+        if "=" not in ln:
+            continue
+        nombre, _, vatios = ln.partition("=")
+        nombre = nombre.strip()
+        try:
+            w = float(vatios.strip().replace(",", "."))
+        except ValueError:
+            continue
+        if nombre and w > 0:
+            out[nombre] = w
+    return out
+
+
+def price_kwh():
+    try:
+        return float(cfg.get("price_kwh") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def cost_for(seconds, worker, watts=None, kwh=None):
+    """Coste eléctrico de convertir durante `seconds` en esa máquina.
+
+    Sin vatios de esa máquina o sin precio configurado devuelve None: no se
+    inventa una cifra (igual que con las estimaciones de tiempo y peso).
+    """
+    if not seconds or seconds <= 0:
+        return None
+    if kwh is None:
+        kwh = price_kwh()
+    if not kwh:
+        return None
+    if watts is None:
+        watts = watts_map().get(worker or "local")
+    if not watts:
+        return None
+    return float(seconds) / 3600.0 * float(watts) / 1000.0 * float(kwh)
+
 HOST_PROC = os.environ.get("HOST_PROC", "/host/proc")
 # los valores efectivos viven en los ajustes (settings.py); estas variables de
 # entorno solo se usan como valor inicial
@@ -282,33 +334,69 @@ def _find_pid(job_id):
 
 
 
-def notify(text, chat=None, token=None):
-    """Manda un mensaje por Telegram. Devuelve (ok, detalle)."""
+def _tg_call(method, params, chat=None, token=None, timeout=15):
+    """Llama a la API del bot. Devuelve (resultado, error)."""
     tok = (token or TG_TOKEN).strip()
     cid = (chat or TG_CHAT).strip()
     if not (tok and cid):
-        return False, "sin token o sin chat configurado"
+        return None, _T("sin token o sin chat configurado", "no token or chat configured")
+    datos = dict(params)
+    datos.setdefault("chat_id", cid)
     try:
-        data = urllib.parse.urlencode({
-            "chat_id": cid, "text": text[:3800],
-            "parse_mode": "HTML", "disable_web_page_preview": "true",
-        }).encode()
+        data = urllib.parse.urlencode(datos).encode()
         with urllib.request.urlopen(
-            f"https://api.telegram.org/bot{tok}/sendMessage", data=data, timeout=15
+            f"https://api.telegram.org/bot{tok}/{method}", data=data, timeout=timeout
         ) as fh:
             resp = json.loads(fh.read() or b"{}")
         if resp.get("ok"):
-            return True, None
-        return False, str(resp.get("description") or resp)[:200]
+            return resp.get("result"), None
+        return None, str(resp.get("description") or resp)[:200]
     except urllib.error.HTTPError as e:
         body = (e.read() or b"").decode("utf-8", "replace")
         try:
             desc = json.loads(body).get("description", body)
         except json.JSONDecodeError:
             desc = body
-        return False, f"HTTP {e.code}: {desc}"[:200]
+        return None, f"HTTP {e.code}: {desc}"[:200]
     except Exception as e:  # noqa: BLE001
-        return False, f"{type(e).__name__}: {e}"[:200]
+        return None, f"{type(e).__name__}: {e}"[:200]
+
+
+def notify(text, chat=None, token=None):
+    """Manda un mensaje por Telegram. Devuelve (ok, detalle)."""
+    res, err = _tg_call("sendMessage", {
+        "text": text[:3800], "parse_mode": "HTML",
+        "disable_web_page_preview": "true",
+    }, chat=chat, token=token)
+    return (res is not None), err
+
+
+def notify_msg(text, reply_markup=None):
+    """Como notify() pero devuelve (message_id, error) para poder editarlo.
+
+    `reply_markup` es el teclado de botones (dict), opcional.
+    """
+    params = {"text": text[:3800], "parse_mode": "HTML",
+              "disable_web_page_preview": "true"}
+    if reply_markup is not None:
+        params["reply_markup"] = json.dumps(reply_markup)
+    res, err = _tg_call("sendMessage", params)
+    return ((res or {}).get("message_id"), err)
+
+
+def edit_msg(message_id, text, reply_markup=None):
+    """Cambia el texto de un mensaje ya enviado (editMessageText).
+
+    `reply_markup` es el teclado de botones (dict) o None para quitarlo.
+    """
+    params = {
+        "message_id": int(message_id), "text": text[:4000],
+        "parse_mode": "HTML", "disable_web_page_preview": "true",
+    }
+    if reply_markup is not None:
+        params["reply_markup"] = json.dumps(reply_markup)
+    res, err = _tg_call("editMessageText", params)
+    return (res is not None), err
 
 
 def notify_check():
@@ -341,23 +429,28 @@ PAIR_RATIO = {
 }
 
 
-def ratio_for(codec, target, base):
+def ratio_for(codec, target, base, ratios=None):
     """Ratio tamaño salida/original según el codec de origen.
 
-    Sin una medida de referencia (`base`) devuelve None: no se inventa un
-    número, la interfaz escribe «sin datos».
+    Manda la medida de ESE codec de origen si la hay (las pruebas de velocidad
+    pueden medir H.264 y H.265 por separado); si no, `base` —la medida del
+    perfil— para h264 y desconocido, y la tabla PAIR_RATIO para el resto.
+    Sin ninguna medida de referencia devuelve None: no se inventa un número.
     """
+    codec = codec or "desconocido"
+    ratios = ratios or {}
+    if ratios.get(codec):
+        return ratios[codec]
     if base is None:
         return None
-    codec = codec or "desconocido"
     if codec in ("h264", "desconocido"):
         return base
     return PAIR_RATIO.get((codec, target))
 
 
-def estimated_saving(codec, target, base):
+def estimated_saving(codec, target, base, ratios=None):
     """% de ahorro esperado (negativo si la salida crecería), o None."""
-    ratio = ratio_for(codec, target, base)
+    ratio = ratio_for(codec, target, base, ratios)
     return None if ratio is None else round((1 - ratio) * 100, 1)
 
 
@@ -434,13 +527,13 @@ def import_presets(payload, replace=False):
         try:
             payload = json.loads(payload)
         except json.JSONDecodeError as e:
-            return None, f"el fichero no es JSON válido: {e}"
+            return None, _T(f"el fichero no es JSON válido: {e}", f"not valid JSON: {e}")
     if isinstance(payload, list):
         nodes = payload
     elif isinstance(payload, dict):
         nodes = payload.get("PresetList") if "PresetList" in payload else [payload]
     else:
-        return None, "formato no reconocido"
+        return None, _T("formato no reconocido", "unknown format")
 
     def leaves(node, out):
         for p in node or []:
@@ -454,7 +547,7 @@ def import_presets(payload, replace=False):
 
     incoming = leaves(nodes, [])
     if not incoming:
-        return None, "no hay perfiles en el fichero"
+        return None, _T("no hay perfiles en el fichero", "no profiles in the file")
 
     existing = [] if replace else imported_nodes()
     by_name = {p.get("PresetName"): p for p in existing}
@@ -504,6 +597,214 @@ def import_presets(payload, replace=False):
             "total": len(by_name)}, None
 
 
+def _walk_preset_paths(nodes, path=None):
+    """(ruta completa, nodo hoja) de cada perfil del árbol."""
+    path = path or []
+    for p in nodes or []:
+        if not isinstance(p, dict):
+            continue
+        nombre = p.get("PresetName") or ""
+        if p.get("Folder"):
+            yield from _walk_preset_paths(p.get("ChildrenArray") or [], path + [nombre])
+        else:
+            yield "/".join(path + [nombre]), p
+
+
+# velocidades que admite HandBrake, por familia de codificador. Lista vacía =
+# texto libre (un codificador que no conocemos).
+SPEED_CHOICES = {
+    "svt_av1": [str(i) for i in range(14)],      # 0 = mejor/más lento · 13 = peor/rápido
+    "x26x": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium",
+             "slow", "slower", "veryslow", "placebo"],
+    "nvenc": ["fastest", "faster", "fast", "medium", "slow", "slower", "slowest"],
+    "qsv": ["speed", "balanced", "quality"],
+    "vce": ["speed", "balanced", "quality"],
+    "vt": ["speed", "balanced", "quality"],
+    "mf": ["speed", "balanced", "quality"],
+    "vp": [str(i) for i in range(6)],
+}
+
+
+def enc_family(encoder):
+    """Familia del codificador con los nombres de HandBrake (`nvenc_h265`, `qsv_av1`…).
+
+    Ojo: el prefijo es la parte que dice la familia (`nvenc_av1`, no
+    `av1_nvenc`); buscar el sufijo deja los perfiles de tarjeta sin rango ni
+    velocidades.
+    """
+    enc = (encoder or "").lower()
+    # HandBrake usa prefijo (nvenc_h265); se acepta también el sufijo
+    # (h264_nvenc) porque es como lo llaman otras herramientas
+    if enc.startswith("nvenc_") or enc.endswith("_nvenc"):
+        return "nvenc"
+    if enc.startswith("qsv_") or enc.endswith("_qsv"):
+        return "qsv"
+    if enc.startswith(("vce_", "vcn_")) or enc.endswith(("_vce", "_vcn")):
+        return "vce"
+    if enc.startswith("vt_") or enc.endswith("videotoolbox"):
+        return "vt"
+    if enc.startswith("mf_"):
+        return "mf"
+    if enc.startswith("svt_av1") or enc.startswith("av1"):
+        return "svt_av1"
+    if enc.startswith(("x264", "x265")):
+        return "x26x"
+    if enc.startswith(("vp8", "vp9")):
+        return "vp"
+    return ""
+
+
+def speed_choices(encoder):
+    """Valores válidos de `VideoPreset` para ese codificador."""
+    return SPEED_CHOICES.get(enc_family(encoder), [])
+
+
+def quality_range(encoder):
+    """Rango de calidad que admite HandBrake con ese codificador: (mínimo, máximo).
+
+    Menor = mejor calidad y fichero más grande. Cada familia usa su escala:
+    x264/x265, NVENC, QSV y VCE(H.26x) llegan a 51; SVT-AV1 y VP8/VP9 a 63; el
+    VCN AV1 de AMD va de 0 a 255 (su preset de fábrica usa 120) y VideoToolbox
+    de 0 a 100. Un codificador desconocido se deja en 0-63.
+    """
+    fam = enc_family(encoder)
+    if fam == "vce" and "av1" in (encoder or "").lower():
+        return 0.0, 255.0
+    if fam == "vt":
+        return 0.0, 100.0
+    if fam in ("svt_av1", "vp"):
+        return 0.0, 63.0
+    if fam in ("x26x", "nvenc", "qsv", "vce"):
+        return 0.0, 51.0
+    return 0.0, 63.0
+
+
+def quality_name(encoder):
+    """Cómo se llama la calidad en ese codificador (para la interfaz)."""
+    fam = enc_family(encoder)
+    if fam == "nvenc":
+        return "CQ"          # constant quality de NVENC
+    if fam == "qsv":
+        return "ICQ"
+    if fam in ("x26x", "svt_av1", "vp"):
+        return "CRF"
+    return "Calidad"        # QSV/VCE/VideoToolbox no usan "CRF": no se inventa el nombre
+
+
+def count_preset_stats(full):
+    """Muestras guardadas de un perfil (tabla `stats`, por ruta exacta)."""
+    if not (full or "").strip():
+        return 0
+    conn = db.connect()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM stats WHERE preset_full = ?",
+                            (full.strip(),)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def clear_preset_stats(full):
+    """Borra las muestras de ESE perfil. Devuelve cuántas se borraron.
+
+    Solo `stats` (tiempos, tamaños y resoluciones medidos): el historial de
+    trabajos y los ficheros no se tocan.
+    """
+    if not (full or "").strip():
+        return 0
+    conn = db.connect()
+    try:
+        cur = conn.execute("DELETE FROM stats WHERE preset_full = ?", (full.strip(),))
+        conn.commit()
+        return cur.rowcount or 0
+    finally:
+        conn.close()
+
+
+def edit_preset(full, quality=None, speed=None, name=None):
+    """Cambia el CRF y/o la velocidad de un perfil y lo guarda.
+
+    `presets.json` de la GUI está montado en solo lectura, así que editar uno
+    suyo crea una copia en «Importados» (que es la que usa HandBrake al
+    convertir). Un perfil que ya es importado se modifica en su sitio.
+    """
+    full = (full or "").strip().strip("/")
+    if not full:
+        return None, _T("sin perfil", "no profile")
+    try:
+        with open(presets_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None, _T("no se pudo leer el fichero de perfiles", "could not read the profiles file")
+    original = None
+    for ruta, nodo in _walk_preset_paths(data.get("PresetList") or []):
+        if ruta == full:
+            original = copy.deepcopy(nodo)
+            break
+    if original is None:
+        return None, _T("no existe ese perfil", "no such profile")
+
+    if quality is not None:
+        if original.get("VideoQualityType") not in (None, 2):
+            return None, _T("ese perfil usa bitrate, no CRF", "that profile uses bitrate, not CRF")
+        try:
+            q = float(str(quality).replace(",", "."))
+        except (TypeError, ValueError):
+            return None, _T("la calidad (CRF) tiene que ser un número", "quality (CRF) must be a number")
+        # NaN e infinito también caen aquí: cualquier comparación con NaN es False
+        lo, hi = quality_range(original.get("VideoEncoder"))
+        if not lo <= q <= hi:
+            return None, _T(
+                f"la calidad de {original.get('VideoEncoder') or 'este perfil'} va de {lo:g} a {hi:g}",
+                f"quality for {original.get('VideoEncoder') or 'this profile'} goes from {lo:g} to {hi:g}")
+        original["VideoQualityType"] = 2
+        original["VideoQualitySlider"] = round(q, 2)
+    if speed is not None and str(speed).strip():
+        sp = str(speed).strip()
+        validas = speed_choices(original.get("VideoEncoder"))
+        if validas and sp not in validas:
+            return None, _T(
+                f"esa velocidad no vale para {original.get('VideoEncoder')}",
+                f"that speed is not valid for {original.get('VideoEncoder')}")
+        original["VideoPreset"] = sp
+
+    nombre_viejo = original.get("PresetName") or ""
+    es_importado = full.startswith("Importados/")
+    nuevo = (name or "").strip()[:80]
+    if not nuevo:
+        nuevo = nombre_viejo if es_importado else f"{nombre_viejo} (editado)"
+
+    importados = {p.get("PresetName"): p for p in imported_nodes()}
+    # HandBrake busca por nombre: no puede llamarse como uno de la GUI
+    gui_names = {p["name"] for p in load_presets() if not p["imported"]}
+    if nuevo in gui_names:
+        nuevo = f"{nuevo} (importado)"
+    if es_importado:
+        importados.pop(nombre_viejo, None)
+    base, n = nuevo, 1
+    while nuevo in importados:
+        nuevo = f"{base} ({n})"
+        n += 1
+    original["PresetName"] = nuevo
+    importados[nuevo] = original
+
+    out = {"VersionMajor": 1, "VersionMinor": 0, "VersionMicro": 0,
+           "PresetList": list(importados.values())}
+    tmp = IMPORT_FILE + ".tmp"
+    os.makedirs(os.path.dirname(IMPORT_FILE) or ".", exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    os.replace(tmp, IMPORT_FILE)
+    _merge_cache["key"] = None
+    _presets_cache["mtime"] = None
+    full_nuevo = f"Importados/{nuevo}"
+    return {"full": full_nuevo, "name": nuevo,
+            "quality": original.get("VideoQualitySlider"),
+            "speed": original.get("VideoPreset"),
+            # muestras del perfil resultante: si el cambio es en su sitio,
+            # son de antes del cambio y las estimaciones mezclarían ajustes
+            "samples": count_preset_stats(full_nuevo)}, None
+
+
 def clear_imported():
     for path in (IMPORT_FILE, MERGED_FILE):
         try:
@@ -548,6 +849,14 @@ def load_presets():
                 "folder": "/".join(path),
                 "encoder": p.get("VideoEncoder"),
                 "quality": p.get("VideoQualitySlider"),
+                "quality_type": p.get("VideoQualityType"),
+                "quality_min": quality_range(p.get("VideoEncoder"))[0],
+                "quality_max": quality_range(p.get("VideoEncoder"))[1],
+                "quality_name": quality_name(p.get("VideoEncoder")),
+                "speed": p.get("VideoPreset"),
+                "speeds": speed_choices(p.get("VideoEncoder")),
+                "bitrate": p.get("VideoQualitySlider")
+                if p.get("VideoQualityType") not in (None, 2) else None,
                 "format": p.get("FileFormat") or "av_mkv",
                 "width": p.get("PictureWidth"),
                 "height": p.get("PictureHeight"),
@@ -586,10 +895,28 @@ CHK_EN = {
 }
 
 
-def _T(es, en):
-    """Texto de Telegram en el idioma elegido en Ajustes."""
+# Idioma de la petición en curso (Accept-Language). Solo se usa cuando en
+# Ajustes el idioma está en automático, que es el valor de fábrica.
+_LANG_PETICION = contextvars.ContextVar("idioma_peticion", default=None)
+
+
+def set_request_lang(cabecera):
+    """Guarda el idioma del navegador para esta petición (la llama el middleware).
+
+    De una cabecera tipo «en-GB,en;q=0.9,es;q=0.8» basta con el primer idioma:
+    si no es inglés, se contesta en español (que es el idioma base).
+    """
     try:
-        return en if (cfg.get("lang") or "es") == "en" else es
+        _LANG_PETICION.set((str(cabecera or "").strip().lower()[:2]) or None)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _T(es, en):
+    """Texto en el idioma elegido en Ajustes; si está en automático, el del navegador."""
+    try:
+        idioma = (cfg.get("lang") or "").strip() or (_LANG_PETICION.get() or "es")
+        return en if idioma.startswith("en") else es
     except Exception:  # noqa: BLE001
         return es
 
@@ -756,6 +1083,8 @@ def start_worker():
                      name="codec-forge-watchdog").start()
     threading.Thread(target=_ssim_loop, daemon=True,
                      name="codec-forge-ssim").start()
+    threading.Thread(target=_jellyfin_auto_loop, daemon=True,
+                     name="codec-forge-jellyfin").start()
 
 
 def _recover():
@@ -1174,8 +1503,9 @@ def verify_output(src, out, preset_full):
     out_size = os.path.getsize(out)
     if src_size:
         saved = (1 - out_size / src_size) * 100
+        cuanto = f"{saved:.0f}% menos" if saved >= 0 else f"{-saved:.0f}% más"
         add("Ahorro de espacio", out_size <= src_size * 1.05,
-            f"{_fmt_bytes(src_size)} → {_fmt_bytes(out_size)} ({saved:+.0f}%)", "size")
+            f"{_fmt_bytes(src_size)} → {_fmt_bytes(out_size)} ({cuanto})", "size")
 
     return checks
 
@@ -1203,7 +1533,7 @@ def compute_ssim(src, out, seconds=60):
 def _ssim_available(job):
     """¿Se puede analizar? Devuelve (ok, error)."""
     if job.get("status") != "done":
-        return False, "solo se puede analizar un trabajo terminado"
+        return False, _T("solo se puede analizar un trabajo terminado", "only a finished job can be analysed")
     out = job.get("out_path") or ""
     if not out or not os.path.exists(out):
         return False, "la conversión ya no está en disco"
@@ -1215,9 +1545,10 @@ def _ssim_available(job):
 def save_ssim(job_id, value, error=None):
     """Guarda el resultado (lo use este servidor o un agente) y avisa si es bajo."""
     conn = db.connect()
+    fila = None
     try:
-        row = conn.execute("SELECT name FROM jobs WHERE id = ?", (job_id,)).fetchone()
-        name = row["name"] if row else f"job {job_id}"
+        fila = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        name = fila["name"] if fila else f"job {job_id}"
         if error:
             _update(conn, job_id, message=f"SSIM: {error}"[:200], ssim_requested=0)
         else:
@@ -1225,6 +1556,12 @@ def save_ssim(job_id, value, error=None):
         conn.commit()
     finally:
         conn.close()
+    # el aviso de fin ya enviado: se edita para que lleve la calidad al final
+    if value is not None and not error and fila and fila["tg_msg_id"]:
+        try:
+            edit_msg(fila["tg_msg_id"], _done_message_con_ssim(dict(fila), value))
+        except Exception:  # noqa: BLE001
+            pass
     if value is None or error:
         return
     try:
@@ -1270,7 +1607,7 @@ def request_ssim(job_id):
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     conn.close()
     if not row:
-        return False, "no existe ese trabajo"
+        return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
     ok, err = _ssim_available(job)
     if not ok:
@@ -1430,29 +1767,30 @@ def _pause_monitor(pid, job_id):
 def pause(job_id):
     """Pausa manual: SIGSTOP si es local, bandera si el trabajo está en otra máquina."""
     conn = db.connect()
-    row = conn.execute("SELECT id, status, worker FROM jobs WHERE id = ?",
-                       (job_id,)).fetchone()
+    row = conn.execute("SELECT id, status, worker, paused_sec, pause_since"
+                       " FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row:
         conn.close()
-        return False, "no existe ese trabajo"
+        return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
     if job["status"] != "running":
         conn.close()
-        return False, "ese trabajo no está en ejecución"
+        return False, _T("ese trabajo no está en ejecución", "that job is not running")
     if (job.get("worker") or LOCAL_WORKER) != LOCAL_WORKER:
-        _update(conn, job_id, pause_requested=1,
+        _update(conn, job_id, pause_requested=1, pause_manual=1,
+                pause_since=job.get("pause_since") or time.time(),
                 message="⏸ pausa pedida a %s" % job["worker"])
         conn.close()
         return True, None
     conn.close()
     with _lock:
         if _state.get("job_id") != job_id or not _state.get("pid"):
-            return False, "ese trabajo no está en ejecución"
+            return False, _T("ese trabajo no está en ejecución", "that job is not running")
         _state["manual"] = True
         pid = _state["pid"]
         if not _state.get("suspended"):
             if not _signal_group(pid, signal.SIGSTOP):
-                return False, "el proceso ya no existe"
+                return False, _T("el proceso ya no existe", "the process is gone")
             _state["suspended"] = True
             _state["paused"] = "pausa manual"
     _mark_paused()
@@ -1465,20 +1803,28 @@ def pause(job_id):
 def resume(job_id):
     """Reanuda el trabajo pausado (SIGCONT o bandera, según dónde corra)."""
     conn = db.connect()
-    row = conn.execute("SELECT id, status, worker FROM jobs WHERE id = ?",
-                       (job_id,)).fetchone()
+    row = conn.execute("SELECT id, status, worker, paused_sec, pause_since"
+                       " FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if row:
         job = dict(row)
         if (job.get("worker") or LOCAL_WORKER) != LOCAL_WORKER and \
                 job["status"] == "running":
-            _update(conn, job_id, pause_requested=0,
+            # igual que en local: si Jellyfin sigue transcodificando, no se
+            # reanuda (el agente volvería a congelarse en el siguiente reporte)
+            if jf_pause() and jf_action() == "suspend":
+                cache = jellyfin_state(2)
+                if cache["busy"]:
+                    conn.close()
+                    return False, f'no se puede reanudar: {cache["why"]}'
+            _update(conn, job_id, pause_requested=0, pause_manual=0, pause_auto=0,
+                    paused_sec=_sum_paused(job), pause_since=None,
                     message="▶ reanudando en %s" % job["worker"])
             conn.close()
             return True, None
     conn.close()
     with _lock:
         if _state.get("job_id") != job_id or not _state.get("pid"):
-            return False, "ese trabajo no está en ejecución"
+            return False, _T("ese trabajo no está en ejecución", "that job is not running")
         pid = _state["pid"]
     if jf_pause() and jf_action() == "suspend":
         cache = jellyfin_state(2)
@@ -1488,7 +1834,7 @@ def resume(job_id):
         _state["manual"] = False
         if _state.get("suspended"):
             if not _signal_group(pid, signal.SIGCONT):
-                return False, "el proceso ya no existe"
+                return False, _T("el proceso ya no existe", "the process is gone")
             _state["suspended"] = False
             _state["paused"] = None
     _mark_resumed()
@@ -1496,6 +1842,82 @@ def resume(job_id):
     _update(conn, job_id, message="▶ reanudado")
     conn.close()
     return True, None
+
+
+def _sum_paused(job, now=None):
+    """Segundos en pausa acumulados, más la pausa que esté abierta."""
+    total = float(job.get("paused_sec") or 0)
+    since = job.get("pause_since")
+    if since:
+        total += max(0.0, (now or time.time()) - float(since))
+    return total
+
+
+def _jellyfin_auto(conn, busy, why=None, action="suspend", now=None):
+    """Pausa o devuelve a la cola los trabajos de las OTRAS máquinas.
+
+    Los de este servidor los congela `_pause_monitor` en su propio proceso. Un
+    agente remoto no puede consultar Jellyfin (puede estar en otro equipo), así
+    que la bandera la escribe el servidor y el agente congela su HandBrake al
+    verla en el siguiente reporte de progreso. Devuelve los avisos a mandar,
+    que se envían fuera de la conexión.
+    """
+    ahora = now or time.time()
+    avisos = []
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, name, worker, pause_requested, pause_manual, pause_auto,"
+        " paused_sec, pause_since, cancel_requested, requeue_after_jf"
+        " FROM jobs WHERE status = 'running'"
+        " AND worker IS NOT NULL AND worker != ?", (LOCAL_WORKER,))]
+    for job in rows:
+        nombre = _tg((job.get("name") or "")[:80])
+        quien = _tg(job.get("worker") or "")
+        if busy and action == "requeue":
+            if job.get("cancel_requested") or job.get("requeue_after_jf"):
+                continue
+            _update(conn, job["id"], cancel_requested=1, requeue_after_jf=1,
+                    pause_requested=0, pause_auto=0,
+                    paused_sec=_sum_paused(job, ahora), pause_since=None,
+                    message="reencolado: Jellyfin empezó a transcodificar")
+            # el aviso lo manda _close_job al devolverlo a la cola
+        elif busy:
+            if job.get("pause_requested"):
+                continue        # ya pausado (por el usuario o por Jellyfin)
+            _update(conn, job["id"], pause_requested=1, pause_auto=1,
+                    pause_since=job.get("pause_since") or ahora,
+                    message=f"⏸ pausado: Jellyfin transcodificando — {why}")
+            avisos.append(_T(
+                f"⏸ <b>Conversión pausada</b>\n<i>{nombre}</i> en <b>{quien}</b>\n{_tg(why or '')}\nSe reanuda sola al terminar.",
+                f"⏸ <b>Conversion paused</b>\n<i>{nombre}</i> on <b>{quien}</b>\n{_tg(why or '')}\nIt resumes by itself when done."))
+        elif job.get("pause_auto") and not job.get("pause_manual"):
+            _update(conn, job["id"], pause_requested=0, pause_auto=0,
+                    paused_sec=_sum_paused(job, ahora), pause_since=None,
+                    message="▶ reanudado")
+            avisos.append(_T(
+                f"▶️ <b>Conversión reanudada</b>\n<i>{nombre}</i> en <b>{quien}</b>",
+                f"▶️ <b>Conversion resumed</b>\n<i>{nombre}</i> on <b>{quien}</b>"))
+    return avisos
+
+
+def _jellyfin_auto_loop(interval=15):
+    """Vigila Jellyfin y pausa los encodes de las otras máquinas."""
+    while True:
+        time.sleep(interval)
+        try:
+            if jf_pause():
+                cache = jellyfin_state(8)
+                busy, why = cache["busy"], cache["why"]
+            else:
+                busy, why = False, None
+            conn = db.connect()
+            try:
+                avisos = _jellyfin_auto(conn, busy, why, jf_action())
+            finally:
+                conn.close()
+            for texto in avisos:
+                notify(texto)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _build_cmd(job):
@@ -1650,8 +2072,14 @@ def _drop_outputs(out_base):
             pass
 
 
-def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt, pausado):
-    """Cierra un trabajo: éxito con verificación, cancelado, reencolado o error."""
+def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt, pausado,
+               finished=None):
+    """Cierra un trabajo: éxito con verificación, cancelado, reencolado o error.
+
+    `finished` permite pasar el instante en que terminó de verdad (el agente lo
+    sabe antes que el servidor, que puede tardar en ver el fichero por NFS).
+    """
+    fin = finished or time.time()
     out_base = os.path.splitext(out_path or "")[0]
     if rc == 0 and not canceled and job.get("kind") == "bench":
         # prueba de velocidad: solo interesa la muestra (velocidad y ratio),
@@ -1662,11 +2090,11 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             size = os.path.getsize(final) if final else None
         except OSError:
             size = None
-        _update(conn, job["id"], status="done", progress=100.0, finished=time.time(),
+        _update(conn, job["id"], status="done", progress=100.0, finished=fin,
                 out_path=None, out_size=size, message="prueba de velocidad",
                 log="\n".join(log_lines[-8:]))
         try:
-            _record_stat(conn, dict(job, out_size=size, finished=time.time(),
+            _record_stat(conn, dict(job, out_size=size, finished=fin,
                                     label=_bench_label_of(job.get("name"))))
         except Exception:  # noqa: BLE001
             pass
@@ -1694,17 +2122,24 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         except Exception as e:  # noqa: BLE001
             checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
         ok = bool(checks) and all(c["ok"] for c in checks)
-        _update(conn, job["id"], status="done", progress=100.0, finished=time.time(),
+        _update(conn, job["id"], status="done", progress=100.0, finished=fin,
                 out_path=final or out_base, out_size=size, eta=0, paused_sec=pausado,
                 verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
                 message=("completado y verificado" if ok else "completado, revisar") + note,
                 log="\n".join(log_lines[-25:]))
         # muestra para las estimaciones (no depende de que el historial se borre)
         try:
-            _record_stat(conn, dict(job, out_size=size, finished=time.time()))
+            _record_stat(conn, dict(job, out_size=size, finished=fin))
         except Exception:  # noqa: BLE001
             pass
-        notify_event("done", _done_message(job, size, ok, checks))
+        # el aviso se guarda con su id: cuando llegue el SSIM se edita y se
+        # añade la calidad al mismo mensaje, sin mandar otro
+        mid = _notify_done_msg(job, _done_message(job, size, ok, checks))
+        if mid:
+            try:
+                _update(conn, job["id"], tg_msg_id=mid)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             if cfg.get("ssim_auto") and final:
                 request_ssim(job["id"])
@@ -1717,19 +2152,23 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             pass
     elif canceled and jf_interrupt:
         _drop_outputs(out_base)
+        # al volver a la cola se limpian las banderas: si no, el siguiente
+        # cierre volvería a reencolarlo y el agente lo cancelaría en bucle
         _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
-                started=None, out_path=None,
+                started=None, out_path=None, pid=None,
+                cancel_requested=0, requeue_after_jf=0, pause_requested=0,
+                pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0,
                 message="reencolado: Jellyfin empezó a transcodificar")
         notify(_T(f"⏸ <b>Conversión pausada</b>\nJellyfin está transcodificando, así que "
                   f"<i>{_tg(job['name'][:80])}</i> vuelve a la cola.",
                   f"⏸ <b>Conversion re-queued</b>\nJellyfin is transcoding, so "
                   f"<i>{_tg(job['name'][:80])}</i> goes back to the queue."))
     elif canceled:
-        _update(conn, job["id"], status="canceled", finished=time.time(), paused_sec=pausado,
+        _update(conn, job["id"], status="canceled", finished=fin, paused_sec=pausado,
                 message="cancelado por el usuario", log="\n".join(log_lines[-15:]))
         _drop_outputs(out_base)
     else:
-        _update(conn, job["id"], status="error", finished=time.time(), paused_sec=pausado,
+        _update(conn, job["id"], status="error", finished=fin, paused_sec=pausado,
                 message=f"HandBrake salió con código {rc}",
                 log="\n".join(log_lines[-25:]))
         notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
@@ -1795,19 +2234,71 @@ def _elapsed(job):
         return 0.0
 
 
+def _linea_ssim(valor):
+    """Línea de calidad para el aviso, con aviso si baja del umbral."""
+    try:
+        umbral = float(cfg.get("ssim_min") or 0.95)
+    except Exception:  # noqa: BLE001
+        umbral = 0.95
+    try:
+        v = float(valor)
+    except (TypeError, ValueError):
+        return ""
+    if v < umbral:
+        return _T(f"\n⚠️ Calidad (SSIM) {v:.4f}, por debajo del umbral {umbral:.2f}",
+                  f"\n⚠️ Quality (SSIM) {v:.4f}, below the {umbral:.2f} threshold")
+    return _T(f"\n🎚️ Calidad (SSIM) {v:.4f}", f"\n🎚️ Quality (SSIM) {v:.4f}")
+
+
+def _done_message_con_ssim(job, valor):
+    """El mismo aviso de fin, reconstruido, con la calidad añadida al final."""
+    try:
+        checks = json.loads(job.get("verify") or "[]")
+    except Exception:  # noqa: BLE001
+        checks = []
+    return (_done_message(job, job.get("out_size"), bool(job.get("verify_ok")), checks)
+            + _linea_ssim(valor))
+
+
+def _notify_done_msg(job, texto):
+    """Manda el aviso de fin y devuelve el id del mensaje (None si no toca)."""
+    try:
+        if not cfg.get("notify_done"):
+            return None
+    except Exception:  # noqa: BLE001
+        pass
+    mid, err = notify_msg(texto)
+    if err:
+        return None
+    return mid
+
+
 def _done_message(job, size, ok, checks):
     src_size = job.get("size") or 0
     saved = f" ({100 * (1 - size / src_size):.0f}%)" if src_size and size else ""
     head = (_T("✅ <b>Conversión terminada</b>", "✅ <b>Conversion finished</b>") if ok
             else _T("⚠️ <b>Conversión terminada, revisar</b>", "⚠️ <b>Conversion finished, needs review</b>"))
-    lines = [head, f"<i>{job['name'][:90]}</i>"]
+    if checks:
+        pasan = sum(1 for c in checks if c.get("ok"))
+        if ok:
+            head += " " + (_T("· verificado (%d/%d)", "· verified (%d/%d)")
+                           % (pasan, len(checks)))
+        else:
+            head += " " + (_T("· revisar (%d/%d)", "· check (%d/%d)")
+                           % (pasan, len(checks)))
+    lines = [head, f"<i>{_tg(job['name'])[:90]}</i>"]
     if size and src_size:
         lines.append(f"{_fmt_bytes(src_size)} → {_fmt_bytes(size)}{saved}")
     elif size:
         lines.append(_fmt_bytes(size))
-    bad = [c for c in checks if not c["ok"]]
-    if bad:
-        lines.append("✗ " + "; ".join(f'{_chk_label(c)}: {c["detail"]}' for c in bad)[:300])
+    # las mismas comprobaciones que enseña la web, una por línea con su ✓ o ✗
+    for c in checks:
+        etiqueta = _chk_label(c)
+        detalle = "" if c.get("key") == "codec" else (c.get("detail") or "")
+        texto = f'{"✓" if c.get("ok") else "✗"} {etiqueta}'
+        if detalle:
+            texto += f' — {_tg(detalle)}'
+        lines.append(texto[:250])
     seg = _elapsed(job)
     if seg:
         pausa = float(job.get("paused_sec") or 0)
@@ -1829,7 +2320,7 @@ def _done_message(job, size, ok, checks):
 def enqueue(paths, preset, worker=LOCAL_WORKER):
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
-        raise ValueError("perfil desconocido")
+        raise ValueError(_T("perfil desconocido", "unknown profile"))
     leaf = presets[preset]["name"]
 
     conn = db.connect()
@@ -1901,7 +2392,8 @@ def list_jobs(limit=200):
                 j["src_w"], j["src_h"] = info.get("width"), info.get("height")
             dur = (info.get("duration") or 0) or (j.get("duration") or 0)
             size = j.get("size") or info.get("size") or 0
-            ratio = ratio_for(info.get("vcodec"), est["target"], est["ratio"]) if info else None
+            ratio = (ratio_for(info.get("vcodec"), est["target"], est["ratio"],
+                               est.get("ratios")) if info else None)
             j["est_target"] = est["target"]
             # si la velocidad sale de esa máquina o de la media general
             j["est_worker"] = (j.get("worker") or LOCAL_WORKER) if est.get("worker") else None
@@ -1912,6 +2404,26 @@ def list_jobs(limit=200):
         pass
     finally:
         conn.close()
+    # coste eléctrico: estimado para lo que está en cola y real (tiempo de
+    # reloj, pausas incluidas) para lo que está en marcha o ya terminó
+    try:
+        st = cfg.get_all()
+        kwh = float(st.get("price_kwh") or 0)
+        watts = watts_map(st.get("worker_watts") or "")
+        ahora = time.time()
+        for j in rows:
+            w = j.get("worker") or LOCAL_WORKER
+            vatios = watts.get(w)
+            j["watts"] = vatios
+            j["est_cost"] = cost_for(j.get("est_seconds"), w, vatios, kwh)
+            seg = None
+            if j.get("started"):
+                fin = j.get("finished") or (ahora if j.get("status") == "running" else None)
+                if fin and fin >= j["started"]:
+                    seg = fin - j["started"]
+            j["cost"] = cost_for(seg, w, vatios, kwh)
+    except Exception:  # noqa: BLE001
+        pass
     return rows
 
 
@@ -1922,17 +2434,35 @@ BENCH_DEFAULT_URLS = [
     "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4",
     "auto",
 ]
+# H.265: Big Buck Bunny (test-videos.co.uk, SDR) en 720p y 1080p y el 4K HEVC
+# HDR10 del espejo de Jellyfin (CC BY-SA, 10 bits). Comprobados con ffprobe.
+BENCH_DEFAULT_URLS_H265 = [
+    "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h265/720/"
+    "Big_Buck_Bunny_720_10s_10MB.mp4",
+    "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h265/1080/"
+    "Big_Buck_Bunny_1080_10s_20MB.mp4",
+    "https://syd1.mirror.jellyfin.org/test-videos/HDR/HDR10/HEVC/"
+    "Test%20Jellyfin%204K%20HEVC%20HDR10%2040M.mp4",
+]
 BENCH_LABELS = ["720p", "1080p", "4K"]
 
 
-def bench_urls():
-    """Lista de vídeos de prueba (máximo 3: 720p, 1080p, 4K). Vacío = por defecto."""
+def bench_urls(codec="h264"):
+    """Vídeos de prueba de ese codec (máximo 3: 720p, 1080p, 4K).
+
+    Vacío = los de fábrica. H.264 y H.265 son listas independientes, pero se
+    comportan igual: los dos se descargan y se cortan a 30 s.
+    """
+    clave = "bench_urls_h265" if str(codec).lower() in ("h265", "hevc") else "bench_urls"
     try:
-        raw = cfg.get("bench_urls") or ""
+        raw = cfg.get(clave) or ""
     except Exception:  # noqa: BLE001
         raw = ""
     urls = [ln.strip() for ln in str(raw).splitlines() if ln.strip()][:3]
-    return urls or list(BENCH_DEFAULT_URLS)
+    if urls:
+        return urls
+    return list(BENCH_DEFAULT_URLS_H265 if clave == "bench_urls_h265"
+                else BENCH_DEFAULT_URLS)
 
 
 def bench_label(idx):
@@ -1947,27 +2477,50 @@ def bench_clip_path(url):
     return os.path.join(BENCH_DIR, f"{tag}-{name}")
 
 
-def _download(url, path):
+def _download(url, path, progress=None):
+    """Baja el fichero entero avisando del avance (bytes, total)."""
     tmp = path + ".part"
     req = urllib.request.Request(url, headers={"User-Agent": "CodecForge"})
     with urllib.request.urlopen(req, timeout=300) as r, open(tmp, "wb") as fh:
-        shutil.copyfileobj(r, fh)
+        total = int(r.headers.get("Content-Length") or 0)
+        hecho = 0
+        while True:
+            trozo = r.read(1 << 20)
+            if not trozo:
+                break
+            fh.write(trozo)
+            hecho += len(trozo)
+            if progress:
+                progress(hecho, total)
     os.replace(tmp, path)
 
 
 BENCH_SECONDS = 30
 
 
-def _fetch_cut(url, path, seconds=BENCH_SECONDS):
+def _fetch_cut(url, path, seconds=BENCH_SECONDS, progress=None):
     """Baja solo los primeros segundos con -c copy (sin recodificar): un 4K de
-    10 minutos se queda en ~10 MB en vez de 670."""
+    10 minutos se queda en ~10 MB en vez de 670.
+
+    ffmpeg no informa del avance por stdout, pero va escribiendo el .part: se
+    mira su tamaño mientras corre para que la web enseñe algo.
+    """
     tmp = path + ".part.mp4"
-    subprocess.run(["ffmpeg", "-v", "error", "-ss", "0", "-t", str(seconds),
-                    "-i", url, "-c", "copy", "-y", tmp], check=True, timeout=900)
+    proc = subprocess.Popen(["ffmpeg", "-v", "error", "-ss", "0", "-t", str(seconds),
+                             "-i", url, "-c", "copy", "-y", tmp])
+    while proc.poll() is None:
+        if progress:
+            try:
+                progress(os.path.getsize(tmp), 0)
+            except OSError:
+                pass
+        time.sleep(0.5)
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, "ffmpeg")
     os.replace(tmp, path)
 
 
-def ensure_bench_clip(url, urls=None):
+def ensure_bench_clip(url, urls=None, progress=None):
     """Deja el vídeo de prueba en disco y devuelve su ruta (se baja una vez)."""
     path = bench_clip_path(url)
     try:
@@ -1977,38 +2530,84 @@ def ensure_bench_clip(url, urls=None):
         pass
     os.makedirs(BENCH_DIR, exist_ok=True)
     try:
-        _fetch_cut(url, path)
+        _fetch_cut(url, path, progress=progress)
     except Exception:  # noqa: BLE001
-        _download(url, path)          # servidores que no admiten cortes
+        _download(url, path, progress=progress)   # servidores que no admiten cortes
     return path
 
 
-def start_benchmark(worker, preset):
-    """Encola una conversión corta por resolución (720p, 1080p, 4K)."""
+BENCH_CODECS = ("h264", "h265")
+BENCH_CODEC_NAMES = {"h264": "H.264", "h265": "H.265"}
+
+
+# Estado del preparado (descarga y corte de los clips), para que la web pueda
+# enseñar qué está pasando mientras tanto.
+_BENCH_PREP = {"v": None}
+
+
+def _prep(**kw):
+    actual = dict(_BENCH_PREP["v"] or {})
+    actual.update(kw)
+    _BENCH_PREP["v"] = actual
+    return actual
+
+
+def bench_preparing():
+    """Lo que está haciendo la preparación de la prueba, o None."""
+    return _BENCH_PREP["v"]
+
+
+def _bench_plan(pedidos):
+    """[(codec, etiqueta, url)] por resolución, validando que haya vídeos."""
+    plan = []
+    for codec in pedidos:
+        urls = bench_urls(codec)
+        if not urls:
+            raise ValueError(_T(f"no hay vídeos de prueba {BENCH_CODEC_NAMES[codec]}",
+                                 f"no test videos for {BENCH_CODEC_NAMES[codec]}"))
+        for idx, url in enumerate(urls):
+            plan.append((codec, bench_label(idx), url))
+    return plan
+
+
+def _bench_run(worker, preset, pedidos):
+    """Descarga los clips (avisando), crea los trabajos y devuelve sus ids."""
+    plan = _bench_plan(pedidos)
     presets = {p["full"]: p for p in load_presets()}
-    if preset not in presets:
-        raise ValueError("perfil desconocido")
-    urls = bench_urls()
-    if not urls:
-        raise ValueError("no hay vídeos de prueba configurados")
-    worker = worker or LOCAL_WORKER
-    # descargas y generación ANTES de tocar la base de datos: el 4K puede tardar
-    # minutos y con una transacción abierta bloqueaba a los agentes
-    prepared = []
-    for idx, url in enumerate(urls):
-        path = ensure_bench_clip(url, urls)
-        prepared.append((idx, path, os.path.getsize(path), _probe_duration(path)))
+    hoja = (presets.get(preset) or {}).get("name") or preset.split("/")[-1]
+    total = len(plan)
+    prepared = []          # (codec, etiqueta, ruta, tamaño, duración)
+    for n, (codec, etiqueta, url) in enumerate(plan, start=1):
+        _prep(index=n, total=total, codec=codec, label=etiqueta,
+              phase="download", bytes=0, size=0)
+
+        def avance(hecho, tam, _n=n, _c=codec, _e=etiqueta):
+            _prep(index=_n, codec=_c, label=_e, bytes=int(hecho or 0),
+                  size=int(tam or 0))
+
+        path = ensure_bench_clip(url, progress=avance)
+        prepared.append((codec, etiqueta, path,
+                         os.path.getsize(path), _probe_duration(path)))
+    _prep(phase="queue", bytes=0)
+
     conn = db.connect()
     ids = []
     try:
-        conn.execute("DELETE FROM jobs WHERE kind = 'bench'")
-        for idx, path, size, dur in prepared:
+        # las muestras de prueba son por máquina y perfil: se reemplazan solo
+        # esas (si no, cada pasada acumula filas y el ratio promedia datos
+        # viejos). Las de otras máquinas u otros perfiles se conservan.
+        conn.execute("DELETE FROM stats WHERE label IS NOT NULL AND worker = ?"
+                     " AND preset_full = ?", (worker, preset))
+        # solo los de esa máquina: otra prueba en otro equipo sigue viva
+        conn.execute("DELETE FROM jobs WHERE kind = 'bench' AND COALESCE(worker, ?) = ?",
+                     (LOCAL_WORKER, worker))
+        for codec, etiqueta, path, size, dur in prepared:
+            nombre = f"Prueba de velocidad {etiqueta} ({BENCH_CODEC_NAMES[codec]})"
             cur = conn.execute(
                 "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full, status,"
                 " created, worker, kind, progress) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (path, f".benchmark/prueba-{bench_label(idx)}",
-                 f"Prueba de velocidad {bench_label(idx)} (Sintel, CC BY)",
-                 size, dur, presets[preset]["name"], preset, "queued",
+                (path, f".benchmark/prueba-{codec}-{etiqueta}", nombre,
+                 size, dur, hoja, preset, "queued",
                  time.time(), worker, "bench", 0.0))
             ids.append(cur.lastrowid)
         conn.commit()
@@ -2017,6 +2616,67 @@ def start_benchmark(worker, preset):
     if worker == LOCAL_WORKER:
         start_worker()
     return ids
+
+
+def _bench_lanzar(worker, preset, pedidos):
+    """Hilo del preparado: ejecuta _bench_run y deja el estado para la web."""
+    try:
+        ids = _bench_run(worker, preset, pedidos)
+        _prep(phase="done", finished=True, ids=ids, bytes=0)
+    except Exception as e:  # noqa: BLE001
+        _prep(phase="error", finished=True, error=f"{type(e).__name__}: {e}"[:200])
+
+
+def start_benchmark(worker, preset, codecs=None, wait=False):
+    """Encola conversiones cortas para medir velocidad y ratio.
+
+    Por cada codec de origen marcado (H.264 y/o H.265) se prepara un clip por
+    resolución —720p, 1080p y 4K— desde la lista de vídeos de prueba de ESE
+    codec. Los dos se comportan igual: se descargan y se cortan a 30 s, y cada
+    muestra queda etiquetada con su codec de origen.
+
+    Por defecto vuelve en seguida y trabaja en un hilo (descargar el 4K de
+    H.265 son ~150 MB): el avance se consulta con `bench_preparing()`.
+    Con `wait=True` lo hace todo antes de volver (lo usan las pruebas).
+    """
+    presets = {p["full"]: p for p in load_presets()}
+    if preset not in presets:
+        raise ValueError(_T("perfil desconocido", "unknown profile"))
+    pedidos = [c for c in (codecs or ["h264"]) if c in BENCH_CODECS] or ["h264"]
+    worker = worker or LOCAL_WORKER
+    _bench_plan(pedidos)             # valida que haya vídeos, aquí y no en el hilo
+    # dos pruebas a la vez se pisaban: la segunda borraba los trabajos de la
+    # primera, incluso el que estaba convirtiendo, y se quedaba un HandBrake
+    # huérfano. Se rechaza la segunda con un mensaje claro.
+    prep = _BENCH_PREP["v"] or {}
+    if prep and not prep.get("finished"):
+        raise ValueError(_T("ya hay una prueba de velocidad en marcha; espera a que acabe",
+                        "a speed test is already running; wait for it to finish"))
+    conn = db.connect()
+    try:
+        en_curso = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE kind = 'bench' AND status IN ('running','queued')"
+            " AND COALESCE(worker, ?) = ?", (LOCAL_WORKER, worker)).fetchone()[0]
+    finally:
+        conn.close()
+    if en_curso:
+        raise ValueError(_T("ya hay una prueba en la cola para esa máquina; "
+                            "espera a que termine o cancélala",
+                            "this machine already has a test queued; "
+                            "wait for it to finish or cancel it"))
+
+    if wait:
+        _prep(worker=worker, preset=preset, phase="start", index=0, total=0,
+              bytes=0, size=0, error=None, finished=False, started=time.time())
+        try:
+            return _bench_run(worker, preset, pedidos)
+        finally:
+            _BENCH_PREP["v"] = None
+    _prep(worker=worker, preset=preset, phase="start", index=0, total=0, bytes=0,
+          size=0, error=None, finished=False, started=time.time())
+    threading.Thread(target=_bench_lanzar, args=(worker, preset, pedidos),
+                     daemon=True, name="bench-prep").start()
+    return []
 
 
 def _bench_label_of(name):
@@ -2036,11 +2696,16 @@ def bench_status():
             st = conn.execute("SELECT * FROM stats WHERE job_id = ?", (j["id"],)).fetchone()
             item = {"id": j["id"], "name": j["name"], "status": j["status"],
                     "worker": j.get("worker"), "progress": j.get("progress"),
-                    "label": _bench_label_of(j["name"])}
+                    "label": _bench_label_of(j["name"]),
+                    # codec de origen de esta prueba (el nombre lo dice)
+                    "codec": "h265" if "H.265" in (j["name"] or "") else "h264"}
             if j["status"] in ("queued", "running"):
                 w = j.get("worker") or LOCAL_WORKER
                 seen = conn.execute("SELECT last_seen FROM workers WHERE name = ?", (w,)).fetchone()
-                item["online"] = bool(seen and time.time() - (seen["last_seen"] or 0) < 90)
+                # el propio servidor está en línea por definición: si contesta
+                # la API, la máquina existe (no tiene latido en workers)
+                item["online"] = (w == LOCAL_WORKER) or bool(
+                    seen and time.time() - (seen["last_seen"] or 0) < 90)
                 item["queue_ahead"] = conn.execute(
                     "SELECT COUNT(*) FROM jobs WHERE COALESCE(worker, ?) = ? AND status <> 'done'"
                     " AND status <> 'error' AND status <> 'canceled' AND status <> 'running'"
@@ -2067,10 +2732,15 @@ def bench_status():
 
 
 def _probe_stream(path):
-    """(ancho, alto, fps) del primer stream de vídeo; (None, None, None) si falla."""
+    """(ancho, alto, fps, codec) del primer stream de vídeo.
+
+    El codec sale normalizado (h264/h265/av1…) con el mismo mapa que usa el
+    escáner, y es lo que permite que una prueba de velocidad cuente para su
+    codec de origen. Si falla: (None, None, None, None).
+    """
     try:
         r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
-                            "-show_entries", "stream=width,height,r_frame_rate",
+                            "-show_entries", "stream=width,height,r_frame_rate,codec_name",
                             "-of", "default=nw=1", path],
                            capture_output=True, text=True, timeout=60)
         vals = dict(ln.split("=", 1) for ln in r.stdout.strip().splitlines() if "=" in ln)
@@ -2078,9 +2748,11 @@ def _probe_stream(path):
         h = int(vals.get("height") or 0) or None
         num, _, den = (vals.get("r_frame_rate") or "24/1").partition("/")
         fps = float(num) / float(den or 1) if num else 24.0
-        return w, h, fps
+        crudo = (vals.get("codec_name") or "").strip().lower()
+        codec = scanner.CODEC_MAP.get(crudo, crudo) or None
+        return w, h, fps, codec
     except Exception:  # noqa: BLE001
-        return None, None, None
+        return None, None, None, None
 
 
 def _probe_duration(path):
@@ -2165,10 +2837,11 @@ def delete_many(ids):
     for jid in [int(i) for i in ids]:
         row = conn.execute("SELECT status, name FROM jobs WHERE id = ?", (jid,)).fetchone()
         if not row:
-            skipped.append({"id": jid, "error": "no existe"})
+            skipped.append({"id": jid, "error": _T("no existe", "does not exist")})
             continue
         if row["status"] in ("queued", "running"):
-            skipped.append({"id": jid, "name": row["name"], "error": "está en cola o convirtiendo"})
+            skipped.append({"id": jid, "name": row["name"],
+                            "error": _T("está en cola o convirtiendo", "queued or encoding")})
             continue
         conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
         deleted.append(jid)
@@ -2229,6 +2902,8 @@ def status():
             "pause_manual": bool(_state.get("manual")),
             "jellyfin_api": bool(jf_url() and jf_key()),
             "keep_originals": keep_originals(),
+            # solo si hay bot Y chat: nunca el token, que no salga al navegador
+            "notify": bool(TG_TOKEN and TG_CHAT),
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
@@ -2254,7 +2929,7 @@ def _record_stat(conn, job):
         if fila:
             job["started"] = fila["started"] or job.get("started")
             job["finished"] = fila["finished"] or job.get("finished")
-        target = _encoder_codec(job["preset_full"] or "")
+        target = _preset_target(job["preset_full"] or "")
         src = w = h = f = None
         row = conn.execute("SELECT vcodec, width, height, fps FROM files WHERE path = ?",
                            (job["path"],)).fetchone()
@@ -2262,12 +2937,13 @@ def _record_stat(conn, job):
             src, w, h, f = row["vcodec"], row["width"], row["height"], row["fps"]
         else:
             # el vídeo de prueba no está en la biblioteca: se mira al vuelo
-            w, h, f = _probe_stream(job["path"])
+            # (también el codec, para que la prueba cuente para su origen)
+            w, h, f, src = _probe_stream(job["path"])
         # resolución del original y, si el perfil recorta, la de salida
         in_w, in_h = w, h
         cap_w, cap_h = _preset_size(job["preset_full"] or "")
         if cap_w or cap_h:
-            ow, oh, of = _probe_stream(job.get("out_path") or "")
+            ow, oh, of, _oc = _probe_stream(job.get("out_path") or "")
             if ow and oh:
                 w, h, f = ow, oh, (of or f)
         seconds = (job["finished"] - job["started"]) if job.get("started") and job.get("finished") else None
@@ -2307,6 +2983,24 @@ def backfill_stats(conn=None):
 
 # píxeles por segundo de referencia: 1080p a 24 fps
 REF_PX = 1920.0 * 1080.0 * 24.0
+
+
+def _preset_target(preset_full):
+    """Codec de salida del perfil, por su codificador (no por su nombre).
+
+    Antes se miraba el *nombre* del perfil: «AV1 Pelis» caía en av1 por
+    casualidad, pero «prueba grafica» (que codifica con nvenc_av1) se quedaba
+    en NULL y su muestra no contaba para ninguna estimación.
+    """
+    try:
+        for p in load_presets():
+            if p["full"] == (preset_full or ""):
+                t = _encoder_codec(p.get("encoder") or "")
+                if t:
+                    return t
+    except Exception:  # noqa: BLE001
+        pass
+    return _encoder_codec(preset_full or "")
 
 
 def _preset_size(preset_full):
@@ -2351,7 +3045,7 @@ def estimates(conn, target="av1", preset=None, worker=None, px=None):
     target = "hevc" if str(target).lower() in ("hevc", "h265") else "av1"
     try:
         rows = conn.execute(
-            "SELECT preset_full, worker, in_size, out_size, duration, seconds, width, height, fps"
+            "SELECT preset_full, worker, in_size, out_size, duration, seconds, width, height, fps, src"
             " FROM stats WHERE target = ?", (target,)).fetchall()
     except Exception:  # noqa: BLE001
         rows = []
@@ -2373,6 +3067,12 @@ def estimates(conn, target="av1", preset=None, worker=None, px=None):
     speed_rows = [r for r in plain if worker and (r["worker"] or "local") == worker]
     if not speed_rows:                      # con una sola muestra ya se estima
         speed_rows = plain
+    # la velocidad depende de la máquina Y del codificador: una GPU y el SVT-AV1
+    # de la CPU de la misma máquina no se parecen en nada. Si hay medidas de
+    # este mismo perfil, mandan ellas; si no, las de la máquina.
+    propio = [r for r in speed_rows if preset and (r["preset_full"] or "") == preset]
+    if propio:
+        speed_rows = propio
     if px:
         # si hay medidas de una resolución parecida, esas manda (el rendimiento
         # en píxeles/segundo no es idéntico a 720p, 1080p y 4K)
@@ -2387,6 +3087,18 @@ def estimates(conn, target="av1", preset=None, worker=None, px=None):
     throughput, _r1, n_speed = agg(speed_rows)
     _sp, ratio, n_ratio = agg(ratio_rows)
 
+    # ratio medido por codec de origen: una prueba con H.265 no se mezcla con
+    # las de H.264 y no hace falta tirar del valor fijo de PAIR_RATIO
+    por_src = {}
+    for r in ratio_rows:
+        s = (r.get("src") or "").strip().lower()
+        if not s or not r.get("in_size") or not r.get("out_size"):
+            continue
+        acc = por_src.setdefault(s, [0, 0])
+        acc[0] += r["in_size"]
+        acc[1] += r["out_size"]
+    ratios = {k: (v[1] / v[0]) for k, v in por_src.items() if v[0]}
+
     # sin muestras no se inventa nada: speed/ratio quedan en None y la UI
     # escribe «sin datos» en lugar de dar una cifra falsa
     return {
@@ -2395,6 +3107,7 @@ def estimates(conn, target="av1", preset=None, worker=None, px=None):
         "speed": (throughput / REF_PX) if throughput else None,
         "throughput": throughput,          # píxeles por segundo
         "ratio": ratio,
+        "ratios": ratios,                  # por codec de origen (h264, h265…)
         "measured": bool(throughput and ratio),
         "samples": len(plain),
         "speed_samples": n_speed if throughput else 0,
@@ -2496,32 +3209,34 @@ def _prepare_replace(job_id):
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     conn.close()
     if not row:
-        return None, "no existe ese trabajo"
+        return None, _T("no existe ese trabajo", "no such job")
     job = dict(row)
     if job["status"] != "done":
-        return None, "el trabajo no está terminado"
+        return None, _T("el trabajo no está terminado", "the job is not finished")
     if not job.get("verify_ok"):
-        return None, "la verificación no pasó: revísalo antes de sustituir"
+        return None, _T("la verificación no pasó: revísalo antes de sustituir",
+                        "verification did not pass: check it before replacing")
     if job.get("replaced"):
-        return None, "ese original ya está sustituido"
+        return None, _T("ese original ya está sustituido", "that original is already replaced")
     out = job.get("out_path")
     if not out or not os.path.exists(out):
-        return None, "la conversión ya no está en disco"
+        return None, _T("la conversión ya no está en disco", "the conversion is no longer on disk")
 
     rel, src_rw = _swap_paths(job)
     if not os.path.exists(src_rw):
-        return None, "no encuentro el original en el montaje de escritura"
+        return None, _T("no encuentro el original en el montaje de escritura",
+                        "cannot find the original in the writable mount")
 
     backup = None
     if keep_originals():
+        # solo se calcula la ruta: esta función es el dry-run y no debe tocar
+        # el disco (creaba _Originales/<carpeta> con solo mirar la lista)
         dest_dir = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
         backup = os.path.join(dest_dir, rel)
         n = 1
         while os.path.exists(backup):
             backup = os.path.join(dest_dir, f"{os.path.splitext(rel)[0]} ({n}){os.path.splitext(rel)[1]}")
             n += 1
-        os.makedirs(os.path.dirname(backup), exist_ok=True)
-        _fix_owner(os.path.dirname(backup))     # _Originales también, no solo el fichero
     return {"job": job, "backup": backup, "src_rw": src_rw}, None
 
 
@@ -2653,6 +3368,8 @@ def _replace_one(item, notify_item=True):
     tmp = dest + ".sustituyendo"
     try:
         if backup:
+            os.makedirs(os.path.dirname(backup), exist_ok=True)
+            _fix_owner(os.path.dirname(backup))     # _Originales también, no solo el fichero
             _move_with_progress(src_rw, backup, prog)   # original → _Originales
             moved_backup = True
             _move_with_progress(out, dest, prog)        # conversión → su sitio
@@ -2724,28 +3441,56 @@ def undo_replace(job_id):
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row or not row["replaced"]:
         conn.close()
-        return False, "ese trabajo no está sustituido"
+        return False, _T("ese trabajo no está sustituido", "that job is not replaced")
     job = dict(row)
     if not keep_originals():
         conn.close()
-        return False, "al sustituir se borró el original: no hay nada que restaurar"
+        return False, _T("al sustituir se borró el original: no hay nada que restaurar",
+                     "the original was deleted on replace: nothing to restore")
     rel, src_rw = _swap_paths(job)
     backup = os.path.join(LIBRARY_RW, ORIGINALS_NAME, rel)
     if not os.path.exists(backup):
         conn.close()
-        return False, "no encuentro la copia de seguridad"
-    cur = src_rw if os.path.exists(src_rw) else os.path.splitext(src_rw)[0] + os.path.splitext(job["out_path"])[1]
+        return False, _T("no encuentro la copia de seguridad", "cannot find the backup")
+    # la conversión puede tener otra extensión que el original (mp4 → mkv): se
+    # devuelve a SU ruta de salida, no a la del original, o el trabajo se queda
+    # sin fichero y ya no se puede volver a sustituir
+    cur = src_rw if os.path.exists(src_rw) else os.path.splitext(src_rw)[0] + os.path.splitext(job["out_path"] or "")[1]
+    salida = job.get("out_path") or ""
+    raiz = OUTPUT_ROOT.rstrip("/") + "/"
+    if not salida.startswith(raiz):
+        salida = os.path.join(OUTPUT_ROOT,
+                              os.path.splitext(rel)[0] + os.path.splitext(job.get("out_path") or "")[1])
     try:
-        os.makedirs(os.path.dirname(os.path.join(OUTPUT_ROOT, rel)) or OUTPUT_ROOT, exist_ok=True)
-        shutil.move(cur, os.path.join(OUTPUT_ROOT, rel))
+        os.makedirs(os.path.dirname(salida) or OUTPUT_ROOT, exist_ok=True)
+        shutil.move(cur, salida)
         shutil.move(backup, src_rw)
         _fix_owner(src_rw)
+        # /library y /output son dos montajes del mismo NFS: el movimiento de
+        # vuelta es copia + borrado y el fichero sale con el dueño del proceso
+        # (root). Se deja como el resto de conversiones.
+        _fix_owner(salida)
+        # deja limpias las carpetas vacías que hubiera en _Originales
+        carpeta = os.path.dirname(backup)
+        raiz_orig = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
+        while carpeta.startswith(raiz_orig) and carpeta != raiz_orig:
+            try:
+                os.rmdir(carpeta)
+            except OSError:
+                break
+            carpeta = os.path.dirname(carpeta)
     except Exception as e:  # noqa: BLE001
         conn.close()
         return False, f"{type(e).__name__}: {e}"
     _update(conn, job_id, replaced=0, replaced_at=None, message="sustitución deshecha")
     conn.commit()
     conn.close()
+    # la biblioteca cambió (vuelve el original y desaparece el .mkv): sin esto
+    # la caché seguía enseñando el fichero sustituido hasta el siguiente escaneo
+    try:
+        scanner.scan(force=False)
+    except Exception:  # noqa: BLE001
+        pass
     return True, None
 
 
@@ -2802,6 +3547,12 @@ def workers_status():
 
 def claim(worker_name):
     """Entrega a una máquina el siguiente trabajo suyo (atómico)."""
+    # con Jellyfin transcodificando no se arranca nada nuevo en ninguna máquina:
+    # el agente vuelve a preguntar en la siguiente vuelta
+    if jf_pause():
+        cache = jellyfin_state(8)
+        if cache["busy"]:
+            return None
     conn = db.connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -2820,9 +3571,14 @@ def claim(worker_name):
                     message=f"no se pudo preparar: {type(e).__name__}: {e}"[:200])
             conn.commit()
             return {"error": "error al preparar el trabajo"}
-        _update(conn, job["id"], status="running", started=time.time(),
+        # `started` se deja vacío: el agente puede tardar (descargar presets,
+        # tareas de SSIM antes de arrancar) y contar desde el claim hincha los
+        # segundos → velocidades falsas. Lo pone el primer reporte de progreso,
+        # que es cuando HandBrake está convirtiendo de verdad.
+        _update(conn, job["id"], status="running", started=None,
                 claimed_at=time.time(), progress=0.0, out_path=out_path,
-                cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0, pid=None,
+                cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0,
+                pause_auto=0, pause_manual=0, pause_since=None, pid=None,
                 message=f"en marcha en {worker_name}")
         conn.commit()
         return {"job_id": job["id"], "name": job["name"], "cmd": cmd,
@@ -2837,9 +3593,9 @@ def move_job(job_id, direction):
     try:
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if not row:
-            return False, "no existe"
+            return False, _T("no existe", "does not exist")
         if row["status"] != "queued":
-            return False, "solo se puede mover lo que está en cola"
+            return False, _T("solo se puede mover lo que está en cola", "only queued jobs can be moved")
         worker = row["worker"] or LOCAL_WORKER
         rows = [dict(r) for r in conn.execute(
             "SELECT id FROM jobs WHERE status='queued' AND COALESCE(worker, ?) = ?"
@@ -2866,7 +3622,7 @@ def set_job_worker(job_id, worker):
     try:
         row = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if not row:
-            return False, "no existe"
+            return False, _T("no existe", "does not exist")
         if row["status"] != "queued":
             return False, "solo se puede cambiar mientras está en cola"
         conocidas = {r["name"] for r in conn.execute("SELECT name FROM workers")} | {LOCAL_WORKER}
@@ -2887,7 +3643,7 @@ def performance():
     try:
         rows = [dict(r) for r in conn.execute(
             "SELECT worker, width, height, fps, duration, seconds, in_size, out_size, finished,"
-            " preset_name, preset_full, label, in_width, in_height FROM stats")]
+            " preset_name, preset_full, label, in_width, in_height, src FROM stats")]
     finally:
         conn.close()
     grupos = {}
@@ -2895,10 +3651,13 @@ def performance():
         if not (r["width"] and r["height"]):
             continue
         # por perfil: un H.265 y un AV1 con el mismo nombre de resolución no se
-        # parecen en nada, y la tabla se filtra por el perfil elegido
-        clave = (r["preset_full"] or "", r["worker"] or "local", r["width"], r["height"])
+        # parecen en nada, y la tabla se filtra por el perfil elegido. El codec
+        # de origen entra en la clave: medir H.264 y H.265 en la misma máquina
+        # y resolución da dos filas (el ratio es distinto), no una mezclada.
+        src = (r.get("src") or "").strip().lower() or None
+        clave = (r["preset_full"] or "", r["worker"] or "local", r["width"], r["height"], src)
         g = grupos.setdefault(clave, {"worker": clave[1], "width": r["width"],
-                                      "height": r["height"], "n": 0, "dur": 0.0,
+                                      "height": r["height"], "src": src, "n": 0, "dur": 0.0,
                                       "seg": 0.0, "frames": 0.0, "size_in": 0,
                                       "size_out": 0, "last": 0,
                                       "preset": r["preset_name"] or r["preset_full"],
@@ -2915,37 +3674,50 @@ def performance():
         if not g["in_w"] and r.get("in_width"):
             g["in_w"], g["in_h"] = r["in_width"], r["in_height"]
     out = []
+    kwh = price_kwh()
+    watts = watts_map()
     for g in grupos.values():
         if not g["seg"]:
             continue
         fps_src = g["frames"] / g["seg"]
+        vatios = watts.get(g["worker"])
         out.append({
             "worker": g["worker"], "width": g["width"], "height": g["height"],
             "fps": round(fps_src, 1),
             "ratio": round(g["size_out"] / g["size_in"], 3) if g["size_in"] and g["size_out"] else None,
             "samples": g["n"], "last": int(g["last"]), "preset": g["preset"],
             "preset_full": g["preset_full"], "label": g["label"],
+            "src": g.get("src"),
             "in_width": g["in_w"], "in_height": g["in_h"],
+            # lo que cuesta tener esa máquina convirtiendo una hora (sin IVA ni
+            # el resto del consumo del equipo: solo los vatios configurados)
+            "watts": vatios,
+            "cost_hour": (vatios / 1000.0 * kwh) if (vatios and kwh) else None,
         })
     return sorted(out, key=lambda x: (x["worker"] != "local", x["worker"],
-                                      x["preset_full"], x["height"]))
+                                      x["preset_full"], x["height"], x.get("src") or ""))
 
 
 def worker_progress(job_id, pct=None, fps=None, eta=None, message=None):
     conn = db.connect()
-    row = conn.execute("SELECT status, cancel_requested, pause_requested"
+    row = conn.execute("SELECT status, cancel_requested, pause_requested, started"
                        " FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row:
         conn.close()
         return {"ok": False, "cancel": True}
     fields = {}
+    if row["started"] is None and (pct is not None or fps is not None):
+        # primer reporte del agente: aquí empieza a contar el tiempo real
+        fields["started"] = time.time()
     if pct is not None:
         fields["progress"] = max(0.0, min(100.0, float(pct)))
     if fps is not None:
         fields["fps"] = float(fps)
     if eta is not None:
         fields["eta"] = int(eta)
-    if message:
+    # el agente, mientras está en pausa, solo repite «⏸ en pausa»: el motivo lo
+    # escribe el servidor y no se puede perder en cada vuelta
+    if message and message.strip() != "⏸ en pausa":
         fields["message"] = message[:200]
     if fields:
         _update(conn, job_id, **fields)
@@ -2980,13 +3752,18 @@ def worker_finish(job_id, rc, log_text=""):
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row:
         conn.close()
-        return False, "no existe ese trabajo"
+        return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
     logs = [ln for ln in (log_text or "").splitlines() if ln.strip()][-25:]
     canceled = bool(job.get("cancel_requested"))
+    # el instante de cierre es AHORA (el agente acaba de terminar); esperar a
+    # ver la salida por NFS puede tardar minutos y eso hinchaba los segundos
+    fin = time.time()
     if not canceled and rc == 0:
         _wait_for_output(job.get("out_path"))
-    _close_job(conn, job, rc, job.get("out_path"), "", logs, canceled, False, 0.0)
+    # tiempo en pausa: el agente no lo cuenta, lo acumula el servidor
+    _close_job(conn, job, rc, job.get("out_path"), "", logs, canceled,
+               bool(job.get("requeue_after_jf")), _sum_paused(job), finished=fin)
     conn.close()
     return True, None
 

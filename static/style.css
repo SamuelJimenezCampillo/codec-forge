@@ -245,6 +245,12 @@ tbody tr.sel{background:#12283f}
 
 /* ---------- cola: selección múltiple y progreso de sustitución ---------- */
 .jpick{display:flex;align-items:center;padding-right:2px}
+/* «seleccionar todo» alineado con las casillas de las tarjetas: 18 (padding de
+   .jobs) + 3 (borde izquierdo) + 14 (padding de la tarjeta) = 35 px */
+.joball{padding:2px 18px 4px}
+.jpickall{display:inline-flex;align-items:center;gap:8px;margin-left:17px;
+  font-size:12px;color:var(--dim);cursor:pointer;user-select:none}
+.jpickall:hover{color:var(--txt)}
 .jobtop .jobname{flex:1}
 .job.replacing{border-left-color:#2f8f6a}
 /* barra de selección + progreso, fijas justo debajo de la cabecera */
@@ -280,6 +286,21 @@ body.browsing #folders .folder{cursor:progress}
 .plitem{display:flex;justify-content:space-between;gap:12px;padding:3px 0;font-size:12.5px;
   border-bottom:1px dashed #1d2734}
 .plitem small{white-space:nowrap}
+.plitem.editing{border-bottom-color:transparent}
+.plitem .btn{margin-left:auto}
+/* editor de un perfil: CRF y velocidad, dentro de la lista */
+.pledit{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
+  padding:8px 10px;margin:2px 0 8px;display:flex;flex-direction:column;gap:6px}
+.pleditrow{display:flex;gap:10px;align-items:center}
+.pleditrow>span{flex:0 0 110px;color:var(--dim);font-size:12.5px}
+.pleditrow input,.pleditrow select{background:var(--panel);color:var(--txt);
+  border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12.5px}
+.pleditrow input[type=number]{width:90px}
+.pleditrow input[type=text]{width:min(280px,100%)}
+.pleditfoot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px}
+/* tras guardar un perfil con medidas antiguas: preguntar si se borran */
+.plask{background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--h264);
+  border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
 
 /* ---------- arrastrar perfiles ---------- */
 .dropzone{border:1.5px dashed #2c4a6b;border-radius:10px;padding:14px;text-align:center;
@@ -302,6 +323,10 @@ body.browsing #folders .folder{cursor:progress}
 .settings input[type=text]{width:min(340px,100%)}
 .settings input[type=number]{width:90px;min-width:0}
 @media(max-width:620px){.setrow{flex-direction:column;gap:6px}.setrow>label{flex:auto;padding-top:0}}
+/* consumo por máquina: una fila por máquina, nombre a la izquierda */
+.wrow{display:flex;align-items:center;gap:10px;margin:4px 0}
+.wrow .wlabel{flex:0 0 150px;font-size:13px;color:var(--dim)}
+.wrow input[type=number]{width:90px}
 
 .jfoff{color:var(--h264);font-weight:600}
 
@@ -331,6 +356,9 @@ body.browsing #folders .folder{cursor:progress}
 /* ---------- prueba de velocidad ---------- */
 .benchrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px}
 .benchrow select{max-width:min(320px,60vw)}
+/* casillas de codec de origen en "Medir una máquina" */
+.bchk{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--dim);cursor:pointer;
+  white-space:nowrap}
 
 .settings textarea{background:var(--panel2);color:var(--txt);border:1px solid var(--line);
   border-radius:8px;padding:8px 10px;font:12.5px/1.5 ui-monospace,monospace;
@@ -347,19 +375,32 @@ body.browsing #folders .folder{cursor:progress}
   border-bottom:1px solid var(--line)}
 .perftable td{padding:4px 10px 4px 0;border-bottom:1px solid var(--line)}
 .perftable .num{text-align:right}
+/* una fila de Ajustes con etiqueta encima: la tabla necesita todo el ancho */
+.setrow.stack{flex-direction:column;align-items:stretch;gap:4px}
+.setrow.stack>label{flex:0 0 auto;padding-top:0}
+/* la tabla de rendimiento: 4 filas y el resto con scroll; cabecera fija */
+.perfscroll{max-height:136px;overflow-y:auto;overscroll-behavior:contain}
+.perfscroll .perftable{margin-top:0}
+.perfscroll .perftable thead th{position:sticky;top:0;z-index:1;background:var(--panel);
+  box-shadow:inset 0 -1px 0 var(--line)}
 
 /* ---------- progreso de las pruebas de velocidad ---------- */
 .benchprog{margin-top:10px;display:flex;flex-direction:column;gap:6px}
 .benchprog:empty{display:none}
 .bhead{margin-bottom:2px}
-.bprog{display:grid;grid-template-columns:56px minmax(120px,1fr) auto;align-items:center;gap:10px;font-size:12px}
-.bres{color:var(--dim);font-variant-numeric:tabular-nums}
+.bprog{display:grid;grid-template-columns:118px minmax(120px,1fr) auto;align-items:center;gap:10px;font-size:12px}
+.bres{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bbar{display:block;height:6px;background:var(--panel2);border-radius:99px;overflow:hidden;
   border:1px solid var(--line)}
 .bbar i{display:block;height:100%;background:var(--acc);border-radius:99px;transition:width .4s}
+/* descarga sin tamaño conocido (ffmpeg con -c copy): barra que se mueve */
+.bbar i.indet{width:34%;animation:bbar-indet 1.3s ease-in-out infinite}
+@keyframes bbar-indet{0%{margin-left:-34%}100%{margin-left:100%}}
 .bbar i.ok{background:var(--ok,#3aa76d)}
 .bbar i.bad{background:var(--bad,#c94f4f)}
 .bpct{white-space:nowrap;font-variant-numeric:tabular-nums}
 .bpct.dim{color:var(--dim)}
 .bpct.ok{color:var(--ok,#3aa76d)}
 .bpct.bad{color:var(--bad,#c94f4f)}
+/* los avisos de error son frases largas: se parten en vez de salirse */
+.berr{white-space:normal;overflow-wrap:anywhere;line-height:1.35}

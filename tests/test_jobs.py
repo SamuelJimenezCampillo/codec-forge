@@ -1,7 +1,9 @@
 """Cola, cierre de trabajos y sustitución del original (con ficheros de verdad,
 pero en directorios temporales: nunca toca la biblioteca)."""
 import os
+import shutil
 import sqlite3
+import threading
 import time
 import unittest
 from unittest import mock
@@ -331,6 +333,56 @@ class TestSustitucion(Base):
         ok, err = jobs.replace_many([self.jid])[0], None       # ya no se repite
         self.assertFalse(ok)
 
+    def test_deshacer_devuelve_la_conversion_a_su_sitio(self):
+        """Tras sustituir un .mp4 por un .mkv, deshacer tiene que devolver la
+        conversión a SU ruta (.mkv en convertidos): si vuelve con el nombre del
+        original, el trabajo se queda sin fichero y no se puede volver a
+        sustituir."""
+        orig = os.path.join(LIB, "Peliculas", "Otra.mp4")
+        en_biblioteca = self.write(os.path.join(LIB, "Peliculas", "Otra.mkv"), b"C" * 1024)
+        os.makedirs(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas"), exist_ok=True)
+        self.write(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas", "Otra.mp4"),
+                   b"O" * 4096)
+        out = os.path.join(OUT, "Peliculas", "Otra.mkv")
+        jid = self.add_job("Otra.mp4", status="done", out_path=out, verify_ok=1,
+                           size=4096, replaced=1)
+        settings.update({"keep_originals": True})
+
+        arreglados = []
+        with mock.patch.object(jobs, "_fix_owner", lambda p: arreglados.append(p)):
+            ok, err = jobs.undo_replace(jid)
+        self.assertTrue(ok, err)
+        # el fichero que vuelve a convertidos tiene que quedar con el dueño
+        # configurado: /library y /output son montajes distintos y shutil.move
+        # lo dejaba con el dueño del proceso (root)
+        self.assertIn(out, arreglados)
+        self.assertTrue(os.path.exists(out), "la conversión debe volver a convertidos/Otra.mkv")
+        self.assertEqual(self.digest(out), b"C" * 1024)
+        self.assertEqual(self.digest(orig), b"O" * 4096)
+        self.assertFalse(os.path.exists(en_biblioteca))
+        self.assertFalse(self.job(jid)["replaced"])
+        self.assertEqual(jobs.validate_replace([jid])[1], [])   # se puede repetir
+        self.assertFalse(os.path.exists(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas")))
+        shutil.rmtree(os.path.join(LIB, jobs.ORIGINALS_NAME), ignore_errors=True)
+
+    def test_deshacer_reescanea_la_biblioteca(self):
+        """Al deshacer, la caché tiene que reflejarlo ya (no esperar al escaneo)."""
+        settings.update({"keep_originals": True})
+        # estado tras sustituir: el original (.mp4) está en _Originales y en la
+        # biblioteca queda la conversión, con el nombre del original y .mkv
+        en_biblioteca = self.write(os.path.join(LIB, "Peliculas", "Re.mkv"), b"C" * 1024)
+        os.makedirs(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas"), exist_ok=True)
+        self.write(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas", "Re.mp4"), b"A" * 2048)
+        jid = self.add_job("Re.mp4", status="done", out_path=os.path.join(OUT, "Peliculas", "Re.mkv"),
+                           verify_ok=1, size=2048, replaced=1)
+        llamadas = []
+        with mock.patch.object(jobs.scanner, "scan", lambda **k: llamadas.append(k)):
+            ok, err = jobs.undo_replace(jid)
+        self.assertTrue(ok, err)
+        self.assertEqual(len(llamadas), 1, "debe reescanear al deshacer")
+        self.assertFalse(os.path.exists(en_biblioteca))
+        shutil.rmtree(os.path.join(LIB, jobs.ORIGINALS_NAME), ignore_errors=True)
+
     def test_sustituir_guardando_original_y_deshacer(self):
         settings.update({"keep_originals": True})
         self.run_replace(self.jid)
@@ -356,6 +408,528 @@ class TestSustitucion(Base):
         items, errors = jobs.validate_replace([self.jid])
         self.assertEqual(items, [])
         self.assertIn("disco", errors[0]["error"])
+
+
+class TestCosteElectrico(Base):
+    """Consumo por máquina × precio del kWh: cifras reales, nada inventado."""
+
+    def test_formula(self):
+        # 1 h a 100 W con la luz a 0,20 €/kWh = 0,1 kWh = 0,02 €
+        self.assertAlmostEqual(jobs.cost_for(3600, "local", 100, 0.20), 0.02, places=6)
+
+    def test_sin_datos_no_se_inventa(self):
+        self.assertIsNone(jobs.cost_for(3600, "local", None, 0.20))   # sin vatios
+        self.assertIsNone(jobs.cost_for(3600, "local", 100, 0))       # sin precio
+        self.assertIsNone(jobs.cost_for(0, "local", 100, 0.20))       # sin tiempo
+
+    def test_parsea_los_vatios_por_maquina(self):
+        w = jobs.watts_map("local=45\npcsamuel = 350,5\nbasura\nsin= x\n=30\ncero=0")
+        self.assertEqual(w["local"], 45.0)
+        self.assertEqual(w["pcsamuel"], 350.5)     # admite coma decimal
+        for malo in ("basura", "sin", "cero", ""):
+            self.assertNotIn(malo, w)
+
+    def test_los_ajustes_validan_y_limpian(self):
+        st = settings.update({"price_kwh": "0,21",
+                              "worker_watts": "local=45\npcsamuel=abc\ntv=100"})
+        self.assertAlmostEqual(st["price_kwh"], 0.21, places=4)
+        # la línea mala se descarta, las buenas se quedan
+        self.assertEqual(jobs.watts_map(st["worker_watts"]),
+                         {"local": 45.0, "tv": 100.0})
+
+    def test_la_cola_lleva_el_coste_de_lo_terminado(self):
+        settings.update({"price_kwh": 0.20, "worker_watts": "local=100\npcsamuel=300"})
+        self.add_job("hecho.mkv", status="done", started=1000.0, finished=4600.0)
+        rows = jobs.list_jobs()
+        self.assertAlmostEqual(rows[0]["cost"], 0.02, places=6)
+        self.assertEqual(rows[0]["watts"], 100)
+
+    def test_sin_medidas_no_hay_coste_estimado(self):
+        settings.update({"price_kwh": 0.20, "worker_watts": "local=100"})
+        self.add_job("cola.mkv")                     # sin muestras en stats
+        row = jobs.list_jobs()[0]
+        self.assertIsNone(row["est_cost"])
+        self.assertIsNone(row["cost"])               # ni empezó
+
+
+class TestPausaJellyfinRemota(Base):
+    """Los encodes de otras máquinas se pausan sin tocar el agente."""
+
+    def setUp(self):
+        super().setUp()
+        ahora = time.time()
+        self.remoto = self.add_job("remoto.mkv", status="running", worker="pcsamuel",
+                                   started=ahora - 600)
+        self.local = self.add_job("aqui.mkv", status="running", worker="local",
+                                  started=ahora - 600)
+
+    def test_pausa_solo_las_remotas_y_avisa_una_vez(self):
+        avisos = jobs._jellyfin_auto(self.conn, True, "Ana ve «X»", "suspend")
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("pcsamuel", avisos[0])
+        r = self.job(self.remoto)
+        self.assertEqual(r["pause_requested"], 1)
+        self.assertEqual(r["pause_auto"], 1)
+        self.assertEqual(r["pause_manual"], 0)
+        self.assertIsNotNone(r["pause_since"])
+        self.assertIn("Jellyfin transcodificando", r["message"])
+        # la de este servidor la congela _pause_monitor, no esta bandera
+        self.assertFalse(self.job(self.local)["pause_requested"])
+        # no repite el aviso en cada vuelta
+        self.assertEqual(jobs._jellyfin_auto(self.conn, True, "x", "suspend"), [])
+
+    def test_reanuda_y_cuenta_la_pausa(self):
+        jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        self.conn.execute("UPDATE jobs SET pause_since = ? WHERE id = ?",
+                          (time.time() - 120, self.remoto))
+        self.conn.commit()
+        avisos = jobs._jellyfin_auto(self.conn, False, None, "suspend")
+        self.assertEqual(len(avisos), 1)
+        r = self.job(self.remoto)
+        self.assertEqual(r["pause_requested"], 0)
+        self.assertEqual(r["pause_auto"], 0)
+        self.assertIsNone(r["pause_since"])
+        self.assertGreaterEqual(r["paused_sec"], 120)
+
+    def test_la_pausa_manual_no_se_reanuda_sola(self):
+        jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        # el usuario pulsa Pausar mientras dura la de Jellyfin
+        self.conn.execute("UPDATE jobs SET pause_manual = 1 WHERE id = ?", (self.remoto,))
+        self.conn.commit()
+        jobs._jellyfin_auto(self.conn, False, None, "suspend")
+        r = self.job(self.remoto)
+        self.assertEqual(r["pause_requested"], 1)     # sigue en pausa
+        self.assertIsNotNone(r["pause_since"])        # no se cerró la pausa
+
+    def test_modo_requeue_marca_la_cancelacion(self):
+        jobs._jellyfin_auto(self.conn, True, "x", "requeue")
+        r = self.job(self.remoto)
+        self.assertEqual(r["cancel_requested"], 1)
+        self.assertEqual(r["requeue_after_jf"], 1)
+        self.assertEqual(r["pause_requested"], 0)
+        self.assertEqual(jobs._jellyfin_auto(self.conn, True, "x", "requeue"), [])
+        self.assertFalse(self.job(self.local)["cancel_requested"])
+
+    def test_claim_no_entrega_nada_mientras_transcodifica(self):
+        self.add_job("esperando.mkv", status="queued", worker="pcsamuel")
+        with mock.patch.object(jobs, "jf_pause", return_value=True), \
+             mock.patch.object(jobs, "jellyfin_state",
+                               return_value={"busy": True, "why": "x"}):
+            self.assertIsNone(jobs.claim("pcsamuel"))
+        with mock.patch.object(jobs, "jf_pause", return_value=True), \
+             mock.patch.object(jobs, "jellyfin_state",
+                               return_value={"busy": False, "why": None}), \
+             mock.patch.object(jobs, "_build_cmd",
+                               return_value=(["true"], "/tmp/salida.mkv", "")):
+            self.assertIsNotNone(jobs.claim("pcsamuel"))
+
+    def test_los_segundos_en_pausa_se_suman(self):
+        self.assertEqual(jobs._sum_paused({"paused_sec": 30, "pause_since": None}), 30)
+        self.assertAlmostEqual(
+            jobs._sum_paused({"paused_sec": 30, "pause_since": 100}, now=160), 90)
+
+
+class TestEditarPerfil(Base):
+    """Cambiar CRF y velocidad de un perfil sin tocar el presets.json de la GUI."""
+
+    def setUp(self):
+        super().setUp()
+        jobs.clear_imported()          # cada prueba parte sin importados
+
+    def tearDown(self):
+        jobs.clear_imported()
+        super().tearDown()
+
+    def preset(self, full):
+        for p in jobs.load_presets():
+            if p["full"] == full:
+                return p
+        return None
+
+    def test_editar_uno_de_la_gui_crea_copia(self):
+        res, err = jobs.edit_preset("AV1 Prueba", quality=28, speed="6")
+        self.assertIsNone(err)
+        self.assertEqual(res["full"], "Importados/AV1 Prueba (editado)")
+        copia = self.preset("Importados/AV1 Prueba (editado)")
+        self.assertEqual(copia["quality"], 28)
+        self.assertEqual(copia["speed"], "6")
+        self.assertTrue(copia["imported"])
+        # el original no se toca
+        self.assertEqual(self.preset("AV1 Prueba")["quality"], 30)
+
+    def test_editar_un_importado_no_duplica(self):
+        jobs.edit_preset("AV1 Prueba", quality=28, speed="6")
+        res, err = jobs.edit_preset("Importados/AV1 Prueba (editado)", quality=26)
+        self.assertIsNone(err)
+        self.assertEqual(res["full"], "Importados/AV1 Prueba (editado)")
+        copia = self.preset("Importados/AV1 Prueba (editado)")
+        self.assertEqual(copia["quality"], 26)
+        self.assertEqual(copia["speed"], "6")          # la velocidad se conserva
+        nombres = [p["name"] for p in jobs.load_presets()]
+        self.assertEqual(nombres.count("AV1 Prueba (editado)"), 1)
+
+    def test_velocidad_invalida_para_el_codificador(self):
+        _, err = jobs.edit_preset("AV1 Prueba", speed="ultrafast")  # SVT-AV1: 0-13
+        self.assertIn("velocidad", err)
+        self.assertFalse([p for p in jobs.load_presets() if p["imported"]])
+        # x265 sí admite nombres
+        res, err = jobs.edit_preset("H265 Prueba", speed="slow")
+        self.assertIsNone(err)
+        self.assertEqual(res["speed"], "slow")
+
+    def test_crf_fuera_de_rango(self):
+        _, err = jobs.edit_preset("AV1 Prueba", quality=80)
+        self.assertIn("63", err)
+
+    def test_rango_de_crf_por_codificador(self):
+        self.assertEqual(jobs.quality_range("svt_av1_10bit"), (0.0, 63.0))
+        self.assertEqual(jobs.quality_range("x265"), (0.0, 51.0))
+        self.assertEqual(jobs.quality_range("h264_nvenc"), (0.0, 51.0))
+        self.assertEqual(jobs.quality_range("vp9"), (0.0, 63.0))
+        # x265 no llega a 60; SVT-AV1 sí
+        _, err = jobs.edit_preset("H265 Prueba", quality=60)
+        self.assertIn("51", err)
+        res, err = jobs.edit_preset("AV1 Prueba", quality=60)
+        self.assertIsNone(err)
+        self.assertEqual(res["quality"], 60)
+        # negativos, decimales fuera de rango, texto y NaN se rechazan
+        for malo in (-1, 63.5, "abc", "nan", float("inf")):
+            _, err = jobs.edit_preset("AV1 Prueba", quality=malo)
+            self.assertIsNotNone(err, f"aceptó {malo!r}")
+        # y con coma decimal se acepta lo válido
+        res, err = jobs.edit_preset("AV1 Prueba", quality="34,5")
+        self.assertIsNone(err)
+        self.assertEqual(res["quality"], 34.5)
+
+    def test_perfil_inexistente(self):
+        _, err = jobs.edit_preset("No Existe", quality=30)
+        self.assertIn("no existe", err)
+
+    def test_no_se_puede_llamar_igual_que_uno_de_la_gui(self):
+        res, err = jobs.edit_preset("H265 Prueba", quality=22, name="AV1 Prueba")
+        self.assertIsNone(err)
+        self.assertNotEqual(res["name"], "AV1 Prueba")
+
+    def _stat(self, preset_full, job_id):
+        self.conn.execute(
+            "INSERT INTO stats (job_id, preset_full, preset_name, src, target, in_size,"
+            " out_size, duration, seconds, finished, width, height, fps, label)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (job_id, preset_full, "x", "h264", "av1", 1000, 550, 60.0, 30.0,
+             time.time(), 1920, 1080, 24.0, "1080p"))
+        self.conn.commit()
+
+    def test_dice_cuantas_muestras_habia_para_poder_preguntar(self):
+        jobs.edit_preset("AV1 Prueba", quality=30)        # crea la copia
+        self._stat("Importados/AV1 Prueba (editado)", 1)
+        res, err = jobs.edit_preset("Importados/AV1 Prueba (editado)", quality=28)
+        self.assertIsNone(err)
+        self.assertEqual(res["samples"], 1)               # medidas de antes del cambio
+        # una copia nueva de la GUI no arrastra medidas
+        res, _ = jobs.edit_preset("H265 Prueba", quality=22)
+        self.assertEqual(res["samples"], 0)
+
+    def test_borrar_muestras_solo_de_ese_perfil(self):
+        self._stat("My Presets/AV1 Prueba", 1)
+        self._stat("Importados/Otro", 2)
+        self.assertEqual(jobs.clear_preset_stats("My Presets/AV1 Prueba"), 1)
+        self.assertEqual(jobs.count_preset_stats("My Presets/AV1 Prueba"), 0)
+        self.assertEqual(jobs.count_preset_stats("Importados/Otro"), 1)
+        self.assertEqual(jobs.clear_preset_stats(""), 0)
+
+
+class TestCodecDelPerfil(Base):
+    """El codec de salida se saca del codificador del perfil, no de su nombre."""
+
+    def test_target_sale_del_codificador(self):
+        # un perfil de GPU llamado «prueba grafica» no dice su codec en el nombre
+        with mock.patch.object(jobs, "load_presets", return_value=[
+                {"full": "Importados/prueba grafica", "encoder": "nvenc_av1"}]):
+            self.assertEqual(jobs._preset_target("Importados/prueba grafica"), "av1")
+        with mock.patch.object(jobs, "load_presets", return_value=[]):
+            # sin el perfil a mano se sigue mirando el nombre (lo de siempre)
+            self.assertIsNone(jobs._preset_target("prueba grafica"))
+            self.assertEqual(jobs._preset_target("My Presets/AV1 Pelis"), "av1")
+
+
+class TestAvisoConComprobaciones(Base):
+    """El aviso de fin lleva la misma lista de comprobaciones que la web."""
+
+    CHECKS = [
+        {"key": "file", "label": "Fichero generado", "ok": True, "detail": "1,2 GB"},
+        {"key": "probe", "label": "ffprobe", "ok": True, "detail": "cabecera legible"},
+        {"key": "vstream", "label": "Pista de vídeo", "ok": True, "detail": "av1 1920x1080"},
+        {"key": "codec", "label": "Codec esperado (av1)", "ok": True, "detail": "av1"},
+        {"key": "duration", "label": "Duración", "ok": False, "detail": "45 min → 44 min"},
+    ]
+
+    def test_todas_las_lineas_y_el_recuento(self):
+        jid = self.add_job("Peli.mkv", status="done", size=2048)
+        txt = jobs._done_message(self.job(jid), 1024, False, self.CHECKS)
+        self.assertIn("Conversión terminada, revisar", txt)
+        self.assertIn("· revisar (4/5)", txt)
+        self.assertIn("✓ Fichero generado — 1,2 GB", txt)
+        self.assertIn("✓ ffprobe — cabecera legible", txt)
+        self.assertIn("✓ Pista de vídeo — av1 1920x1080", txt)
+        self.assertIn("✗ Duración — 45 min → 44 min", txt)
+        # el codec ya va en la etiqueta: no se repite como detalle
+        self.assertIn("✓ Codec esperado (av1)", txt)
+        self.assertNotIn("Codec esperado (av1) — ", txt)
+
+    def test_verificado_a_secas_cuando_todo_pasa(self):
+        jid = self.add_job("Otra.mkv", status="done", size=2048)
+        txt = jobs._done_message(self.job(jid), 1024, True, self.CHECKS[:2])
+        self.assertIn("· verificado (2/2)", txt)
+
+    def test_nombre_escapado(self):
+        jid = self.add_job("Río & <cosas>.mkv", status="done", size=2048)
+        txt = jobs._done_message(self.job(jid), 1024, True, [])
+        self.assertIn("Río &amp; &lt;cosas&gt;.mkv", txt)
+        self.assertNotIn("<cosas>", txt)
+
+
+class TestIdiomaDelServidor(Base):
+    """Con el idioma en automático, los mensajes siguen al navegador."""
+
+    def test_accept_language_cuando_ajustes_esta_en_automatico(self):
+        settings.update({"lang": ""})
+        jobs.set_request_lang("en-GB,en;q=0.9,es;q=0.8")
+        self.assertEqual(jobs._T("hola", "hello"), "hello")
+        jobs.set_request_lang("es-ES,es;q=0.9,en;q=0.5")
+        self.assertEqual(jobs._T("hola", "hello"), "hola")
+        jobs.set_request_lang("")
+        self.assertEqual(jobs._T("hola", "hello"), "hola")     # sin cabecera, español
+
+    def test_el_idioma_fijo_de_ajustes_manda(self):
+        settings.update({"lang": "es"})
+        jobs.set_request_lang("en-US")
+        self.assertEqual(jobs._T("hola", "hello"), "hola")
+        settings.update({"lang": "en"})
+        jobs.set_request_lang("es-ES")
+        self.assertEqual(jobs._T("hola", "hello"), "hello")
+
+    def test_los_errores_de_la_prueba_salen_traducidos(self):
+        settings.update({"lang": ""})
+        jobs.set_request_lang("en-US")
+        jobs._BENCH_PREP["v"] = {"phase": "download", "finished": False}
+        try:
+            with mock.patch.object(jobs, "load_presets",
+                                   return_value=[{"full": PRESET, "name": "x"}]):
+                with self.assertRaises(ValueError) as ctx:
+                    jobs.start_benchmark("local", PRESET, ["h264"])
+        finally:
+            jobs._BENCH_PREP["v"] = None
+            jobs.set_request_lang("")
+        self.assertIn("already running", str(ctx.exception))
+
+
+class TestPreparadoEnSegundoPlano(Base):
+    """La prueba de velocidad vuelve en seguida y va contando lo que descarga."""
+
+    def test_vuelve_ya_y_ensena_el_avance(self):
+        clip = self.write(os.path.join(OUT, ".benchmark", "clip.mp4"), b"x" * 4096)
+        sigue = threading.Event()
+        llamadas = []
+
+        def lento(url, urls=None, progress=None):
+            llamadas.append(url)
+            if progress:
+                progress(5_000_000, 20_000_000)
+            sigue.wait(3)
+            return clip
+
+        with mock.patch.object(jobs, "ensure_bench_clip", lento), \
+             mock.patch.object(jobs, "_probe_duration", lambda p: 30.0), \
+             mock.patch.object(jobs, "bench_urls",
+                               lambda codec="h264": ["http://x/a-720p.mp4",
+                                                     "http://x/b-1080p.mp4"]):
+            ids = jobs.start_benchmark("local", PRESET, ["h264"])
+            self.assertEqual(ids, [])                    # no espera a descargar
+            for _ in range(40):                          # deja que arranque el hilo
+                if (jobs.bench_preparing() or {}).get("phase") == "download":
+                    break
+                time.sleep(0.05)
+            prep = jobs.bench_preparing()
+            self.assertIsNotNone(prep)
+            self.assertFalse(prep.get("finished"))
+            self.assertEqual(prep.get("phase"), "download")
+            self.assertEqual(prep.get("bytes"), 5_000_000)
+            self.assertEqual(prep.get("total"), 2)
+            self.assertEqual(prep.get("index"), 1)
+            self.assertEqual(prep.get("label"), "720p")
+            sigue.set()
+            for _ in range(80):
+                if (jobs.bench_preparing() or {}).get("finished"):
+                    break
+                time.sleep(0.05)
+        fin = jobs.bench_preparing()
+        self.assertTrue(fin.get("finished"), fin)
+        self.assertEqual(fin.get("phase"), "done")
+        self.assertEqual(len(fin.get("ids") or []), 2)
+        self.assertEqual(len(llamadas), 2)
+        jobs._BENCH_PREP["v"] = None
+
+
+class TestSsimEnElAviso(Base):
+    """La calidad entra en el mismo mensaje de «conversión terminada»."""
+
+    def test_linea_de_calidad_y_umbral(self):
+        settings.update({"ssim_min": 0.95})
+        self.assertIn("Calidad (SSIM) 0.9871", jobs._linea_ssim(0.9871))
+        self.assertNotIn("⚠", jobs._linea_ssim(0.9871))
+        bajo = jobs._linea_ssim(0.9)
+        self.assertIn("0.9000", bajo)
+        self.assertIn("umbral 0.95", bajo)
+        self.assertEqual(jobs._linea_ssim(None), "")
+
+    def test_al_guardar_el_ssim_se_edita_el_aviso(self):
+        settings.update({"ssim_min": 0.95})
+        jid = self.add_job("Peli.mkv", status="done", out_size=1024,
+                           verify_ok=1, verify="[]", tg_msg_id=555,
+                           started=time.time() - 120, finished=time.time())
+        enviados = []
+        with mock.patch.object(jobs, "edit_msg",
+                               lambda mid, txt: enviados.append((mid, txt)) or (True, None)):
+            jobs.save_ssim(jid, 0.9871)
+        self.assertEqual(len(enviados), 1)
+        mid, texto = enviados[0]
+        self.assertEqual(mid, 555)
+        self.assertIn("Conversión terminada", texto)
+        self.assertIn("Peli.mkv", texto)
+        self.assertIn("Calidad (SSIM) 0.9871", texto)
+
+    def test_sin_mensaje_guardado_no_se_edita_nada(self):
+        jid = self.add_job("Otra.mkv", status="done", out_size=1024)
+        with mock.patch.object(jobs, "edit_msg", lambda mid, txt: enviados.append(1)):
+            enviados = []
+            jobs.save_ssim(jid, 0.99)
+        self.assertEqual(enviados, [])
+        self.assertAlmostEqual(self.job(jid)["ssim"], 0.99, places=4)
+
+    def test_el_aviso_de_fin_guarda_su_id(self):
+        settings.update({"notify_done": True})
+        jid = self.add_job("Tercera.mkv", status="done")
+        with mock.patch.object(jobs, "notify_msg", lambda txt: (777, None)):
+            self.assertEqual(jobs._notify_done_msg(self.job(jid), "hola"), 777)
+        settings.update({"notify_done": False})
+        with mock.patch.object(jobs, "notify_msg", lambda txt: (888, None)):
+            self.assertIsNone(jobs._notify_done_msg(self.job(jid), "hola"))
+
+
+class TestTiempoDeLosRemotos(Base):
+    """El reloj de un trabajo remoto empieza cuando convierte, no al reclamarlo."""
+
+    def test_started_se_marca_con_el_primer_progreso(self):
+        job = self.add_job("remoto.mkv", status="queued", worker="pcsamuel")
+        with mock.patch.object(jobs, "_build_cmd",
+                               return_value=(["true"], "/tmp/o.mkv", "")):
+            res = jobs.claim("pcsamuel")
+        self.assertEqual(res["job_id"], job)
+        # reclamado no es lo mismo que convertiendo: aún no hay tiempo
+        self.assertIsNone(self.job(job)["started"])
+        self.assertIsNotNone(self.job(job)["claimed_at"])
+        jobs.worker_progress(job, pct=1.5)
+        primero = self.job(job)["started"]
+        self.assertIsNotNone(primero)
+        time.sleep(0.05)
+        jobs.worker_progress(job, pct=2.0)
+        self.assertAlmostEqual(self.job(job)["started"], primero, places=3)
+
+
+class TestPruebasDeVelocidad(Base):
+    """H.264 y H.265 se miden igual: sus URLs, tres resoluciones por codec."""
+
+    def _stat(self, job_id, preset_full, src, in_size=1000, out_size=550):
+        self.conn.execute(
+            "INSERT INTO stats (job_id, preset_full, preset_name, src, target, in_size,"
+            " out_size, duration, seconds, finished, worker, width, height, fps, label)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (job_id, preset_full, "x", src, "av1", in_size, out_size, 60.0, 30.0,
+             time.time(), "local", 1920, 1080, 24.0, "1080p"))
+        self.conn.commit()
+
+    def test_no_permite_dos_pruebas_a_la_vez(self):
+        with mock.patch.object(jobs, "load_presets",
+                               return_value=[{"full": PRESET, "name": "AV1 Prueba"}]):
+            jobs._BENCH_PREP["v"] = {"phase": "download", "finished": False}
+            try:
+                with self.assertRaises(ValueError):
+                    jobs.start_benchmark("local", PRESET, ["h264"])
+            finally:
+                jobs._BENCH_PREP["v"] = None
+            # y con un trabajo de prueba en la cola, tampoco
+            self.add_job("prueba.mkv", status="queued", kind="bench")
+            with self.assertRaises(ValueError):
+                jobs.start_benchmark("local", PRESET, ["h264"])
+
+    def test_cada_codec_usa_su_lista_de_urls(self):
+        h264, h265 = jobs.bench_urls("h264"), jobs.bench_urls("h265")
+        self.assertEqual(len(h264), 3)
+        self.assertEqual(len(h265), 3)
+        self.assertNotEqual(h264, h265)
+        # los dos primeros son HEVC de test-videos.co.uk; el 4K, el del espejo
+        # de Jellyfin (su ruta no lleva «h265», lleva «HEVC»)
+        self.assertTrue(all("h265" in u for u in h265[:2]))
+        self.assertIn("HEVC", h265[2])
+        # vacío en los ajustes = las de fábrica, no una lista vacía
+        settings.update({"bench_urls_h265": ""})
+        self.assertEqual(jobs.bench_urls("h265"), h265)
+
+    def test_tres_pruebas_por_codec_y_borra_las_anteriores(self):
+        clip = self.write(os.path.join(OUT, ".benchmark", "clip.mp4"), b"0" * 5000)
+        viejo = self.add_job("viejo.mkv", status="done", kind="bench", worker="pcsamuel")
+        # muestra vieja de la MISMA máquina y perfil: se reemplaza
+        self.conn.execute("INSERT INTO stats (job_id, preset_full, src, target, in_size,"
+                          " out_size, duration, seconds, finished, worker, label)"
+                          " VALUES (?, ?, 'h264', 'av1', 1, 1, 1, 1, 1, 'pcsamuel', '720p')",
+                          (viejo, PRESET))
+        # y otra de otra máquina: se conserva
+        self.conn.execute("INSERT INTO stats (job_id, preset_full, src, target, in_size,"
+                          " out_size, duration, seconds, finished, worker, label)"
+                          " VALUES (999, ?, 'h264', 'av1', 1, 1, 1, 1, 1, 'nas', '720p')",
+                          (PRESET,))
+        self.conn.commit()
+        with mock.patch.object(jobs, "load_presets",
+                               return_value=[{"full": PRESET, "name": "AV1 Prueba"}]), \
+             mock.patch.object(jobs, "ensure_bench_clip", return_value=clip), \
+             mock.patch.object(jobs, "_probe_duration", return_value=10.0):
+            ids = jobs.start_benchmark("pcsamuel", PRESET, ["h264", "h265"], wait=True)
+        self.assertEqual(len(ids), 6)                       # 3 resoluciones × 2 codecs
+        filas = [dict(r) for r in self.conn.execute(
+            "SELECT * FROM jobs WHERE kind = 'bench' AND worker = 'pcsamuel'")]
+        self.assertEqual({f["worker"] for f in filas}, {"pcsamuel"})
+        self.assertEqual({f["name"].rsplit("(", 1)[-1].rstrip(")") for f in filas},
+                         {"H.264", "H.265"})
+        self.assertEqual({f["rel"].rsplit("-", 1)[-1] for f in filas},
+                         {"720p", "1080p", "4K"})
+        self.assertEqual(len([f for f in filas if "H.265" in f["name"]]), 3)
+        # las pruebas anteriores y sus medidas no se acumulan
+        self.assertIsNone(self.conn.execute(
+            "SELECT * FROM jobs WHERE kind = 'bench' AND id = ?", (viejo,)).fetchone())
+        self.assertIsNone(self.conn.execute(
+            "SELECT * FROM stats WHERE job_id = ?", (viejo,)).fetchone())
+        self.assertIsNotNone(self.conn.execute(
+            "SELECT * FROM stats WHERE job_id = 999").fetchone())
+
+    def test_la_tabla_de_rendimiento_separa_por_codec(self):
+        self._stat(1, "My Presets/" + PRESET, "h264", 1000, 550)
+        self._stat(2, "My Presets/" + PRESET, "h265", 1000, 750)
+        filas = [f for f in jobs.performance() if f["preset_full"] == "My Presets/" + PRESET]
+        self.assertEqual(len(filas), 2)          # una por codec, no mezcladas
+        self.assertEqual({f["src"] for f in filas}, {"h264", "h265"})
+        self.assertAlmostEqual(min(f["ratio"] for f in filas), 0.55, places=3)
+
+    def test_el_ratio_se_mide_por_codec_de_origen(self):
+        self._stat(1, "My Presets/" + PRESET, "h264", 1000, 550)     # 0,55
+        self._stat(2, "My Presets/" + PRESET, "h265", 1000, 750)     # 0,75
+        est = jobs.estimates(self.conn, "av1", "My Presets/" + PRESET, "local")
+        self.assertAlmostEqual(est["ratios"]["h264"], 0.55, places=3)
+        self.assertAlmostEqual(est["ratios"]["h265"], 0.75, places=3)
+        # manda la medida de ese codec, no el valor fijo de PAIR_RATIO (0,70)
+        self.assertAlmostEqual(jobs.ratio_for("h265", "av1", est["ratio"], est["ratios"]),
+                               0.75, places=3)
+        # sin medida de su codec y sin par en la tabla, no se inventa
+        self.assertIsNone(jobs.ratio_for("mpeg4", "av1", est["ratio"], est["ratios"]))
 
 
 if __name__ == "__main__":

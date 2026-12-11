@@ -111,6 +111,15 @@ MIGRATIONS = [
     ("stats", "in_width", "INTEGER"),
     ("stats", "in_height", "INTEGER"),
     ("jobs", "ssim_requested", "INTEGER"),
+    # pausa por Jellyfin en máquinas remotas: el servidor escribe la bandera y
+    # el agente congela su HandBrake al verla en el reporte de progreso
+    ("jobs", "pause_manual", "INTEGER DEFAULT 0"),
+    ("jobs", "pause_auto", "INTEGER DEFAULT 0"),
+    ("jobs", "pause_since", "REAL"),
+    ("jobs", "requeue_after_jf", "INTEGER DEFAULT 0"),
+    # id del mensaje de Telegram del aviso de fin, para editarlo y añadir el
+    # SSIM cuando termina el análisis
+    ("jobs", "tg_msg_id", "INTEGER"),
 ]
 
 

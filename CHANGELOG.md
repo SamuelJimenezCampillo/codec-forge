@@ -1,5 +1,97 @@
 # Cambios
 
+## 1.1.0 — 2026-12-11
+
+Mejoras sobre la 1.0: los perfiles se editan desde la web, las estimaciones se
+miden por codec de origen y con coste eléctrico, la pausa por Jellyfin alcanza a
+las máquinas remotas y el bot de Telegram contesta `/status` y `/sustituir`.
+
+### Perfiles de HandBrake
+
+- **Editar** un perfil desde la web: CRF (o CQ/ICQ) y velocidad, con el nombre
+  que HandBrake usa en ese codificador. Los perfiles de la GUI son de solo
+  lectura, así que editar uno guarda una copia en «Importados»; un perfil ya
+  importado se modifica en su sitio.
+- Rangos de calidad y valores de velocidad por familia de codificador (SVT-AV1,
+  x264/x265, NVENC, QSV, VCE, VideoToolbox, Media Foundation, VP8/VP9), con el
+  rango del formulario y validación en el servidor: rechaza fuera de rango, NaN,
+  infinito y el campo vacío (no se guarda un CRF 0).
+- Al guardar un perfil que ya tiene medidas se pregunta si borrarlas: solo se
+  borran las de ese perfil, el historial y los ficheros no se tocan.
+
+### Estimaciones
+
+- Pruebas de velocidad también con **H.265**: tres clips (720p, 1080p y 4K) por
+  cada codec de origen marcado, descargados y cortados a 30 s.
+- La preparación de la prueba se ve en la web —qué vídeo va, cuánto lleva
+  descargado y la cola— en vez de dejar la pantalla en blanco esperando.
+- El ratio se mide **por codec de origen** (H.264, H.265, AV1) y deja de tirar de
+  la constante para el H.265 medido.
+- Una sola tanda de pruebas por máquina a la vez: dos a la vez se borraban los
+  trabajos y dejaban un HandBrake huérfano.
+- La velocidad sale de ese perfil en esa máquina antes que de la media de la
+  máquina. El reloj de un trabajo remoto empieza con el primer reporte de
+  progreso y termina cuando el agente avisa, no cuando el fichero se ve por NFS.
+- Tabla «Rendimiento medido»: columna **Origen**, una fila por codec de origen,
+  cuatro filas visibles con scroll y cabecera fija.
+- **Coste eléctrico**: precio del kWh y vatios por máquina en Ajustes; coste
+  estimado de lo encolado y coste real de lo que corre o terminó, por trabajo,
+  carpeta y total. Sin precio o sin vatios de esa máquina no se inventa cifra.
+- El ahorro de Pendientes **suma lo medido** y dice cuántos ficheros quedan
+  fuera (`119/130`, asterisco en la comparativa y motivo en la burbuja): un AVI
+  XviD ya no deja la carpeta entera en «sin datos».
+
+### Varias máquinas y Jellyfin
+
+- La pausa automática por Jellyfin alcanza también los encodes de **otras
+  máquinas**: el servidor escribe la bandera, el agente congela su HandBrake al
+  verla y se reanuda solo al terminar Jellyfin.
+- El modo «devolver a la cola» reencola los trabajos remotos con las banderas
+  limpias (sin bucle de cancelar/reclamar) y no se entrega trabajo nuevo
+  mientras Jellyfin transcode.
+- Una pausa manual no se reanuda sola, y no se deja reanudar mientras Jellyfin
+  siga transcodificando.
+
+### Avisos y bot de Telegram
+
+- El aviso de fin lleva **la misma lista de comprobaciones que la web**, una por
+  línea con ✓/✗ y su detalle.
+- La calidad (**SSIM**) se añade al mismo mensaje cuando termina el análisis,
+  editándolo, en vez de mandar otro aparte.
+- Comandos nuevos del bot: **`/status`** (`/estado`, `/cola`), con lo que se está
+  convirtiendo, el progreso, el tiempo que queda y la cola; **`/sustituir`**, con
+  selección de 5 en 5, confirmación con la lista exacta de ficheros y ejecución;
+  y `/ayuda`. Se registran con `setMyCommands` al arrancar para que el cliente
+  los autocomplete.
+- «Probar aviso» se muda a **Ajustes → Avisos**, en su fila de Telegram, que dice
+  si el bot está configurado o qué falta.
+
+### Interfaz
+
+- «Subcarpetas» pasa a **«Ficheros de subcarpetas»** y solo aparece en Biblioteca.
+- «Seleccionar todo» de la cola, en su propia fila y alineado con las casillas de
+  las tarjetas; se oculta cuando no hay trabajos.
+- Pendientes: columna de coste cuando hay precio y vatios, y aviso de ahorro
+  parcial por carpeta.
+- Los mensajes de error del servidor salen en el **idioma de la interfaz**
+  (`Accept-Language` + `contextvars`), no en el de fábrica.
+- README con índice al principio.
+
+### Arreglos
+
+- Deshacer una sustitución devuelve la conversión a **su** ruta de salida: si
+  cambiaba la extensión, el trabajo se quedaba sin fichero y ya no se podía
+  volver a sustituir.
+- El dry-run de la sustitución no crea carpetas en `_Originales` con solo mirar
+  la lista.
+- Un perfil con codificador de tarjeta (`nvenc_av1`) cuenta para su codec de
+  destino: antes la muestra se guardaba sin destino y no estimaba nada.
+- La biblioteca se refresca al deshacer una sustitución (antes seguía enseñando
+  el fichero sustituido hasta el siguiente escaneo).
+- Al deshacer, la conversión vuelve a `Convertidos` con el dueño de
+  `FILE_UID`/`FILE_GID`: son dos montajes del mismo NFS y el fichero se quedaba
+  de root.
+
 ## 1.0.0 — 2026-12-10
 
 Primera versión publicada. Todo lo que hay debajo es lo que entra en la 1.0.

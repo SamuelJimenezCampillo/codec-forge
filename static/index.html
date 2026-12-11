@@ -23,9 +23,10 @@
       <button class="tab" id="tab-settings" data-i18n="tab.settings">Ajustes</button>
     </nav>
     <input id="search" type="search" data-i18n-placeholder="search" placeholder="Buscar por nombre…" autocomplete="off">
-    <label class="dim small" style="display:flex;align-items:center;gap:6px;cursor:pointer"
-           data-i18n-title="recursive.title" title="Lista también los ficheros de todas las subcarpetas; las carpetas siguen visibles para navegar">
-      <input type="checkbox" id="recursive"> <span data-i18n="recursive">Subcarpetas</span>
+    <label class="dim small" id="reclabel" style="display:flex;align-items:center;gap:6px;cursor:pointer"
+           data-i18n-title="recursive.title"
+           title="Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.">
+      <input type="checkbox" id="recursive"> <span data-i18n="recursive">Ficheros de subcarpetas</span>
     </label>
     <a id="export" class="btn ghost" href="/api/export">CSV</a>
     <button id="presetsbtn" class="btn ghost" data-i18n="presets.button">Perfiles</button>
@@ -96,13 +97,6 @@
       <h2 data-i18n="queue.title">Cola de conversión</h2>
       <p class="dim" id="queueinfo" data-i18n="queue.subtitle">Los trabajos se ejecutan de uno en uno.</p>
     </div>
-    <div class="actions">
-      <label class="dim small" style="display:flex;align-items:center;gap:6px;cursor:pointer"
-             data-i18n-title="queue.selectall.title" title="Marcar o desmarcar todos los trabajos de la lista">
-        <input type="checkbox" id="jobselectall"> <span data-i18n="queue.selectall">Seleccionar todo</span>
-      </label>
-      <button class="btn ghost" id="testnotify" data-i18n="queue.test">Probar aviso</button>
-    </div>
   </div>
   <div class="queuebars" id="queuebars" hidden>
     <div class="jobselbar" id="jobselbar" hidden>
@@ -115,6 +109,12 @@
       <div class="replacebar-fill" id="replacebar-fill"></div>
       <span id="replacebar-text"></span>
     </div>
+  </div>
+  <div class="joball" id="joball" hidden>
+    <label class="jpickall" data-i18n-title="queue.selectall.title"
+           title="Marcar o desmarcar todos los trabajos de la lista">
+      <input type="checkbox" id="jobselectall"> <span data-i18n="queue.selectall">Seleccionar todo</span>
+    </label>
   </div>
   <div id="jobs" class="jobs"></div>
   <div class="empty" id="jobsempty" hidden data-i18n="queue.empty">No hay conversiones en la cola.</div>
@@ -155,7 +155,7 @@
       <b data-i18n="presets.title">Perfiles de HandBrake</b>
       <button class="btn tiny ghost" id="presetsclose" data-i18n="close">Cerrar</button>
     </div>
-    <p class="dim small" data-i18n="presets.help">Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original.</p>
+    <p class="dim small" data-i18n="presets.help">Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con Editar cambias el CRF y la velocidad de un perfil; si es de la GUI, se guarda una copia en «Importados».</p>
     <div class="modalactions">
       <label class="btn tiny" for="presetsfile" data-i18n="presets.import">Importar presets.json…</label>
       <input type="file" id="presetsfile" accept=".json,application/json" hidden multiple>
