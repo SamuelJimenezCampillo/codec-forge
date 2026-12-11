@@ -1938,11 +1938,16 @@ async function benchTick(worker, presetNombre) {
 async function syncBench() {
   let st = {};
   try { st = await (await fetch("/api/benchmark/status")).json(); } catch (e) { return; }
+  if (!$("#benchprog")) return;
   const activos = (st.items || []).filter((x) => ["queued", "running"].includes(x.status));
-  const preparando = st.preparing && !st.preparing.finished;
-  if ((!activos.length && !preparando) || !$("#benchprog")) return;
+  const prep = st.preparing || {};
+  // mientras se descargan los clips todavía no hay trabajos: la máquina la dice
+  // la preparación (usar activos[0] a ciegas reventaba con la lista vacía)
+  const worker = activos.length ? (activos[0].worker || "local")
+    : (!prep.finished && prep.worker) ? prep.worker : null;
+  if (!worker) return;
   clearTimeout(benchTimer);
-  benchTick(activos[0].worker || "local", null);
+  benchTick(worker, null);
 }
 
 document.addEventListener("click", (e) => {
