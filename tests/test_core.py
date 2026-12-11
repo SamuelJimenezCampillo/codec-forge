@@ -246,6 +246,32 @@ class TestCola(Base):
 
 
 class TestBenchmark(Base):
+    def test_un_ffmpeg_colgado_no_deja_la_prueba_en_marcha(self):
+        """Con Popen el timeout hay que mirarlo a mano: si no, un ffmpeg que se
+        queda esperando del servidor deja `_BENCH_PREP` sin terminar para
+        siempre y no se puede lanzar otra prueba hasta reiniciar."""
+        class Colgado:
+            returncode = None
+            killed = False
+
+            def poll(self):
+                return None
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        falso = Colgado()
+        destino = os.path.join(os.environ["OUTPUT_ROOT"], "clip-colgado.mp4")
+        with mock.patch.object(jobs.subprocess, "Popen", lambda *a, **k: falso):
+            with self.assertRaises(TimeoutError):
+                jobs._fetch_cut("http://x/a.mp4", destino, limit=0.2)
+        self.assertTrue(falso.killed, "hay que matar el ffmpeg colgado")
+        self.assertFalse(os.path.exists(destino))
+
     def test_prueba_por_resolucion_sin_entrar_en_la_cola(self):
         clip = os.path.join(os.environ["OUTPUT_ROOT"], "clip-de-prueba.mp4")
         with open(clip, "wb") as fh:
