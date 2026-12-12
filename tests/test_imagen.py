@@ -63,7 +63,8 @@ class TestEtiquetasOCI(unittest.TestCase):
         self.assertRegex(m.group(1), r"^\d+\.\d+\.\d+$")
 
     def test_los_compose_de_construccion_pasan_la_version(self):
-        for fichero in ("docker-compose.yaml", "docker-compose.quickstart.yml"):
+        """Los compose que construyen la imagen (no los que bajan la publicada)."""
+        for fichero in ("docker-compose.example.yml", "docker-compose.quickstart.yml"):
             texto = leer(fichero)
             self.assertIn("VERSION: ${VERSION:-dev}", texto, fichero)
 
