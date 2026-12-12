@@ -1,7 +1,25 @@
 # Agente de conversión (segunda máquina). No abre puertos: solo hace peticiones
 # salientes al servidor. Necesita la biblioteca montada en /media (lectura) y la
 # carpeta de salida en /output (escritura), igual que en el servidor.
-FROM python:3.12-slim
+
+# Igual que en el Dockerfile de la app: la base se nombra una vez y queda escrita
+# en las etiquetas OCI.
+ARG BASE_IMAGE=python:3.12-slim
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
+
+# Versión del agente (la misma que la app: se construyen del mismo tag).
+ARG VERSION=dev
+
+LABEL org.opencontainers.image.title="Codec Forge · agente" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/SamuelJimenezCampillo/codec-forge" \
+      org.opencontainers.image.url="https://github.com/SamuelJimenezCampillo/codec-forge" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.description="Agente de conversión de Codec Forge: convierte en otra máquina la cola del servidor" \
+      org.opencontainers.image.documentation="https://github.com/SamuelJimenezCampillo/codec-forge#readme" \
+      org.opencontainers.image.authors="Samuel Jiménez" \
+      org.opencontainers.image.base.name="${BASE_IMAGE}"
 
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
     WORKER_POLL=10 \
@@ -19,3 +37,9 @@ VOLUME ["/media", "/output", "/data"]
 
 ENTRYPOINT ["tini", "--"]
 CMD ["python3", "/app/worker.py"]
+
+# Cuándo y desde qué commit, al final para no romper la caché del resto.
+ARG BUILD_DATE
+ARG VCS_REF
+LABEL org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.revision="${VCS_REF}"
