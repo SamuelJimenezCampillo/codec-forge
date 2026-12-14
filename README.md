@@ -926,6 +926,25 @@ Tres detalles que cuestan tiempo si no se saben:
 Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
 (`gpus: all` con NVIDIA, o `/dev/dri` con Intel).
 
+### Qué codificadores tiene cada máquina <a id="codificadores-por-maquina"></a>
+
+Cada máquina dice qué codificadores de vídeo ofrece su HandBrake (los de
+`HandBrakeCLI --help`: sin la tarjeta o su driver, QSV, NVENC o VCE ni
+aparecen). Con eso:
+
+- **No se puede encolar** un perfil en una máquina que no tiene su codificador
+  (un perfil QSV en un equipo sin Intel QuickSync): el aviso dice qué máquinas
+  sí lo tienen. Lo mismo al cambiar la máquina de un trabajo en cola.
+- **Al repartir**, una máquina no coge un trabajo que no puede hacer: se queda en
+  cola con el motivo en vez de fallar en el acto con un «error 3» de HandBrake.
+- Si aun así falla (un driver roto), el error dice qué codificador falta.
+- En el **creador de perfiles** cada codificador indica en qué máquinas está, y
+  **Probar** avisa si este servidor no lo tiene en vez de intentarlo.
+
+Los agentes anteriores a esta versión no informan de sus codificadores: se les
+deja intentarlo, como antes. La lista se refresca cada hora (cambiar de tarjeta o
+de driver no exige reiniciar).
+
 ## Copia de seguridad y actualización <a id="copia-de-seguridad"></a>
 
 Todo el estado vive en `data/` (la base `library.db` con la biblioteca escaneada,

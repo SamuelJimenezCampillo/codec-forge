@@ -120,6 +120,8 @@ MIGRATIONS = [
     # id del mensaje de Telegram del aviso de fin, para editarlo y añadir el
     # SSIM cuando termina el análisis
     ("jobs", "tg_msg_id", "INTEGER"),
+    # codificadores de vídeo que ofrece el HandBrake de cada máquina (JSON)
+    ("workers", "encoders", "TEXT"),
 ]
 
 

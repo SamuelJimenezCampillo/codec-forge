@@ -1035,6 +1035,7 @@ def creator_options():
     for enc, diez in CREATOR_ENCODERS.items():
         lo, hi = quality_range(enc)
         encs.append({"encoder": enc, "ten_bit": diez, "codec": _encoder_codec(enc),
+                     "machines": machines_with(enc),
                      "quality_min": lo, "quality_max": hi, "quality_name": quality_name(enc),
                      "speeds": speed_choices(enc)})
     return {"encoders": encs, "resolutions": list(CREATOR_RESOLUTIONS),
@@ -1238,6 +1239,15 @@ def test_preset(base_full, fields, seconds=5):
     nodo, err = build_preset(base_full, fields)
     if err:
         return {"ok": False, "detail": err, "log": ""}
+    aqui = local_encoders()
+    enc = (nodo.get("VideoEncoder") or "").lower()
+    if aqui is not None and enc not in aqui:
+        otras = [m for m in machines_with(enc) if m != LOCAL_WORKER]
+        return {"ok": False, "log": "", "detail": _T(
+            f"este servidor no tiene el codificador {enc}, así que aquí no se puede probar"
+            + (f"; lo tienen: {', '.join(otras)}" if otras else "; ninguna máquina conectada lo tiene"),
+            f"this server does not have the {enc} encoder, so it can't be tested here"
+            + (f"; available on: {', '.join(otras)}" if otras else "; no connected machine has it"))}
     tmpdir = tempfile.mkdtemp(prefix="cf-prueba-")
     try:
         src = os.path.join(tmpdir, "muestra.mkv")
@@ -1464,13 +1474,31 @@ def _update(conn, job_id, **fields):
 LOCAL_WORKER = "local"
 
 
+def _first_doable(conn, worker):
+    """Primer trabajo en cola de esa máquina que su HandBrake puede hacer.
+
+    Los que necesitan un codificador que la máquina no tiene (un perfil QSV en
+    un equipo sin QSV) se saltan y se quedan en cola con el motivo, en vez de
+    entregarse y fallar al instante con un «error 3» que no explica nada.
+    """
+    tiene = machine_encoders(worker)
+    rows = conn.execute(
+        "SELECT * FROM jobs WHERE status = 'queued' AND COALESCE(worker, ?) = ?"
+        " ORDER BY COALESCE(priority, id), id", (LOCAL_WORKER, worker)).fetchall()
+    for row in rows:
+        job = dict(row)
+        enc = preset_encoder(job.get("preset_full") or "")
+        if tiene is None or not enc or enc in tiene:
+            return job
+        motivo = "⏸ " + (encoder_problem(worker, job.get("preset_full") or "") or "")
+        if job.get("message") != motivo[:250]:
+            _update(conn, job["id"], message=motivo[:250])
+            conn.commit()
+    return None
+
+
 def _next_queued(conn):
-    row = conn.execute(
-        "SELECT * FROM jobs WHERE status = 'queued' "
-        "AND COALESCE(worker, ?) = ? ORDER BY COALESCE(priority, id), id LIMIT 1",
-        (LOCAL_WORKER, LOCAL_WORKER)
-    ).fetchone()
-    return dict(row) if row else None
+    return _first_doable(conn, LOCAL_WORKER)
 
 
 def _unique_output(rel, ext):
@@ -2014,9 +2042,10 @@ def preview_tracks(path, preset_full):
     return res
 
 
-def preview_many(paths, preset_full, limit=10):
+def preview_many(paths, preset_full, limit=10, worker=None):
     """Previsualización de varios ficheros (los primeros `limit`: ffprobe no es gratis)."""
     out = []
+    problema = encoder_problem(worker or LOCAL_WORKER, preset_full)
     for path in paths[:limit]:
         if not path.startswith(LIBRARY_ROOT + "/"):
             continue
@@ -2029,7 +2058,7 @@ def preview_many(paths, preset_full, limit=10):
             item.update(audio_in=0, audio_out=[], subs_in=0, subs_out=[], note="",
                         warnings=[f"{type(e).__name__}: {e}"[:200]])
         out.append(item)
-    return {"items": out, "unchecked": max(0, len(paths) - limit)}
+    return {"items": out, "unchecked": max(0, len(paths) - limit), "machine_problem": problema}
 
 
 # ISO 639-1 -> 639-2/B: HandBrake compara con los códigos B, así que una pista
@@ -2902,8 +2931,10 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 message="cancelado por el usuario", log="\n".join(log_lines[-15:]))
         _drop_outputs(out_base)
     else:
+        motivo = encoder_problem(job.get("worker") or LOCAL_WORKER, job.get("preset_full") or "")
         _update(conn, job["id"], status="error", finished=fin, paused_sec=pausado,
-                message=f"HandBrake salió con código {rc}",
+                message=(f"HandBrake salió con código {rc}: {motivo}" if motivo
+                         else f"HandBrake salió con código {rc}")[:250],
                 log="\n".join(log_lines[-25:]))
         notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
                                  f"código {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}",
@@ -3071,6 +3102,9 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     if preset not in presets:
         raise ValueError(_T("perfil desconocido", "unknown profile"))
     leaf = presets[preset]["name"]
+    problema = encoder_problem(worker or LOCAL_WORKER, preset)
+    if problema:
+        raise ValueError(problema)
 
     conn = db.connect()
     created = []
@@ -4369,7 +4403,93 @@ def undo_replace(job_id):
 
 
 # ---------------------------------------------------------------- máquinas (workers)
-def touch_worker(name, host="", version="", job_id=None, reports_jobs=False):
+def parse_encoders(help_text):
+    """Codificadores de vídeo que ofrece HandBrakeCLI en esta máquina (de su --help).
+
+    HandBrake solo lista los que puede usar aquí: sin la tarjeta (o sin su
+    driver) QSV, NVENC o VCE ni aparecen. Devuelve una lista en minúsculas, o
+    None si el texto no trae la sección (versión rara o error).
+    """
+    out, dentro = [], False
+    for linea in (help_text or "").splitlines():
+        t = linea.strip()
+        if t.startswith("-e, --encoder"):
+            dentro = True
+            continue
+        if dentro:
+            if t.startswith("-") or not t:
+                break
+            out.append(t.split()[0].lower())
+    return out or None
+
+
+_local_encoders = {"t": 0.0, "list": None}
+
+
+def local_encoders(max_age=3600):
+    """Codificadores de este servidor (se miran una vez por hora)."""
+    if _local_encoders["list"] is None or time.time() - _local_encoders["t"] > max_age:
+        try:
+            r = subprocess.run([HANDBRAKE, "--help"], capture_output=True, text=True, timeout=30)
+            lista = parse_encoders((r.stdout or "") + (r.stderr or ""))
+        except (OSError, subprocess.TimeoutExpired):
+            lista = None
+        _local_encoders.update(t=time.time(), list=lista)
+    return _local_encoders["list"]
+
+
+def machine_encoders(worker):
+    """Codificadores de una máquina, o None si no se saben (agente antiguo, sin HandBrake…)."""
+    if (worker or LOCAL_WORKER) == LOCAL_WORKER:
+        return local_encoders()
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT encoders FROM workers WHERE name = ?", (worker,)).fetchone()
+    finally:
+        conn.close()
+    try:
+        lista = json.loads(row["encoders"]) if row and row["encoders"] else None
+    except (TypeError, ValueError):
+        lista = None
+    return [str(e).lower() for e in lista] if isinstance(lista, list) else None
+
+
+def preset_encoder(preset_full):
+    """Codificador de vídeo de un perfil (minúsculas), o None."""
+    for p in load_presets():
+        if p["full"] == preset_full:
+            return (p.get("encoder") or "").lower() or None
+    return None
+
+
+def machines_with(encoder):
+    """Máquinas (por nombre) que tienen ese codificador. Las desconocidas no cuentan."""
+    nombres = [LOCAL_WORKER]
+    conn = db.connect()
+    try:
+        nombres += [r["name"] for r in conn.execute("SELECT name FROM workers ORDER BY name")
+                    if r["name"] != LOCAL_WORKER]
+    finally:
+        conn.close()
+    return [n for n in nombres if encoder in (machine_encoders(n) or [])]
+
+
+def encoder_problem(worker, preset_full):
+    """Texto del problema si esa máquina no puede usar el codificador del perfil; None si puede
+    (o si no se sabe: un agente antiguo no informa y se le deja intentarlo, como antes)."""
+    enc = preset_encoder(preset_full)
+    tiene = machine_encoders(worker)
+    if not enc or tiene is None or enc in tiene:
+        return None
+    quien = worker if (worker or LOCAL_WORKER) != LOCAL_WORKER else _T("este servidor", "this server")
+    otras = [m if m != LOCAL_WORKER else _T("este servidor", "this server") for m in machines_with(enc)]
+    donde = (_T(f"; lo tienen: {', '.join(otras)}", f"; available on: {', '.join(otras)}") if otras
+             else _T("; ninguna máquina lo tiene", "; no machine has it"))
+    return _T(f"{quien} no tiene el codificador {enc}{donde}",
+              f"{quien} does not have the {enc} encoder{donde}")
+
+
+def touch_worker(name, host="", version="", job_id=None, reports_jobs=False, encoders=None):
     """Marca la máquina como viva (se llama en cada petición del agente).
 
     Los agentes que informan de su trabajo en curso (versión 2 o superior)
@@ -4385,6 +4505,10 @@ def touch_worker(name, host="", version="", job_id=None, reports_jobs=False):
         " version=COALESCE(NULLIF(excluded.version,''), workers.version)",
         (name, host, time.time(), version),
     )
+    if isinstance(encoders, list):
+        # los agentes nuevos dicen qué codificadores tiene su HandBrake
+        conn.execute("UPDATE workers SET encoders = ? WHERE name = ?",
+                     (json.dumps(sorted({str(e).lower() for e in encoders})), name))
     conn.commit()
     if reports_jobs and job_id is None:
         rows = [dict(r) for r in conn.execute(
@@ -4414,13 +4538,18 @@ def workers_status():
                                             "progress": r["progress"]}
     conn.close()
     out = [{"name": LOCAL_WORKER, "label": "Esta máquina", "host": "",
-            "online": True, "current": cur.get(LOCAL_WORKER)}]
+            "online": True, "current": cur.get(LOCAL_WORKER),
+            "encoders": local_encoders()}]
     now = time.time()
     for w in rows:
         seen = w.get("last_seen") or 0
+        try:
+            encs = json.loads(w["encoders"]) if w.get("encoders") else None
+        except (TypeError, ValueError):
+            encs = None
         out.append({"name": w["name"], "label": w["name"], "host": w.get("host") or "",
                     "online": (now - seen) < 120, "seen": seen,
-                    "current": cur.get(w["name"])})
+                    "current": cur.get(w["name"]), "encoders": encs})
     return out
 
 
@@ -4434,11 +4563,10 @@ def claim(worker_name):
             return None
     conn = db.connect()
     try:
+        job = _first_doable(conn, worker_name)       # antes del bloqueo: puede escribir motivos
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT * FROM jobs WHERE status='queued' AND COALESCE(worker, ?) = ?"
-            " ORDER BY COALESCE(priority, id), id LIMIT 1", (LOCAL_WORKER, worker_name)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM jobs WHERE id = ? AND status = 'queued'",
+                           (job["id"],)).fetchone() if job else None
         if not row:
             conn.rollback()
             return None
@@ -4507,7 +4635,11 @@ def set_job_worker(job_id, worker):
         conocidas = {r["name"] for r in conn.execute("SELECT name FROM workers")} | {LOCAL_WORKER}
         if worker not in conocidas:
             return False, "máquina desconocida"
-        conn.execute("UPDATE jobs SET worker = ? WHERE id = ?", (worker, job_id))
+        preset = conn.execute("SELECT preset_full FROM jobs WHERE id = ?", (job_id,)).fetchone()[0]
+        problema = encoder_problem(worker, preset or "")
+        if problema:
+            return False, problema
+        conn.execute("UPDATE jobs SET worker = ?, message = NULL WHERE id = ?", (worker, job_id))
         conn.commit()
     finally:
         conn.close()

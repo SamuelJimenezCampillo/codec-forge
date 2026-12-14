@@ -565,6 +565,8 @@ $("#convert").addEventListener("click", async () => {
   try {
     toast(L("Comprobando las pistas de audio y subtítulos…", "Checking audio and subtitle tracks…"));
     const pv = await tracksPreview(paths);
+    // la máquina elegida no tiene el codificador del perfil: ni se pregunta
+    if (pv && pv.machine_problem) { toast(pv.machine_problem, "bad"); return; }
     // si la comprobación falla (sin ffprobe, red…) se encola como antes
     if (pv && (pv.items || []).length && !confirm(tracksPreviewText(pv, paths.length))) return;
     const r = await fetch("/api/jobs", {
@@ -2349,6 +2351,14 @@ function creatorAudioOf(p) {
   return "av_aac";
 }
 
+function creatorMachinesText(enc) {
+  if (!enc) return "";
+  const m = (enc.machines || []).map((x) => x === "local" ? L("este servidor", "this server") : x);
+  return m.length
+    ? L(`Disponible en: ${m.join(", ")}`, `Available on: ${m.join(", ")}`)
+    : `⚠ ${L("Ninguna máquina conectada tiene este codificador.", "No connected machine has this encoder.")}`;
+}
+
 function creatorForm(base, list, opts) {
   const sel = (id, pares, actual, extra = "") => `<select data-f="${id}" ${extra}>${pares.map(([v, t]) =>
     `<option value="${esc(v)}" ${String(v) === String(actual) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
@@ -2369,7 +2379,8 @@ function creatorForm(base, list, opts) {
     ${row(L("Nombre", "Name"), `<input data-f="name" type="text" value="${esc(state.presetCreate.name || base.name + L(" (mío)", " (mine)"))}">`)}
     <div class="pcsec">${L("Vídeo", "Video")}</div>
     ${row(L("Codificador", "Encoder"), sel("encoder", encPares, enc) +
-          ` <label class="pnode"><input type="checkbox" data-f="ten_bit"${diez ? " checked" : ""}${encOpt && !encOpt.ten_bit ? " disabled" : ""}> 10 bits</label>`,
+          ` <label class="pnode"><input type="checkbox" data-f="ten_bit"${diez ? " checked" : ""}${encOpt && !encOpt.ten_bit ? " disabled" : ""}> 10 bits</label>` +
+          `<div class="dim small" data-machines>${creatorMachinesText(encOpt)}</div>`,
           L("Los de tarjeta (NVENC, QSV, VCE) solo funcionan en máquinas con esa tarjeta.", "GPU encoders (NVENC, QSV, VCE) only work on machines with that card."))}
     ${row(L(`Calidad (${encOpt ? encOpt.quality_name : base.quality_name || "CRF"})`, `Quality (${encOpt ? encOpt.quality_name : base.quality_name || "CRF"})`),
           `<input data-f="quality" type="number" step="0.5" min="${qmin}" max="${qmax}" value="${Number(base.quality ?? Math.round(qmax / 2))}"> <span class="dim small">${qmin}–${qmax} · ${L("menor = mejor calidad y más peso", "lower = better quality, bigger file")}</span>`)}
@@ -2495,6 +2506,8 @@ $("#presetslist").addEventListener("change", (e) => {
       q.closest(".pleditrow").querySelector("span").textContent = `${L("Calidad", "Quality")} (${enc.quality_name})`;
     }
     if (ten) { ten.disabled = !!(enc && !enc.ten_bit); if (ten.disabled) ten.checked = false; }
+    const mq = box.querySelector("[data-machines]");
+    if (mq) mq.textContent = creatorMachinesText(enc);
     const sp = box.querySelector('[data-f="speed"]');
     if (enc && sp && enc.speeds.length) {
       const nuevo = document.createElement("select");
@@ -2638,6 +2651,7 @@ $("#presetslist").addEventListener("click", async (e) => {
 
 function openPresets(on) {
   $("#presetsmodal").hidden = !on;
+  state.creatorOpts = null;              // las máquinas (y sus codificadores) pueden haber cambiado
   if (on) renderPresetsList();
 }
 

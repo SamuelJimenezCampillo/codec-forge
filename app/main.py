@@ -333,6 +333,7 @@ class WorkerReq(BaseModel):
     host: str = ""
     version: str = ""
     job_id: int | None = None
+    encoders: list[str] | None = None     # agentes nuevos: codificadores de su HandBrake
 
 
 class WorkerProgress(BaseModel):
@@ -356,13 +357,14 @@ def worker_heartbeat(req: WorkerReq):
     except (TypeError, ValueError):
         v = 0
     # solo los agentes nuevos informan de su trabajo en curso
-    jobs.touch_worker(req.worker, req.host, req.version, req.job_id, reports_jobs=v >= 2)
+    jobs.touch_worker(req.worker, req.host, req.version, req.job_id, reports_jobs=v >= 2,
+                      encoders=req.encoders)
     return {"ok": True, "local": jobs.LOCAL_WORKER}
 
 
 @app.post("/api/worker/claim")
 def worker_claim(req: WorkerReq):
-    jobs.touch_worker(req.worker, req.host, req.version)
+    jobs.touch_worker(req.worker, req.host, req.version, encoders=req.encoders)
     return {"job": jobs.claim(req.worker)}
 
 
@@ -579,7 +581,7 @@ def job_preview(req: JobRequest):
     if not req.paths:
         raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
     try:
-        return jobs.preview_many(req.paths, req.preset)
+        return jobs.preview_many(req.paths, req.preset, worker=req.worker)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 

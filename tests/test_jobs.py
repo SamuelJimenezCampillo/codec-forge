@@ -1174,6 +1174,94 @@ class TestEditarPerfil(Base):
         self.assertEqual(jobs.clear_preset_stats(""), 0)
 
 
+AYUDA_HB = """
+   -e, --encoder <string>  Select video encoder:
+                               svt_av1
+                               svt_av1_10bit
+                               x264
+                               x265
+                               qsv_h265
+                               VP9
+       --encoder-preset <string>
+"""
+
+
+class TestCodificadoresPorMaquina(Base):
+    """Cada máquina dice qué codificadores tiene y la app no le da lo que no puede hacer."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(jobs, "local_encoders", return_value=["svt_av1", "x264", "x265"])
+        p.start()
+        self.addCleanup(p.stop)
+        self.conn.execute("DELETE FROM workers")       # cada prueba con sus máquinas
+        self.conn.commit()
+
+    def test_lee_la_ayuda_de_handbrake(self):
+        self.assertEqual(jobs.parse_encoders(AYUDA_HB),
+                         ["svt_av1", "svt_av1_10bit", "x264", "x265", "qsv_h265", "vp9"])
+        self.assertIsNone(jobs.parse_encoders("HandBrake 1.9.2\n"))
+
+    def test_guarda_los_de_cada_agente(self):
+        jobs.touch_worker("pc-salon", encoders=["X265", "qsv_h265"])
+        self.assertEqual(jobs.machine_encoders("pc-salon"), ["qsv_h265", "x265"])
+        jobs.touch_worker("pc-salon")                     # un latido sin la lista no la borra
+        self.assertEqual(jobs.machine_encoders("pc-salon"), ["qsv_h265", "x265"])
+        jobs.touch_worker("viejo", version="2")           # agente antiguo: no se sabe
+        self.assertIsNone(jobs.machine_encoders("viejo"))
+        self.assertEqual(jobs.machines_with("x265"), ["local", "pc-salon"])
+
+    def test_problema_con_un_perfil_que_la_maquina_no_puede(self):
+        jobs.touch_worker("pc-salon", encoders=["svt_av1", "x265"])
+        jobs.touch_worker("nas", encoders=["x264"])
+        jobs.touch_worker("viejo", version="2")
+        self.assertIsNone(jobs.encoder_problem("pc-salon", PRESET))       # svt_av1: sí
+        problema = jobs.encoder_problem("nas", PRESET)
+        self.assertIn("nas no tiene el codificador svt_av1", problema)
+        self.assertIn("este servidor, pc-salon", problema)
+        self.assertIsNone(jobs.encoder_problem("viejo", PRESET))          # desconocido: se intenta
+
+    def test_no_deja_encolar_ni_cambiar_a_una_maquina_que_no_puede(self):
+        jobs.touch_worker("nas", encoders=["x264"])
+        path = self.write(os.path.join(LIB, "Peliculas", "a.mkv"), b"A")
+        with self.assertRaises(ValueError) as e:
+            jobs.enqueue([path], PRESET, "nas")
+        self.assertIn("svt_av1", str(e.exception))
+        jid = self.add_job("b.mkv", preset_full=PRESET)    # en cola en este servidor
+        ok, err = jobs.set_job_worker(jid, "nas")
+        self.assertFalse(ok)
+        self.assertIn("nas no tiene", err)
+
+    def test_el_reparto_se_salta_lo_que_no_puede_y_explica_por_que(self):
+        jobs.touch_worker("nas", encoders=["x265"])
+        imposible = self.add_job("av1.mkv", worker="nas", preset_full=PRESET)  # svt_av1
+        posible = self.add_job("h265.mkv", worker="nas", preset="H265 Prueba",
+                               preset_full="H265 Prueba")
+        with mock.patch.object(jobs, "_build_cmd", return_value=(["true"], "/tmp/x.mkv", "")):
+            res = jobs.claim("nas")
+        self.assertEqual(res["job_id"], posible)
+        self.assertEqual(self.job(imposible)["status"], "queued")
+        self.assertIn("no tiene el codificador svt_av1", self.job(imposible)["message"])
+        with mock.patch.object(jobs, "_build_cmd", return_value=(["true"], "/tmp/x.mkv", "")):
+            self.assertIsNone(jobs.claim("nas"))            # el otro sigue esperando
+
+    def test_previsualizacion_avisa_de_la_maquina(self):
+        jobs.touch_worker("nas", encoders=["x264"])
+        path = self.write(os.path.join(LIB, "Peliculas", "a.mkv"), b"A")
+        with mock.patch.object(jobs, "preview_tracks", return_value={"audio_out": []}):
+            pv = jobs.preview_many([path], PRESET, worker="nas")
+        self.assertIn("nas no tiene", pv["machine_problem"])
+
+    def test_probar_en_un_servidor_sin_el_codificador_lo_dice(self):
+        jobs.touch_worker("pc-salon", encoders=["qsv_h265"])
+        with mock.patch.object(jobs, "build_preset", return_value=({"VideoEncoder": "qsv_h265", "PresetName": "x"}, None)), \
+             mock.patch("subprocess.run") as run:
+            r = jobs.test_preset("AV1 Prueba", {})
+        run.assert_not_called()
+        self.assertFalse(r["ok"])
+        self.assertIn("pc-salon", r["detail"])
+
+
 class TestCrearPerfil(Base):
     """Crear perfiles desde la web: se parte de uno que funciona y se cambia lo pedido."""
 

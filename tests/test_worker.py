@@ -93,3 +93,19 @@ class TestEta(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCodificadores(unittest.TestCase):
+    """El agente informa de lo que su HandBrake puede usar (sin tarjeta, ni QSV ni NVENC)."""
+
+    def test_lee_la_ayuda_de_handbrake(self):
+        ayuda = ("   -e, --encoder <string>  Select video encoder:\n"
+                 "                               svt_av1\n"
+                 "                               nvenc_h265\n"
+                 "       --encoder-preset <string>\n")
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout=ayuda, stderr="")):
+            self.assertEqual(worker.detect_encoders(), ["svt_av1", "nvenc_h265"])
+
+    def test_sin_handbrake_no_inventa(self):
+        with mock.patch("subprocess.run", side_effect=OSError("no está")):
+            self.assertIsNone(worker.detect_encoders())
