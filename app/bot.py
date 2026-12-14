@@ -28,7 +28,7 @@ def _log(*a):
 
 
 def _api(metodo, params=None, timeout=40):
-    tok = (jobs.TG_TOKEN or "").strip()
+    tok = jobs.tg_token()
     url = API % (tok, metodo)
     data = urllib.parse.urlencode(params or {}).encode()
     with urllib.request.urlopen(url, data=data, timeout=timeout) as fh:
@@ -301,7 +301,7 @@ def _atiende_callback(cb):
     """Botones de /sustituir (toggle, páginas, confirmar, ejecutar)."""
     msg = cb.get("message") or {}
     chat = msg.get("chat") or {}
-    if str(chat.get("id") or "") != str(jobs.TG_CHAT or ""):
+    if str(chat.get("id") or "") != jobs.tg_chat():
         return
     data = cb.get("data") or ""
     mid = msg.get("message_id")
@@ -367,7 +367,7 @@ def _atiende(update):
         return
     msg = update.get("message") or update.get("edited_message") or {}
     chat = msg.get("chat") or {}
-    if str(chat.get("id") or "") != str(jobs.TG_CHAT or ""):
+    if str(chat.get("id") or "") != jobs.tg_chat():
         return
     texto = (msg.get("text") or "").strip()
     if not texto.startswith("/"):
@@ -398,7 +398,15 @@ def _loop():
         pass
     registrar_comandos()
     _log("escuchando comandos (/status)")
+    token_visto = jobs.tg_token()
     while True:
+        tok = jobs.tg_token()
+        if not tok:
+            time.sleep(15)                # se quitó el token en Ajustes: esperar
+            continue
+        if tok != token_visto:
+            token_visto = tok             # otro bot: su offset no vale
+            _OFFSET["v"] = None
         try:
             params = {"timeout": 30,
                       "allowed_updates": json.dumps(["message", "callback_query"])}
@@ -423,8 +431,12 @@ def _loop():
 
 
 def start():
-    """Arranca el hilo de comandos una sola vez. False si no hay bot."""
-    if not (jobs.TG_TOKEN and jobs.TG_CHAT):
+    """Arranca el hilo de comandos una sola vez. False si no hay bot.
+
+    Se llama al arrancar y al guardar Ajustes: así un token puesto desde la web
+    funciona sin reiniciar el contenedor.
+    """
+    if not (jobs.tg_token() and jobs.tg_chat()):
         return False
     with _lock:
         if _ARRANCADO["v"]:

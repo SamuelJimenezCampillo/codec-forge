@@ -6,6 +6,7 @@ desde la web.
 """
 import json
 import os
+import re
 
 from . import db
 
@@ -53,6 +54,11 @@ DEFAULTS = {
     "jellyfin_pause": os.environ.get("JELLYFIN_PAUSE", "1") == "1",
     "jellyfin_pause_audio": os.environ.get("JELLYFIN_PAUSE_ON_AUDIO", "0") == "1",
     "jellyfin_action": os.environ.get("JELLYFIN_STOP_ON_PLAYBACK", "suspend"),
+    # Telegram (avisos y comandos) y URL pública para los enlaces de los avisos.
+    # Vacío = lo que diga el entorno (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, PUBLIC_URL)
+    "telegram_token": "",
+    "telegram_chat": "",
+    "public_url": "",
     # Plex: misma pausa que Jellyfin (usa las mismas casillas de arriba)
     "plex_url": os.environ.get("PLEX_URL", ""),
     "plex_token": os.environ.get("PLEX_TOKEN", ""),
@@ -128,6 +134,14 @@ def _clean(values):
                     out[key] = "\n".join(buenas)
                 # si escribes algo que no es una URL, se queda lo anterior
                 continue
+            if key == "public_url":
+                val = str(val).strip().rstrip("/")
+                if val and not val.lower().startswith(("http://", "https://")):
+                    continue           # no es una URL: se queda la anterior
+            if key == "telegram_chat":
+                val = str(val).strip()
+                if val and not re.fullmatch(r"-?\d+|@\w+", val):
+                    continue           # un chat es un número (o @canal)
             if key == "bench_url":
                 val = str(val).strip()
                 if not val:            # vacío = la de por defecto

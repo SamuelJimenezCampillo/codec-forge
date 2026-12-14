@@ -2021,12 +2021,30 @@ function renderSettings() {
       ${check("setnreplace", st.notify_replace, L("Avisar de sustituciones", "Notify replacements"))}
       ${check("setnworkers", st.notify_workers, L("Avisar si una máquina se cae o vuelve", "Notify when a machine goes offline or comes back"))}
       <div class="setrow">
+        <label for="settgtoken">${L("Token del bot de Telegram", "Telegram bot token")}</label>
+        <div>
+          <input id="settgtoken" type="text" autocomplete="off" placeholder="${st.telegram_token_set ? L("(guardado — escribe para cambiarlo)", "(saved — type to change)") : "123456:ABC-…"}">
+          <div class="dim small">${L("Lo da @BotFather. No se envía al navegador. Déjalo vacío para no cambiarlo.", "Get it from @BotFather. Never sent to the browser. Leave empty to keep it.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="settgchat">${L("Chat de Telegram", "Telegram chat")}</label>
+        <div><input id="settgchat" type="text" placeholder="123456789" value="${esc(st.telegram_chat || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setpublicurl">${L("URL pública de la app", "App public URL")}</label>
+        <div>
+          <input id="setpublicurl" type="text" placeholder="http://192.168.1.10:8099" value="${esc(st.public_url || "")}">
+          <div class="dim small">${L("Para el enlace «Abrir la cola» de los avisos.", "For the “Open the queue” link in notifications.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
         <label>Telegram</label>
         <div>
           <button class="btn tiny ghost" id="setnotify">${L("Probar aviso", "Test notification")}</button>
           <div class="dim small">${(state.system && state.system.notify)
-            ? L("El bot está configurado (TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env). Escribe <b>/status</b> en el chat para ver la cola desde el móvil; «Probar aviso» manda un mensaje de prueba.", "The bot is set up (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env). Type <b>/status</b> in the chat to see the queue from your phone; “Test notification” sends a test message.")
-            : L("Sin configurar: define TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env y reinicia el contenedor. El bot tiene que haber recibido un /start de ese chat.", "Not set up: define TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env and restart the container. The bot must have received a /start from that chat.")}</div>
+            ? L("El bot está configurado. Escribe <b>/status</b> en el chat para ver la cola desde el móvil; «Probar aviso» manda un mensaje de prueba.", "The bot is set up. Type <b>/status</b> in the chat to see the queue from your phone; “Test notification” sends a test message.")
+            : L("Sin configurar: pon el token y el chat arriba y guarda. El bot tiene que haber recibido un /start de ese chat.", "Not set up: fill in the token and chat above and save. The bot must have received a /start from that chat.")}</div>
         </div>
       </div>
       <div class="setrow">
@@ -2211,6 +2229,8 @@ $("#settingssave").addEventListener("click", async () => {
     jellyfin_pause_audio: $("#setjfaudio").checked,
     jellyfin_action: $("#setjfaction").value,
     plex_url: $("#setpxurl").value,
+    telegram_chat: $("#settgchat").value.trim(),
+    public_url: $("#setpublicurl").value.trim(),
     media_refresh: $("#setmrefresh").checked,
     jellyfin_path: $("#setjfpath").value.trim(),
     plex_path: $("#setpxpath").value.trim(),
@@ -2237,6 +2257,8 @@ $("#settingssave").addEventListener("click", async () => {
   values.worker_watts = wattsOff.join("\n");
   const key = $("#setjfkey").value.trim();
   if (key) values.jellyfin_key = key;
+  const tgtoken = $("#settgtoken").value.trim();
+  if (tgtoken) values.telegram_token = tgtoken;
   const pxtoken = $("#setpxtoken").value.trim();
   if (pxtoken) values.plex_token = pxtoken;
   const pw = $("#setauthpass").value;

@@ -420,6 +420,8 @@ def settings_get():
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
     data["plex_token"] = ""
     data["plex_token_set"] = bool(settings.get("plex_token"))
+    data["telegram_token"] = ""
+    data["telegram_token_set"] = bool(jobs.tg_token())
     data["auth_pass"] = ""
     data["auth_pass_set"] = bool(settings.get("auth_pass"))
     data["auth_secret"] = ""
@@ -432,7 +434,7 @@ def settings_get():
 def settings_put(body: SettingsIn):
     values = dict(body.values or {})
     # vacío = no cambiar; "__clear__" = borrar la clave
-    for secreto in ("jellyfin_key", "plex_token"):
+    for secreto in ("jellyfin_key", "plex_token", "telegram_token"):
         key = values.pop(secreto, None)
         if key == "__clear__":
             values[secreto] = ""
@@ -453,9 +455,12 @@ def settings_put(body: SettingsIn):
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
     data["plex_token"] = ""
     data["plex_token_set"] = bool(settings.get("plex_token"))
+    data["telegram_token"] = ""
+    data["telegram_token_set"] = bool(jobs.tg_token())
     data["auth_pass"] = ""
     data["auth_pass_set"] = bool(settings.get("auth_pass"))
     data["auth_secret"] = ""
+    bot.start()                     # por si se acaba de poner el token del bot
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
     return {"settings": data}
 
@@ -913,7 +918,7 @@ def system_status():
         "originals_dir": jobs.ORIGINALS_NAME,
         "keep_originals": jobs.keep_originals(),
         "library_rw": os.path.isdir(jobs.LIBRARY_RW),
-        "notify": bool(jobs.TG_TOKEN and jobs.TG_CHAT),
+        "notify": bool(jobs.tg_token() and jobs.tg_chat()),
     }
 
 

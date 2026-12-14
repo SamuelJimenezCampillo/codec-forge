@@ -14,24 +14,12 @@ services:
       args:
         VERSION: ${VERSION:-dev}
     container_name: codec-forge
+    # las rutas internas (/media, /library, /output, /presets, /data) son las
+    # de fábrica; escaneo, Telegram, Jellyfin, Plex, copias del original… se
+    # configuran en la web (Ajustes). Aquí solo lo que depende de la máquina.
     environment:
-      - LIBRARY_ROOT=/media
-      - DB_PATH=/data/library.db
-      - OUTPUT_ROOT=/output
-      - PRESETS_FILE=/presets/presets.json
-      - SCAN_WORKERS=6
-      - SCAN_ON_START=1
-      - SCAN_INTERVAL_HOURS=6
       - FILE_UID=${FILE_UID:-1000}
       - FILE_GID=${FILE_GID:-1000}
-      - LIBRARY_RW=/library
-      - HOST_PROC=/host/proc
-      - JELLYFIN_PAUSE=1
-      - JELLYFIN_PAUSE_ON_AUDIO=0
-      - JELLYFIN_STOP_ON_PLAYBACK=suspend
-      - KEEP_ORIGINALS=${KEEP_ORIGINALS:-1}
-      - ORIGINALS_DIR=_Originales
-      - PUBLIC_URL=${PUBLIC_URL:-}
       - TZ=${TZ:-Europe/Madrid}
     env_file:
       - .env

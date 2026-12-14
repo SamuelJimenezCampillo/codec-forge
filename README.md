@@ -150,11 +150,6 @@ Se guarda como `docker-compose.yml` y se arranca con `docker compose up -d`.
         ports:
           - "8099:8080"
         environment:
-          - LIBRARY_ROOT=/media
-          - LIBRARY_RW=/library
-          - OUTPUT_ROOT=/output
-          - PRESETS_FILE=/presets/presets.json
-          - DB_PATH=/data/library.db
           - TZ=Europe/Madrid
           - FILE_UID=1000          # el número que da id -u
           - FILE_GID=1000          # el número que da id -g
@@ -175,9 +170,13 @@ Dos cosas que se atragantan si no se saben:
   `root` y Jellyfin puede no poder escribir al lado. Se sacan con `id -u` y
   `id -g` en el equipo.
 
+Telegram, Jellyfin, Plex, el escaneo y el resto de opciones se configuran
+después en la web (**Ajustes**): no hace falta tocar el compose para eso.
+
 ### 2. Con avisos, Jellyfin y token de agentes <a id="2-con-avisos-jellyfin-y-token-de-agentes"></a>
 
-Las mismas líneas más las opcionales:
+Si prefieres dejar fijados en el compose los avisos y Jellyfin (valen como valor
+inicial; lo que pongas en Ajustes manda), estas son las líneas opcionales:
 
     services:
       codec-forge:
@@ -187,11 +186,6 @@ Las mismas líneas más las opcionales:
         ports:
           - "8099:8080"
         environment:
-          - LIBRARY_ROOT=/media
-          - LIBRARY_RW=/library
-          - OUTPUT_ROOT=/output
-          - PRESETS_FILE=/presets/presets.json
-          - DB_PATH=/data/library.db
           - TZ=Europe/Madrid
           - FILE_UID=1000
           - FILE_GID=1000
@@ -240,16 +234,9 @@ Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
     PRESETS_DIR=/volume1/docker/handbrake/ghb
-    LIBRARY_ROOT=/media
-    LIBRARY_RW=/library
-    OUTPUT_ROOT=/output
-    PRESETS_FILE=/presets/presets.json
-    DB_PATH=/data/library.db
     TZ=Europe/Madrid
     FILE_UID=1026
     FILE_GID=100
-    TELEGRAM_BOT_TOKEN=
-    TELEGRAM_CHAT_ID=
     WORKER_TOKEN=
 
 Con `env_file` los valores llegan tal cual al contenedor y las rutas del host se
@@ -468,8 +455,8 @@ cola conservan el comando con el que se crearon.
 | `MEDIA_REFRESH` | `1` | Tras sustituir o deshacer, pide a Jellyfin/Plex que reescaneen esa carpeta |
 | `JELLYFIN_LIBRARY_PATH` / `PLEX_LIBRARY_PATH` | — | Carpeta de la biblioteca tal y como la ve cada servidor, si la monta en otra ruta. Vacío = la misma que aquí |
 | `PAUSE_NODES` | — | Máquinas que se pausan al transcodificar Jellyfin/Plex, separadas por comas (`local` = este servidor). Vacío = todas |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Avisos de conversiones |
-| `PUBLIC_URL` | — | Base para los enlaces de los avisos |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Avisos de conversiones (también en Ajustes, que manda) |
+| `PUBLIC_URL` | — | Base para los enlaces de los avisos (también en Ajustes) |
 
 ## Conversión a AV1 / H.265 con HandBrake <a id="conversion-av1-h265"></a>
 
@@ -830,10 +817,11 @@ registradas, así que ahí ambos tiempos coinciden.
 
 Cada conversión terminada (o fallida) manda un mensaje con el ahorro, la lista
 de comprobaciones (✓/✗ y el detalle de cada una, igual que en la web) y un
-enlace a la cola. Sale por el bot que configures, al chat de
-`TELEGRAM_CHAT_ID`. Las credenciales van en el
-`.env` (permisos 600, fuera del control de versiones). En **Ajustes → Avisos e
-histórico**, junto a la casilla de Telegram, está **Probar aviso**: manda un
+enlace a la cola. Sale por el bot que configures, al chat que indiques. El
+token del bot y el chat se ponen en **Ajustes → Avisos e histórico** (el token
+no vuelve nunca al navegador) y el bot empieza a escuchar al guardar, sin
+reiniciar; también valen `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` en el `.env`
+como valor inicial. Ahí mismo está **Probar aviso**: manda un
 mensaje de prueba para validar token y destino, y el texto de al lado dice si el
 bot está configurado o falta algo.
 

@@ -155,6 +155,20 @@ TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 BASE_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 
 
+# Telegram y la URL pública se pueden poner en Ajustes; las variables de entorno
+# de arriba quedan como valor inicial (lo de la web manda si no está vacío).
+def tg_token():
+    return (cfg.get("telegram_token") or TG_TOKEN or "").strip()
+
+
+def tg_chat():
+    return str(cfg.get("telegram_chat") or TG_CHAT or "").strip()
+
+
+def base_url():
+    return (cfg.get("public_url") or BASE_URL or "").rstrip("/")
+
+
 _state = {"pid": None, "job_id": None, "stop": False, "suspended": False}
 _lock = threading.Lock()
 
@@ -523,8 +537,8 @@ def _find_pid(job_id):
 
 def _tg_call(method, params, chat=None, token=None, timeout=15):
     """Llama a la API del bot. Devuelve (resultado, error)."""
-    tok = (token or TG_TOKEN).strip()
-    cid = (chat or TG_CHAT).strip()
+    tok = (token or tg_token()).strip()
+    cid = (chat or tg_chat()).strip()
     if not (tok and cid):
         return None, _T("sin token o sin chat configurado", "no token or chat configured")
     datos = dict(params)
@@ -588,13 +602,13 @@ def edit_msg(message_id, text, reply_markup=None):
 
 def notify_check():
     """Valida token/chat: getMe + mensaje de prueba."""
-    out = {"configured": bool(TG_TOKEN and TG_CHAT), "chat": TG_CHAT or None}
-    if not TG_TOKEN:
+    out = {"configured": bool(tg_token() and tg_chat()), "chat": tg_chat() or None}
+    if not tg_token():
         out["error"] = "falta el token"
         return out
     try:
         with urllib.request.urlopen(
-            f"https://api.telegram.org/bot{TG_TOKEN}/getMe", timeout=15
+            f"https://api.telegram.org/bot{tg_token()}/getMe", timeout=15
         ) as fh:
             me = json.loads(fh.read() or b"{}")
         out["bot"] = (me.get("result") or {}).get("username")
@@ -3046,8 +3060,8 @@ def _done_message(job, size, ok, checks):
         if pausa >= 60:
             linea += _T(f" · {_fmt_dur(pausa)} en pausa", f" · {_fmt_dur(pausa)} paused")
         lines.append(linea)
-    if BASE_URL:
-        lines.append(f'<a href="{BASE_URL}?v=queue">{_T("Abrir la cola", "Open the queue")}</a>')
+    if base_url():
+        lines.append(f'<a href="{base_url()}?v=queue">{_T("Abrir la cola", "Open the queue")}</a>')
     return "\n".join(lines)
 
 
@@ -3758,7 +3772,7 @@ def status():
             "pause_nodes": pause_nodes(),
             "keep_originals": keep_originals(),
             # solo si hay bot Y chat: nunca el token, que no salga al navegador
-            "notify": bool(TG_TOKEN and TG_CHAT),
+            "notify": bool(tg_token() and tg_chat()),
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
