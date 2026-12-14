@@ -2784,6 +2784,25 @@ class TestColaCoherente(Base):
         self.assertEqual(orden[-1], nuevo[0])
         self.assertEqual(orden[4], ids[5])           # y el movido, donde se dejó
 
+    def test_mover_con_varias_maquinas_sigue_el_orden_que_se_ve(self):
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        a = self.add_job("a.mkv", worker="nas")
+        b = self.add_job("b.mkv", worker="pc")
+        c = self.add_job("c.mkv", worker="nas")
+        d = self.add_job("d.mkv", worker="pc")
+        ver = lambda: [j["id"] for j in jobs.list_jobs(50, "queued")]
+        self.assertEqual(ver(), [a, b, c, d])
+        self.assertTrue(jobs.move_job(c, "up")[0])           # sube un puesto, sobre el de «pc»
+        self.assertEqual(ver(), [a, c, b, d])
+        self.assertTrue(jobs.move_job(c, "up")[0])           # y otro: ya va antes que a en «nas»
+        self.assertEqual(ver(), [c, a, b, d])
+        self.assertEqual(jobs._first_doable(self.conn, "nas")["id"], c)
+        self.assertEqual(jobs._first_doable(self.conn, "pc")["id"], b)       # «pc» no se ha barajado
+        self.assertFalse(jobs.move_job(c, "up")[0])
+        self.assertTrue(jobs.move_job(d, "up")[0])
+        self.assertEqual(ver(), [c, a, d, b])
+
     def test_dice_lo_que_no_encola_y_por_que(self):
         ids, sk = self.encolar("a.mkv", "b.mkv")
         self.assertEqual(sk, [])

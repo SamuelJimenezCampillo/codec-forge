@@ -5832,7 +5832,14 @@ def claim(worker_name):
 
 
 def move_job(job_id, direction):
-    """Sube o baja un trabajo dentro de la cola de su máquina."""
+    """Sube o baja un trabajo un puesto en la cola, tal como se ve en la web.
+
+    La lista enseña los trabajos de todas las máquinas en un solo orden (cada
+    máquina coge los suyos siguiendo ese mismo orden). Antes se intercambiaba
+    con el vecino de la MISMA máquina y se renumeraban solo los de esa máquina:
+    con varias, el trabajo a veces no se movía a la vista, y el resto quedaba
+    barajado respecto a las demás.
+    """
     conn = db.connect()
     try:
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -5840,20 +5847,22 @@ def move_job(job_id, direction):
             return False, _T("no existe", "does not exist")
         if row["status"] != "queued":
             return False, _T("solo se puede mover lo que está en cola", "only queued jobs can be moved")
-        worker = row["worker"] or LOCAL_WORKER
         rows = [dict(r) for r in conn.execute(
-            "SELECT id FROM jobs WHERE status='queued' AND COALESCE(worker, ?) = ?"
-            " ORDER BY COALESCE(priority, id), id", (LOCAL_WORKER, worker))]
-        ids = [r["id"] for r in rows]
-        i = ids.index(job_id)
+            "SELECT id, COALESCE(kind, '') AS kind FROM jobs WHERE status='queued'"
+            " ORDER BY COALESCE(priority, id), id")]
+        # las pruebas de velocidad están en la cola pero no se ven: el vecino
+        # es el siguiente que SÍ se ve
+        visibles = [r["id"] for r in rows if r["kind"] != "bench"]
+        i = visibles.index(job_id)
         j = i - 1 if direction == "up" else i + 1
-        if j < 0 or j >= len(ids):
+        if j < 0 or j >= len(visibles):
             return False, _T("ya está en un extremo", "it is already at the end")
-        # se materializa el orden y se intercambian las dos posiciones
-        for k, jid in enumerate(ids):
-            conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (k * 10, jid))
-        conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (j * 10, job_id))
-        conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (i * 10, ids[j]))
+        # se materializa el orden de toda la cola y se intercambian los dos
+        puesto = {r["id"]: k * 10 for k, r in enumerate(rows)}
+        vecino = visibles[j]
+        puesto[job_id], puesto[vecino] = puesto[vecino], puesto[job_id]
+        conn.executemany("UPDATE jobs SET priority = ? WHERE id = ?",
+                         [(p, jid) for jid, p in puesto.items()])
         conn.commit()
         return True, None
     finally:
