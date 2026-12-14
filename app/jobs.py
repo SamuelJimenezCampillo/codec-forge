@@ -1256,21 +1256,24 @@ def test_preset(base_full, fields, seconds=5):
             fh.write("1\n00:00:00,000 --> 00:00:02,000\nPrueba\n")
         # vídeo + audio 5.1 en español (AC3) + estéreo en inglés (AAC) + subtítulo:
         # así se ve qué pistas conserva el perfil
-        gen = subprocess.run(
-            ["ffmpeg", "-v", "error", "-y",
-             "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate=24:duration={seconds}",
-             "-f", "lavfi", "-i", f"sine=f=440:duration={seconds}",
-             "-f", "lavfi", "-i", f"sine=f=660:duration={seconds}",
-             "-i", srt, "-map", "0", "-map", "1", "-map", "2", "-map", "3",
-             "-c:v", "libx264", "-preset", "ultrafast",
-             "-c:a:0", "ac3", "-ac:a:0", "6", "-c:a:1", "aac", "-c:s", "srt",
-             "-metadata:s:a:0", "language=spa", "-metadata:s:a:1", "language=eng",
-             "-metadata:s:s:0", "language=spa", src],
-            capture_output=True, text=True, timeout=60)
-        if gen.returncode != 0:
+        try:
+            gen = subprocess.run(
+                ["ffmpeg", "-v", "error", "-y",
+                 "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate=24:duration={seconds}",
+                 "-f", "lavfi", "-i", f"sine=f=440:duration={seconds}",
+                 "-f", "lavfi", "-i", f"sine=f=660:duration={seconds}",
+                 "-i", srt, "-map", "0", "-map", "1", "-map", "2", "-map", "3",
+                 "-c:v", "libx264", "-preset", "ultrafast",
+                 "-c:a:0", "ac3", "-ac:a:0", "6", "-c:a:1", "aac", "-c:s", "srt",
+                 "-metadata:s:a:0", "language=spa", "-metadata:s:a:1", "language=eng",
+                 "-metadata:s:s:0", "language=spa", src],
+                capture_output=True, text=True, timeout=60)
+        except FileNotFoundError:
+            gen = None
+        if gen is None or gen.returncode != 0:
             return {"ok": False, "detail": _T("no se pudo generar el vídeo de prueba (¿falta ffmpeg?)",
                                               "could not generate the test video (is ffmpeg missing?)"),
-                    "log": (gen.stderr or "")[-1500:]}
+                    "log": ((gen.stderr if gen else "") or "")[-1500:]}
         pfile = os.path.join(tmpdir, "perfil.json")
         # la versión del fichero importa: con una antigua (1.0.0) HandBrake
         # «actualiza» el perfil y rompe claves modernas (PictureRotate…). Se usa
