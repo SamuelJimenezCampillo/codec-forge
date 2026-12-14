@@ -2360,7 +2360,7 @@ function renderSettings() {
               <input type="number" value="1" disabled>
             </div>` + agentes.map((m) => `<div class="wrow">
               <span class="wlabel">${esc(m)}</span>
-              <input data-slots="${esc(m)}" type="number" min="1" max="8" step="1" value="${esc(guardados[m] ?? "1")}">
+              <input data-slots="${esc(m)}" type="number" min="1" max="16" step="1" value="${esc(guardados[m] ?? "1")}">
             </div>`).join("");
           })()}
           <div class="dim small">${L(
@@ -2782,7 +2782,7 @@ $("#settingssave").addEventListener("click", async () => {
   values.worker_watts = wattsOff.join("\n");
   values.worker_slots = [...document.querySelectorAll("#setslots [data-slots]")]
     .map((el) => [el.dataset.slots, Math.round(Number(el.value) || 1)])
-    .filter(([, n]) => n > 1).map(([m, n]) => `${m}=${Math.min(8, n)}`).join("\n");
+    .filter(([, n]) => n > 1).map(([m, n]) => `${m}=${Math.min(16, n)}`).join("\n");
   const key = $("#setjfkey").value.trim();
   if (key) values.jellyfin_key = key;
   const tgtoken = $("#settgtoken").value.trim();
@@ -3306,3 +3306,45 @@ $("#presetsclear").addEventListener("click", async () => {
   if (p.get("v") === "queue") setView("queue");
   else if (p.get("v") === "pending") setView("pending");
 })();
+
+/* ---------- campos numéricos: fuera de rango se ajustan y se dice ---------- */
+// Antes, un 10 en un campo de máximo 8 se guardaba como 8 sin avisar. Ahora,
+// al salir del campo, se ajusta al límite y se explica al lado; así lo que se
+// guarda es lo que se ve.
+function fmtNum(n) {
+  return String(n).replace(".", LANG === "en" ? "." : ",");
+}
+
+document.addEventListener("change", (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement) || el.type !== "number" || el.disabled) return;
+  const raw = String(el.value).trim();
+  let hint = el.nextElementSibling && el.nextElementSibling.classList.contains("rangehint")
+    ? el.nextElementSibling : null;
+  const v = Number(raw.replace(",", "."));
+  const min = el.min !== "" ? Number(el.min) : null;
+  const max = el.max !== "" ? Number(el.max) : null;
+  let msg = "";
+  if (raw === "") {
+    el.classList.remove("invalid");
+  } else if (!Number.isFinite(v)) {
+    msg = L("No es un número", "Not a number");
+    el.value = el.defaultValue;
+  } else if (max != null && v > max) {
+    msg = L(`El máximo es ${fmtNum(max)}: se queda en ${fmtNum(max)}`, `The maximum is ${fmtNum(max)}: set to ${fmtNum(max)}`);
+    el.value = max;
+  } else if (min != null && v < min) {
+    msg = L(`El mínimo es ${fmtNum(min)}: se queda en ${fmtNum(min)}`, `The minimum is ${fmtNum(min)}: set to ${fmtNum(min)}`);
+    el.value = min;
+  }
+  el.classList.toggle("invalid", !!msg);
+  if (!msg) { if (hint) hint.remove(); return; }
+  if (!hint) {
+    hint = document.createElement("span");
+    hint.className = "rangehint";
+    el.insertAdjacentElement("afterend", hint);
+  }
+  hint.textContent = msg;
+  clearTimeout(hint._t);
+  hint._t = setTimeout(() => { hint.remove(); el.classList.remove("invalid"); }, 6000);
+}, true);

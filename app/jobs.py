@@ -119,7 +119,7 @@ def watts_map(raw=None):
     return out
 
 
-SLOTS_MAX = 8
+SLOTS_MAX = 16
 
 
 def worker_slots(worker, raw=None):

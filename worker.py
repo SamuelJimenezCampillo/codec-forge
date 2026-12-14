@@ -197,7 +197,7 @@ def running_ids():
 
 def _slots_from(ans):
     try:
-        SLOTS["n"] = max(1, min(8, int(ans.get("slots") or 1)))
+        SLOTS["n"] = max(1, min(16, int(ans.get("slots") or 1)))
     except (TypeError, ValueError, AttributeError):
         pass
 

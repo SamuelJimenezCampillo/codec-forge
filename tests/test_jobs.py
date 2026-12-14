@@ -1955,8 +1955,8 @@ class TestVariasALaVez(Base):
 
     def test_ajuste_por_maquina(self):
         settings.update({"worker_slots": "nas=2\nlocal=4\npc=99\nmalo=x\nuno=1"})
-        # «local» no se guarda (el servidor hace una), 99 se descarta, 1 sobra
-        self.assertEqual(settings.get("worker_slots"), "nas=2")
+        # «local» no se guarda (el servidor hace una), 99 se ajusta al tope, 1 sobra
+        self.assertEqual(settings.get("worker_slots"), "nas=2\npc=16")
         self.assertEqual(jobs.worker_slots("nas"), 2)
         self.assertEqual(jobs.worker_slots("local"), 1)
         self.assertEqual(jobs.worker_slots("otro"), 1)

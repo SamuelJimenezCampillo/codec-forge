@@ -979,7 +979,7 @@ Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
 ### Varias conversiones a la vez <a id="varias-a-la-vez"></a>
 
 Un agente puede convertir varios trabajos en paralelo: **Ajustes → Conversión →
-Conversiones a la vez**, un número por agente (de 1 a 8; por defecto 1). El
+Conversiones a la vez**, un número por agente (de 1 a 16; por defecto 1). El
 agente pide trabajos hasta llenar sus huecos y cada uno va con su HandBrake, su
 progreso, su pausa y su cancelación, igual que si fuera solo. Con una GPU (QSV,
 NVENC) o un procesador con muchos núcleos suele compensar 2: cada conversión va

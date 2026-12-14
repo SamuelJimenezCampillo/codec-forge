@@ -429,3 +429,6 @@ body.browsing #folders .folder{cursor:progress}
 .pcreate .pctest.ok{border-left:3px solid var(--h265)}
 .pcreate .pctest.bad{border-left:3px solid var(--other)}
 .pcreate details pre{max-height:180px;overflow:auto;font-size:11px;background:var(--log-bg);color:var(--log-txt);padding:6px}
+/* campo numérico ajustado a su rango (ver app.js) */
+input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
+.rangehint{margin-left:8px;font-size:11.5px;color:#fcd34d}

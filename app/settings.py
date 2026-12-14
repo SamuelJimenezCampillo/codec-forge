@@ -163,7 +163,8 @@ def _clean(values):
                         n = int(n.strip())
                     except ValueError:
                         continue
-                    if nombre and nombre != "local" and 2 <= n <= 8:
+                    n = min(n, 16)          # más se ajusta al tope, no se descarta
+                    if nombre and nombre != "local" and n >= 2:
                         buenas.append(f"{nombre}={n}")
                 out[key] = "\n".join(buenas)
                 continue
