@@ -11,6 +11,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -43,6 +44,41 @@ def jf_key():
 
 def jf_pause():
     return bool(cfg.get("jellyfin_pause"))
+
+
+def px_url():
+    return (cfg.get("plex_url") or "").rstrip("/")
+
+
+def px_token():
+    return (cfg.get("plex_token") or "").strip()
+
+
+def media_names():
+    """Servidores multimedia que se vigilan, para los textos ("Jellyfin", "Plex"…)."""
+    nombres = []
+    if jf_url() and jf_key() or not (px_url() and px_token()):
+        nombres.append("Jellyfin")      # sin API de Jellyfin se mira /proc igualmente
+    if px_url() and px_token():
+        nombres.append("Plex")
+    return "/".join(nombres)
+
+
+def pause_nodes():
+    """Máquinas que se pausan cuando Jellyfin/Plex transcodifica. Vacío = todas."""
+    raw = (cfg.get("pause_nodes") or "").replace("\n", ",")
+    return [n.strip() for n in raw.split(",") if n.strip()]
+
+
+def pause_hits(worker):
+    """¿La pausa por transcodificación afecta a esta máquina?
+
+    Por defecto, a todas. Si en Ajustes se eligen máquinas concretas (p. ej. la
+    que comparte equipo con Jellyfin o Plex), solo a esas: el resto sigue
+    convirtiendo aunque alguien esté viendo algo transcodificado.
+    """
+    nodos = pause_nodes()
+    return not nodos or (worker or LOCAL_WORKER) in nodos
 
 
 def jf_pause_audio():
@@ -117,6 +153,20 @@ HOST_PROC = os.environ.get("HOST_PROC", "/host/proc")
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 BASE_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+
+
+# Telegram y la URL pública se pueden poner en Ajustes; las variables de entorno
+# de arriba quedan como valor inicial (lo de la web manda si no está vacío).
+def tg_token():
+    return (cfg.get("telegram_token") or TG_TOKEN or "").strip()
+
+
+def tg_chat():
+    return str(cfg.get("telegram_chat") or TG_CHAT or "").strip()
+
+
+def base_url():
+    return (cfg.get("public_url") or BASE_URL or "").rstrip("/")
 
 
 _state = {"pid": None, "job_id": None, "stop": False, "suspended": False}
@@ -201,22 +251,173 @@ def jellyfin_sessions():
     return out
 
 
+def plex_sessions():
+    """Sesiones activas de Plex vía API. None si no hay API configurada o falla.
+
+    Mismo formato que jellyfin_sessions(). En Plex hay TranscodeSession también
+    cuando solo se remuxa (direct stream): lo que cuenta es videoDecision /
+    audioDecision == "transcode".
+    """
+    url, token = px_url(), px_token()
+    if not (url and token):
+        return None
+    try:
+        req = urllib.request.Request(f"{url}/status/sessions", headers={
+            "X-Plex-Token": token, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as fh:
+            data = json.loads(fh.read() or b"{}")
+    except Exception:  # noqa: BLE001
+        return None
+    out = []
+    for m in ((data.get("MediaContainer") or {}).get("Metadata") or []):
+        ts = m.get("TranscodeSession") or {}
+        player = m.get("Player") or {}
+        v_tr = (ts.get("videoDecision") or "").lower() == "transcode"
+        a_tr = (ts.get("audioDecision") or "").lower() == "transcode"
+        hw = None
+        if ts.get("transcodeHwEncoding") or ts.get("transcodeHwDecoding"):
+            hw = ts.get("transcodeHwEncoding") or ts.get("transcodeHwDecoding")
+        out.append({
+            "server": "Plex",
+            "user": (m.get("User") or {}).get("title") or "",
+            "device": player.get("title") or player.get("device") or "",
+            "client": player.get("product") or "",
+            "title": m.get("title") or m.get("grandparentTitle") or "",
+            "series": m.get("grandparentTitle") or "",
+            "type": m.get("type") or "",
+            "position": m.get("viewOffset") or 0,
+            "paused": (player.get("state") or "") == "paused",
+            "transcoding": v_tr or a_tr,
+            "video_transcode": v_tr,
+            "audio_transcode": a_tr,
+            "video_codec": ts.get("videoCodec"),
+            "audio_codec": ts.get("audioCodec"),
+            "hw": hw,
+        })
+    return out
+
+
+def _media_dir(root, rel):
+    """Carpeta del fichero tal y como la ve Jellyfin/Plex (su ruta de la biblioteca)."""
+    base = (root or LIBRARY_ROOT).rstrip("/")
+    d = os.path.dirname(rel.strip("/"))
+    return f"{base}/{d}" if d else base
+
+
+def jellyfin_refresh(rels):
+    """Pide a Jellyfin que revise las carpetas de esos ficheros. (ok, detalle)."""
+    url, key = jf_url(), jf_key()
+    if not (url and key):
+        return None, "sin API"
+    dirs = sorted({_media_dir(cfg.get("jellyfin_path"), r) for r in rels})
+    body = json.dumps({"Updates": [{"Path": d, "UpdateType": "Modified"} for d in dirs]}).encode()
+    try:
+        req = urllib.request.Request(
+            f"{url}/Library/Media/Updated", data=body, method="POST",
+            headers={"Authorization": f'MediaBrowser Token="{key}"',
+                     "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10):
+            pass
+    except Exception as e:  # noqa: BLE001
+        return False, f"{type(e).__name__}: {e}"
+    return True, ", ".join(dirs)
+
+
+def plex_refresh(rels):
+    """Pide a Plex un escaneo parcial de esas carpetas en su sección. (ok, detalle)."""
+    url, token = px_url(), px_token()
+    if not (url and token):
+        return None, "sin API"
+    hdr = {"X-Plex-Token": token, "Accept": "application/json"}
+    try:
+        req = urllib.request.Request(f"{url}/library/sections", headers=hdr)
+        with urllib.request.urlopen(req, timeout=10) as fh:
+            data = json.loads(fh.read() or b"{}")
+    except Exception as e:  # noqa: BLE001
+        return False, f"{type(e).__name__}: {e}"
+    secciones = []
+    for d in ((data.get("MediaContainer") or {}).get("Directory") or []):
+        for loc in d.get("Location") or []:
+            secciones.append((str(d.get("key")), (loc.get("path") or "").rstrip("/")))
+    hechas, fallos = [], []
+    for carpeta in sorted({_media_dir(cfg.get("plex_path"), r) for r in rels}):
+        # la sección cuya carpeta contiene el fichero (la más concreta si hay varias)
+        cand = [(k, loc) for k, loc in secciones
+                if loc and (carpeta == loc or carpeta.startswith(loc + "/"))]
+        if not cand:
+            fallos.append(f"{carpeta}: ninguna sección de Plex la contiene")
+            continue
+        key = max(cand, key=lambda c: len(c[1]))[0]
+        q = urllib.parse.urlencode({"path": carpeta})
+        try:
+            req = urllib.request.Request(f"{url}/library/sections/{key}/refresh?{q}", headers=hdr)
+            with urllib.request.urlopen(req, timeout=10):
+                pass
+            hechas.append(carpeta)
+        except Exception as e:  # noqa: BLE001
+            fallos.append(f"{carpeta}: {type(e).__name__}: {e}")
+    if fallos:
+        return False, "; ".join(fallos)
+    return True, ", ".join(hechas)
+
+
+def media_refresh(rels):
+    """Avisa a Jellyfin y Plex de que esos ficheros han cambiado (tras sustituir o deshacer).
+
+    Sin esto el fichero nuevo no aparece hasta su siguiente escaneo programado (y
+    mientras tanto el viejo, que ya no existe, da error al reproducirlo).
+    Devuelve {"jellyfin": (ok, detalle), "plex": (ok, detalle)}; None = no configurado.
+    """
+    rels = [r for r in (rels or []) if r]
+    if not rels or not cfg.get("media_refresh"):
+        return {}
+    res = {"jellyfin": jellyfin_refresh(rels), "plex": plex_refresh(rels)}
+    for servidor, (ok, detalle) in res.items():
+        if ok is not None:
+            print(f"[refresh] {servidor}: {'ok' if ok else 'error'} — {detalle}", flush=True)
+    return res
+
+
+def _media_refresh_async(rels):
+    """media_refresh en segundo plano: un servidor lento no debe frenar la sustitución."""
+    if rels and cfg.get("media_refresh") and ((jf_url() and jf_key()) or (px_url() and px_token())):
+        threading.Thread(target=media_refresh, args=(list(rels),), daemon=True,
+                         name="codec-forge-refresh").start()
+
+
+def _heavy_reason(sessions):
+    """(transcodificando, motivo) de una lista de sesiones de Jellyfin o Plex."""
+    heavy = [s for s in sessions
+             if s["video_transcode"] or (jf_pause_audio() and s["audio_transcode"])]
+    if not heavy:
+        return False, None
+    s = heavy[0]
+    who = s["user"] or s["device"] or "alguien"
+    kind = "vídeo" if s["video_transcode"] else "solo audio"
+    extra = f" ({s['device']})" if s["device"] and s["user"] else ""
+    donde = f"{s['server']}: " if s.get("server") == "Plex" else ""
+    return True, f"{donde}{who} está viendo «{s['title'][:60]}»{extra} · transcode de {kind}"
+
+
 def _evaluate_jellyfin():
-    """Una sola consulta: estado + sesiones activas."""
+    """Una sola consulta: estado + sesiones activas de Jellyfin y, si está, de Plex."""
     sessions = jellyfin_sessions()
     if sessions is None:
         busy, why = jellyfin_transcoding()
-        return {"busy": busy, "why": why, "method": "proc", "sessions": None}
-    heavy = [s for s in sessions
-             if s["video_transcode"] or (jf_pause_audio() and s["audio_transcode"])]
-    why = None
-    if heavy:
-        s = heavy[0]
-        who = s["user"] or s["device"] or "alguien"
-        kind = "vídeo" if s["video_transcode"] else "solo audio"
-        extra = f" ({s['device']})" if s["device"] and s["user"] else ""
-        why = f"{who} está viendo «{s['title'][:60]}»{extra} · transcode de {kind}"
-    return {"busy": bool(heavy), "why": why, "method": "api", "sessions": sessions}
+        st = {"busy": busy, "why": why, "method": "proc", "sessions": None}
+    else:
+        for s in sessions:
+            s.setdefault("server", "Jellyfin")
+        busy, why = _heavy_reason(sessions)
+        st = {"busy": busy, "why": why, "method": "api", "sessions": sessions}
+    plex = plex_sessions()
+    if plex is not None:
+        p_busy, p_why = _heavy_reason(plex)
+        st["sessions"] = (st["sessions"] or []) + plex
+        st["method"] = f'{st["method"]}+plex'
+        if p_busy and not st["busy"]:
+            st["busy"], st["why"] = True, p_why
+    return st
 
 
 def jellyfin_transcode_state():
@@ -336,8 +537,8 @@ def _find_pid(job_id):
 
 def _tg_call(method, params, chat=None, token=None, timeout=15):
     """Llama a la API del bot. Devuelve (resultado, error)."""
-    tok = (token or TG_TOKEN).strip()
-    cid = (chat or TG_CHAT).strip()
+    tok = (token or tg_token()).strip()
+    cid = (chat or tg_chat()).strip()
     if not (tok and cid):
         return None, _T("sin token o sin chat configurado", "no token or chat configured")
     datos = dict(params)
@@ -401,13 +602,13 @@ def edit_msg(message_id, text, reply_markup=None):
 
 def notify_check():
     """Valida token/chat: getMe + mensaje de prueba."""
-    out = {"configured": bool(TG_TOKEN and TG_CHAT), "chat": TG_CHAT or None}
-    if not TG_TOKEN:
+    out = {"configured": bool(tg_token() and tg_chat()), "chat": tg_chat() or None}
+    if not tg_token():
         out["error"] = "falta el token"
         return out
     try:
         with urllib.request.urlopen(
-            f"https://api.telegram.org/bot{TG_TOKEN}/getMe", timeout=15
+            f"https://api.telegram.org/bot{tg_token()}/getMe", timeout=15
         ) as fh:
             me = json.loads(fh.read() or b"{}")
         out["bot"] = (me.get("result") or {}).get("username")
@@ -805,6 +1006,314 @@ def edit_preset(full, quality=None, speed=None, name=None):
             "samples": count_preset_stats(full_nuevo)}, None
 
 
+# ---------------------------------------------------------------- creador de perfiles
+# Se parte SIEMPRE de un perfil que ya funciona y solo se cambian los campos del
+# formulario: un perfil de HandBrake tiene más de cien claves y escribirlo desde
+# cero es la forma más fácil de acabar con uno que HandBrake rechaza a medias.
+
+# codificadores que ofrece el formulario: (nombre HandBrake, ¿tiene variante de 10 bits?)
+CREATOR_ENCODERS = {
+    "svt_av1": True, "x265": True, "x264": False,
+    "nvenc_av1": True, "nvenc_h265": True,
+    "qsv_av1": True, "qsv_h265": True,
+    "vce_av1": False, "vce_h265": True,
+    "vt_h265": True,
+}
+CREATOR_RESOLUTIONS = {"2160": (3840, 2160), "1080": (1920, 1080), "720": (1280, 720)}
+CREATOR_AUDIO = {"copy", "av_aac", "opus", "ac3", "eac3"}
+CREATOR_FALLBACK = {"av_aac", "opus", "ac3", "eac3"}
+CREATOR_MIXDOWN = {"stereo", "5point1", "none"}
+# lo que se puede copiar sin recodificar; MP4 no admite TrueHD ni DTS
+_COPY_ALL = ["copy:aac", "copy:ac3", "copy:eac3", "copy:truehd", "copy:dts",
+             "copy:dtshd", "copy:mp3", "copy:flac", "copy:opus"]
+_COPY_MP4 = ["copy:aac", "copy:ac3", "copy:eac3", "copy:mp3", "copy:flac", "copy:opus"]
+
+
+def creator_options():
+    """Listas que necesita el formulario (codificadores, rangos, velocidades…)."""
+    encs = []
+    for enc, diez in CREATOR_ENCODERS.items():
+        lo, hi = quality_range(enc)
+        encs.append({"encoder": enc, "ten_bit": diez, "codec": _encoder_codec(enc),
+                     "machines": machines_with(enc),
+                     "quality_min": lo, "quality_max": hi, "quality_name": quality_name(enc),
+                     "speeds": speed_choices(enc)})
+    return {"encoders": encs, "resolutions": list(CREATOR_RESOLUTIONS),
+            "audio": sorted(CREATOR_AUDIO), "fallback": sorted(CREATOR_FALLBACK),
+            "mixdown": sorted(CREATOR_MIXDOWN)}
+
+
+def _preset_node(full):
+    """Nodo completo (todas las claves de HandBrake) de un perfil, o None."""
+    data = _read_json(presets_path()) or {}
+    for ruta, nodo in _walk_preset_paths(data.get("PresetList") or []):
+        if ruta == full:
+            return copy.deepcopy(nodo)
+    return None
+
+
+def _langs(raw):
+    vals = raw if isinstance(raw, list) else str(raw or "").replace(";", ",").split(",")
+    out = []
+    for x in vals:
+        x = str(x).strip().lower()
+        if x:
+            x = _LANG_ALIAS.get(x, x)
+            if not re.fullmatch(r"[a-z]{3}|any", x):
+                raise ValueError(_T(f"idioma no válido: {x} (usa códigos de 3 letras: spa, eng…)",
+                                    f"invalid language: {x} (use 3-letter codes: spa, eng…)"))
+            if x not in out:
+                out.append(x)
+    return out
+
+
+def build_preset(base_full, f):
+    """Perfil nuevo = perfil base + los campos del formulario. Devuelve (nodo, error).
+
+    No guarda nada: lo usan crear y probar.
+    """
+    base = _preset_node((base_full or "").strip().strip("/"))
+    if base is None:
+        return None, _T("no existe el perfil base", "base profile not found")
+    f = dict(f or {})
+    p = base
+    try:
+        nombre = str(f.get("name") or "").strip()[:80]
+        if not nombre:
+            raise ValueError(_T("ponle un nombre al perfil", "give the profile a name"))
+        p["PresetName"] = nombre
+        p["PresetDescription"] = _T(f"Creado en Codec Forge a partir de «{base.get('PresetName')}»",
+                                    f"Created in Codec Forge from “{base.get('PresetName')}”")
+        p["Default"] = False
+        p["Type"] = 1                                  # perfil de usuario
+
+        # --- vídeo
+        enc = str(f.get("encoder") or "").strip().lower()
+        if enc:
+            if enc not in CREATOR_ENCODERS:
+                raise ValueError(_T(f"codificador no admitido: {enc}", f"unsupported encoder: {enc}"))
+            if f.get("ten_bit"):
+                if not CREATOR_ENCODERS[enc]:
+                    raise ValueError(_T(f"{enc} no tiene variante de 10 bits", f"{enc} has no 10-bit variant"))
+                enc += "_10bit"
+            if enc_family(enc) != enc_family(base.get("VideoEncoder")):
+                # perfil, nivel, tune y opciones extra son de cada familia: los
+                # del perfil base no valen para otro codificador
+                p.update(VideoProfile="auto", VideoLevel="auto", VideoTune="",
+                         VideoOptionExtra="")
+            p["VideoEncoder"] = enc
+        enc = p.get("VideoEncoder") or ""
+        if f.get("quality") not in (None, ""):
+            q = float(str(f["quality"]).replace(",", "."))
+            lo, hi = quality_range(enc)
+            if not lo <= q <= hi:
+                raise ValueError(_T(f"la calidad de {enc} va de {lo:g} a {hi:g}",
+                                    f"quality for {enc} goes from {lo:g} to {hi:g}"))
+            p["VideoQualityType"] = 2
+            p["VideoQualitySlider"] = round(q, 2)
+        if str(f.get("speed") or "").strip():
+            sp = str(f["speed"]).strip()
+            validas = speed_choices(enc)
+            if validas and sp not in validas:
+                raise ValueError(_T(f"esa velocidad no vale para {enc}", f"that speed is not valid for {enc}"))
+            p["VideoPreset"] = sp
+        elif speed_choices(enc) and str(p.get("VideoPreset")) not in speed_choices(enc):
+            # la velocidad del perfil base es de otra familia: la del medio
+            vs = speed_choices(enc)
+            p["VideoPreset"] = vs[len(vs) // 2]
+
+        # --- tamaño
+        res = str(f.get("resolution") or "").strip()
+        if res:
+            if res not in CREATOR_RESOLUTIONS:
+                raise ValueError(_T("resolución no admitida", "unsupported resolution"))
+            w, h = CREATOR_RESOLUTIONS[res]
+            p.update(PictureWidth=w, PictureHeight=h, PictureUseMaximumSize=True,
+                     PictureAllowUpscaling=False)
+
+        # --- contenedor
+        fmt = str(f.get("format") or "").strip()
+        if fmt:
+            if fmt not in ("av_mkv", "av_mp4"):
+                raise ValueError(_T("contenedor no admitido", "unsupported container"))
+            p["FileFormat"] = fmt
+        mp4 = (p.get("FileFormat") or "av_mkv") == "av_mp4"
+
+        # --- audio
+        if "audio_langs" in f:
+            p["AudioLanguageList"] = _langs(f.get("audio_langs"))
+        if f.get("audio_tracks"):
+            if f["audio_tracks"] not in ("first", "all"):
+                raise ValueError(_T("selección de audio no válida", "invalid audio selection"))
+            p["AudioTrackSelectionBehavior"] = f["audio_tracks"]
+        if f.get("audio_encoder"):
+            a_enc = str(f["audio_encoder"]).strip().lower()
+            if a_enc not in CREATOR_AUDIO:
+                raise ValueError(_T(f"códec de audio no admitido: {a_enc}", f"unsupported audio codec: {a_enc}"))
+            fb = str(f.get("audio_fallback") or "av_aac").strip().lower()
+            if fb not in CREATOR_FALLBACK:
+                # «none» no se ofrece: HandBrake acabaría usando AAC sin decirlo
+                raise ValueError(_T("el códec de reserva tiene que ser uno real (AAC, Opus, AC3…)",
+                                    "the fallback codec must be a real one (AAC, Opus, AC3…)"))
+            mix = str(f.get("audio_mixdown") or "stereo").strip().lower()
+            if mix not in CREATOR_MIXDOWN:
+                raise ValueError(_T("mezcla no válida", "invalid mixdown"))
+            try:
+                br = int(f.get("audio_bitrate") or 0)
+            except (TypeError, ValueError):
+                raise ValueError(_T("el bitrate de audio tiene que ser un número", "audio bitrate must be a number"))
+            if a_enc != "copy" and not 32 <= br <= 1536:
+                raise ValueError(_T("el bitrate de audio va de 32 a 1536 kbps", "audio bitrate goes from 32 to 1536 kbps"))
+            entrada = {"AudioEncoder": a_enc, "AudioMixdown": mix if a_enc != "copy" else "none",
+                       "AudioSamplerate": "auto", "AudioCompressionLevel": -1.0,
+                       "AudioDitherMethod": "auto", "AudioNormalizeMixLevel": False,
+                       "AudioTrackGainSlider": 0.0, "AudioTrackDRCSlider": 0.0}
+            if a_enc != "copy":
+                entrada["AudioBitrate"] = br
+            p["AudioList"] = [entrada]
+            p["AudioEncoderFallback"] = fb
+            p["AudioCopyMask"] = _COPY_MP4 if mp4 else _COPY_ALL
+        elif mp4 and p.get("AudioCopyMask"):
+            p["AudioCopyMask"] = [m for m in p["AudioCopyMask"] if m in _COPY_MP4]
+
+        # --- subtítulos
+        if "sub_langs" in f:
+            p["SubtitleLanguageList"] = _langs(f.get("sub_langs"))
+        if f.get("sub_tracks"):
+            if f["sub_tracks"] not in ("none", "first", "all"):
+                raise ValueError(_T("selección de subtítulos no válida", "invalid subtitle selection"))
+            p["SubtitleTrackSelectionBehavior"] = f["sub_tracks"]
+        if f.get("sub_burn"):
+            if f["sub_burn"] not in ("none", "foreign", "first"):
+                raise ValueError(_T("opción de quemado no válida", "invalid burn-in option"))
+            p["SubtitleBurnBehavior"] = f["sub_burn"]
+    except ValueError as e:
+        return None, str(e)
+
+    err = _check_preset(p)
+    return (None, err) if err else (p, None)
+
+
+def _check_preset(p):
+    """Lo que nunca debe salir de aquí: un perfil que deja la conversión sin audio."""
+    if (p.get("AudioTrackSelectionBehavior") or "first") == "none":
+        return _T("el perfil no elegiría ninguna pista de audio", "the profile would pick no audio track")
+    lista = p.get("AudioList") or []
+    if not lista:
+        return _T("el perfil no tiene ningún códec de audio", "the profile has no audio codec")
+    return None
+
+
+def create_preset(base_full, fields):
+    """Crea el perfil en «Importados». Devuelve ({full, name}, None) o (None, error)."""
+    nodo, err = build_preset(base_full, fields)
+    if err:
+        return None, err
+    importados = {p.get("PresetName"): p for p in imported_nodes()}
+    nombre = nodo["PresetName"]
+    gui_names = {p["name"] for p in load_presets() if not p["imported"]}
+    if nombre in gui_names:
+        return None, _T("ya hay un perfil de HandBrake con ese nombre", "a HandBrake profile already has that name")
+    if nombre in importados and not fields.get("overwrite"):
+        return None, _T("ya hay un perfil importado con ese nombre", "an imported profile already has that name")
+    importados[nombre] = nodo
+    out = {"VersionMajor": 1, "VersionMinor": 0, "VersionMicro": 0,
+           "PresetList": list(importados.values())}
+    tmp = IMPORT_FILE + ".tmp"
+    os.makedirs(os.path.dirname(IMPORT_FILE) or ".", exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    os.replace(tmp, IMPORT_FILE)
+    _merge_cache["key"] = None
+    _presets_cache["mtime"] = None
+    return {"full": f"Importados/{nombre}", "name": nombre}, None
+
+
+def test_preset(base_full, fields, seconds=5):
+    """Convierte unos segundos de un vídeo sintético con el perfil SIN guardarlo.
+
+    Sirve para saber si HandBrake lo acepta en ESTE servidor (un codificador de
+    tarjeta que aquí no existe falla, aunque en otra máquina funcione) y qué
+    pistas salen. Devuelve {ok, detail, audio, subs, log}.
+    """
+    nodo, err = build_preset(base_full, fields)
+    if err:
+        return {"ok": False, "detail": err, "log": ""}
+    aqui = local_encoders()
+    enc = (nodo.get("VideoEncoder") or "").lower()
+    if aqui is not None and enc not in aqui:
+        otras = [m for m in machines_with(enc) if m != LOCAL_WORKER]
+        return {"ok": False, "log": "", "detail": _T(
+            f"este servidor no tiene el codificador {enc}, así que aquí no se puede probar"
+            + (f"; lo tienen: {', '.join(otras)}" if otras else "; ninguna máquina conectada lo tiene"),
+            f"this server does not have the {enc} encoder, so it can't be tested here"
+            + (f"; available on: {', '.join(otras)}" if otras else "; no connected machine has it"))}
+    tmpdir = tempfile.mkdtemp(prefix="cf-prueba-")
+    try:
+        src = os.path.join(tmpdir, "muestra.mkv")
+        srt = os.path.join(tmpdir, "sub.srt")
+        with open(srt, "w", encoding="utf-8") as fh:
+            fh.write("1\n00:00:00,000 --> 00:00:02,000\nPrueba\n")
+        # vídeo + audio 5.1 en español (AC3) + estéreo en inglés (AAC) + subtítulo:
+        # así se ve qué pistas conserva el perfil
+        gen = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y",
+             "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate=24:duration={seconds}",
+             "-f", "lavfi", "-i", f"sine=f=440:duration={seconds}",
+             "-f", "lavfi", "-i", f"sine=f=660:duration={seconds}",
+             "-i", srt, "-map", "0", "-map", "1", "-map", "2", "-map", "3",
+             "-c:v", "libx264", "-preset", "ultrafast",
+             "-c:a:0", "ac3", "-ac:a:0", "6", "-c:a:1", "aac", "-c:s", "srt",
+             "-metadata:s:a:0", "language=spa", "-metadata:s:a:1", "language=eng",
+             "-metadata:s:s:0", "language=spa", src],
+            capture_output=True, text=True, timeout=60)
+        if gen.returncode != 0:
+            return {"ok": False, "detail": _T("no se pudo generar el vídeo de prueba (¿falta ffmpeg?)",
+                                              "could not generate the test video (is ffmpeg missing?)"),
+                    "log": (gen.stderr or "")[-1500:]}
+        pfile = os.path.join(tmpdir, "perfil.json")
+        # la versión del fichero importa: con una antigua (1.0.0) HandBrake
+        # «actualiza» el perfil y rompe claves modernas (PictureRotate…). Se usa
+        # la del presets.json real, que es la que ve HandBrake al convertir.
+        real = _read_json(presets_path())
+        cabecera = {k: v for k, v in (real.items() if isinstance(real, dict) else [])
+                    if k.startswith("Version")} or {"VersionMajor": 59, "VersionMinor": 0,
+                                                    "VersionMicro": 0}
+        with open(pfile, "w", encoding="utf-8") as fh:
+            json.dump(dict(cabecera, PresetList=[nodo]), fh)
+        ext = ".mp4" if nodo.get("FileFormat") == "av_mp4" else ".mkv"
+        out = os.path.join(tmpdir, "salida" + ext)
+        try:
+            r = subprocess.run([HANDBRAKE, "-i", src, "-o", out, "--preset-import-file", pfile,
+                                "--preset", nodo["PresetName"], "--no-markers"],
+                               capture_output=True, text=True, timeout=300)
+        except FileNotFoundError:
+            return {"ok": False, "detail": _T("HandBrakeCLI no está instalado en este servidor",
+                                              "HandBrakeCLI is not installed on this server"), "log": ""}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "detail": _T("HandBrake tardó demasiado (más de 5 min)",
+                                              "HandBrake took too long (over 5 min)"), "log": ""}
+        log = ((r.stdout or "") + (r.stderr or ""))[-3000:]
+        if r.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
+            return {"ok": False, "log": log, "detail": _T(
+                f"HandBrake no pudo convertir con este perfil (código {r.returncode}). "
+                "Si el codificador es de tarjeta (NVENC, QSV, VCE), puede que este servidor no la tenga.",
+                f"HandBrake could not convert with this profile (code {r.returncode}). "
+                "If the encoder is a GPU one (NVENC, QSV, VCE), this server may not have it.")}
+        data = _probe(out)
+        audio = [f'{(s.get("tags") or {}).get("language", "und")} {s.get("codec_name")}'
+                 for s in data.get("streams", []) if s.get("codec_type") == "audio"]
+        subs = [(s.get("tags") or {}).get("language", "und")
+                for s in data.get("streams", []) if s.get("codec_type") == "subtitle"]
+        v = _vstream(data) or {}
+        ok = bool(audio)
+        return {"ok": ok, "log": log, "audio": audio, "subs": subs,
+                "video": f'{v.get("codec_name")} {v.get("width")}x{v.get("height")}',
+                "detail": "" if ok else _T("la salida no tiene audio", "the output has no audio")}
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def clear_imported():
     for path in (IMPORT_FILE, MERGED_FILE):
         try:
@@ -867,6 +1376,16 @@ def load_presets():
                 "audio_fallback": p.get("AudioEncoderFallback"),
                 "audio_bitrate": ((p.get("AudioList") or [{}])[0] or {}).get("AudioBitrate"),
                 "audio_mixdown": ((p.get("AudioList") or [{}])[0] or {}).get("AudioMixdown"),
+                # lista completa de codificadores y reglas de selección: con
+                # ellos se predice qué pistas tendrá la salida antes de encolar
+                "audio_list": [str((a or {}).get("AudioEncoder") or "").lower()
+                               for a in (p.get("AudioList") or [])],
+                "audio_secondary_first": p.get("AudioSecondaryEncoderMode", True) is not False,
+                "audio_behavior": (p.get("AudioTrackSelectionBehavior") or "first").lower(),
+                "sub_langs": [str(x).strip().lower()
+                              for x in (p.get("SubtitleLanguageList") or [])],
+                "sub_behavior": (p.get("SubtitleTrackSelectionBehavior") or "none").lower(),
+                "sub_burn": (p.get("SubtitleBurnBehavior") or "none").lower(),
                 "type": p.get("Type"),
                 "codec": _encoder_codec(p.get("VideoEncoder")),
                 "mine": bool(path) and path[0] == "My Presets",
@@ -890,6 +1409,7 @@ def load_presets():
 CHK_EN = {
     "file": "Output file", "probe": "ffprobe", "vstream": "Video stream",
     "codec": "Codec", "duration": "Duration", "audio": "Audio tracks",
+    "audio_expected": "Expected audio tracks",
     "decode": "Decodes cleanly", "timestamps": "Timestamps in order",
     "size": "Space saved",
 }
@@ -954,18 +1474,60 @@ def _update(conn, job_id, **fields):
 LOCAL_WORKER = "local"
 
 
+def _first_doable(conn, worker):
+    """Primer trabajo en cola de esa máquina que su HandBrake puede hacer.
+
+    Los que necesitan un codificador que la máquina no tiene (un perfil QSV en
+    un equipo sin QSV) se saltan y se quedan en cola con el motivo, en vez de
+    entregarse y fallar al instante con un «error 3» que no explica nada.
+    """
+    tiene = machine_encoders(worker)
+    rows = conn.execute(
+        "SELECT * FROM jobs WHERE status = 'queued' AND COALESCE(worker, ?) = ?"
+        " ORDER BY COALESCE(priority, id), id", (LOCAL_WORKER, worker)).fetchall()
+    for row in rows:
+        job = dict(row)
+        enc = preset_encoder(job.get("preset_full") or "")
+        if tiene is None or not enc or enc in tiene:
+            return job
+        motivo = "⏸ " + (encoder_problem(worker, job.get("preset_full") or "") or "")
+        if job.get("message") != motivo[:250]:
+            _update(conn, job["id"], message=motivo[:250])
+            conn.commit()
+    return None
+
+
 def _next_queued(conn):
-    row = conn.execute(
-        "SELECT * FROM jobs WHERE status = 'queued' "
-        "AND COALESCE(worker, ?) = ? ORDER BY COALESCE(priority, id), id LIMIT 1",
-        (LOCAL_WORKER, LOCAL_WORKER)
-    ).fetchone()
-    return dict(row) if row else None
+    return _first_doable(conn, LOCAL_WORKER)
+
+
+def _inside(root, path):
+    """¿`path` queda dentro de `root` una vez resueltos los «..»? (sin seguir enlaces:
+    una biblioteca con carpetas enlazadas sigue funcionando)."""
+    r = os.path.normpath(root)
+    return os.path.normpath(path).startswith(r + os.sep)
+
+
+def library_path(raw):
+    """Ruta de un fichero de la biblioteca, normalizada, o None si se sale de ella.
+
+    «/media/../../etc/passwd» empieza por «/media/» pero no está dentro: sin
+    normalizar, se encolaba y la salida (y una sustitución) se escribían fuera de
+    las carpetas de la app.
+    """
+    if not isinstance(raw, str) or "\0" in raw:
+        return None
+    p = os.path.normpath(raw)
+    return p if _inside(LIBRARY_ROOT, p) else None
 
 
 def _unique_output(rel, ext):
     base = os.path.splitext(rel)[0]
     target = os.path.join(OUTPUT_ROOT, base)
+    if not _inside(OUTPUT_ROOT, target):
+        # segunda barrera: un trabajo con una ruta rara nunca escribe fuera
+        raise ValueError(_T("ruta de salida fuera de la carpeta de convertidos",
+                            "output path outside the output folder"))
     n = 1
     while os.path.exists(target + ext):
         target = os.path.join(OUTPUT_ROOT, f"{base} ({n})")
@@ -1144,10 +1706,10 @@ def _loop(orphans=()):
                 _set(paused=None)
                 time.sleep(2)
                 continue
-            if jf_pause():
+            if jf_pause() and pause_hits(LOCAL_WORKER):
                 busy, why, _m = jellyfin_transcode_state()
                 if busy:
-                    _set(paused=f"Jellyfin transcodificando — {why}")
+                    _set(paused=f"{media_names()} transcodificando — {why}")
                     time.sleep(15)
                     continue
             _set(paused=None)
@@ -1252,7 +1814,7 @@ def _audio_plan(path, preset_full):
     if not tracks:
         return [], ""
     pcfg = _preset_audio_cfg(preset_full)
-    wanted = cfg.audio_langs() or (pcfg.get("audio_langs") or [])
+    wanted = [_LANG_ALIAS.get(x, x) for x in (cfg.audio_langs() or (pcfg.get("audio_langs") or []))]
     if not wanted:
         return [], ""          # sin idiomas configurados: no se toca el audio
 
@@ -1327,6 +1889,203 @@ def _audio_plan(path, preset_full):
     return args, " (audio más ligero — %s)" % desc
 
 
+# ---------------------------------------------------------------- previsualización de pistas
+# Qué pistas tendrá la salida, calculado ANTES de encolar con las mismas reglas
+# que HandBrake (selección por idioma + lista de codificadores + passthru). Un
+# perfil con AudioList vacía o un passthru sin fallback dejaba la conversión sin
+# audio y solo se sabía al verificarla, después de horas convirtiendo.
+
+# códec de ffprobe -> nombre de passthru de HandBrake (copy:<nombre>)
+_HB_COPY = {"aac": "aac", "ac3": "ac3", "eac3": "eac3", "dts": "dts",
+            "truehd": "truehd", "mp3": "mp3", "mp2": "mp2", "flac": "flac", "opus": "opus"}
+# subtítulos de imagen: MP4 no los admite salvo quemados
+_BITMAP_SUBS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
+
+
+def _sub_tracks(path):
+    """Pistas de subtítulos en orden: n, idioma, códec y si son forzadas. None si falla."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "s",
+             "-show_entries", "stream=index,codec_name:stream_tags=language:stream_disposition=forced",
+             "-of", "json", path],
+            capture_output=True, text=True, timeout=90,
+        )
+        data = json.loads(r.stdout or "{}")
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return None
+    out = []
+    for st in data.get("streams", []):
+        lang = ((st.get("tags") or {}).get("language") or "").strip().lower()
+        out.append({"n": len(out) + 1, "lang": _LANG_ALIAS.get(lang, lang) or "und",
+                    "codec": (st.get("codec_name") or "").lower(),
+                    "forced": bool((st.get("disposition") or {}).get("forced"))})
+    return out
+
+
+def _hb_select(tracks, langs, behavior, first_if_none):
+    """Pistas que elige HandBrake por idioma (AudioTrackSelectionBehavior y similares)."""
+    if behavior == "none" or not tracks:
+        return []
+    if not langs or "any" in langs:
+        return list(tracks) if behavior == "all" else tracks[:1]
+    sel = []
+    for lang in langs:
+        match = [t for t in tracks if t["lang"] == lang and t not in sel]
+        sel += match if behavior == "all" else match[:1]
+    if not sel and first_if_none:
+        sel = tracks[:1]           # ninguna casa: HandBrake se queda con la primera
+    return sel
+
+
+def _hb_encode(enc, codec, mask, fallback):
+    """Cómo sale una pista con ese codificador: 'copia ac3', 'av_aac'…
+
+    Si no se puede copiar se usa el códec de reserva; con «none» o sin él,
+    HandBrake (1.9) recodifica a AAC: no descarta la pista (comprobado).
+    """
+    enc = (enc or "").lower()
+    if not enc.startswith("copy"):
+        return enc or "av_aac"
+    if ":" in enc:
+        allowed = [enc.split(":", 1)[1]]
+    else:
+        # passthru automático: lo que permita AudioCopyMask (vacía = todo)
+        allowed = [m.split(":", 1)[1] for m in mask if ":" in m] or list(_HB_COPY.values()) + ["dtshd"]
+    hb = _HB_COPY.get(codec)
+    if hb and (hb in allowed or (hb == "dts" and "dtshd" in allowed)):
+        return f"copia {hb}"
+    fb = (fallback or "").lower()
+    return fb if fb not in ("", "none") else "av_aac"
+
+
+
+
+
+def _sub_cfg(pcfg):
+    """(idiomas, comportamiento, ¿lo fija Ajustes?) de subtítulos para un perfil.
+
+    Ajustes → Subtítulos manda sobre el perfil: con idiomas y sin modo se
+    conservan todas las pistas de esos idiomas (si el perfil tenía «ninguno», los
+    idiomas no servirían de nada).
+    """
+    langs = [_LANG_ALIAS.get(x, x) for x in cfg.sub_langs()]
+    mode = cfg.get("sub_mode") or ""
+    if mode == "none":
+        return [], "none", True
+    if langs or mode:
+        return langs, mode or "all", True
+    return pcfg.get("sub_langs") or [], pcfg.get("sub_behavior") or "none", False
+
+
+def _sub_args(preset_full):
+    """Argumentos de subtítulos para HandBrakeCLI según Ajustes (vacío = el perfil)."""
+    langs, behavior, propio = _sub_cfg(_preset_audio_cfg(preset_full))
+    if not propio:
+        return []
+    if behavior == "none":
+        return ["--subtitle", "none"]
+    return ["--subtitle-lang-list", ",".join(langs) or "any",
+            "--all-subtitles" if behavior == "all" else "--first-subtitle"]
+
+
+def preview_tracks(path, preset_full):
+    """Pistas de audio y subtítulos previstas para la salida. No toca nada.
+
+    Devuelve {audio_in, audio_out, subs_in, subs_out, warnings, note}. Cada pista de
+    salida: {lang, codec, how}. `how` dice si se copia, se recodifica o se quema.
+    """
+    pcfg = _preset_audio_cfg(preset_full)
+    if not pcfg:
+        raise ValueError(_T("perfil desconocido", "unknown profile"))
+    a_src = _audio_tracks(path)
+    s_src = _sub_tracks(path)
+    res = {"audio_in": len(a_src or []), "audio_out": [], "subs_in": len(s_src or []),
+           "subs_out": [], "warnings": [], "note": ""}
+    if a_src is None:
+        res["warnings"].append(_T("ffprobe no pudo leer el fichero", "ffprobe could not read the file"))
+        return res
+
+    mask = pcfg.get("audio_copy_mask") or []
+    fallback = pcfg.get("audio_fallback")
+    args, note = _audio_plan(path, preset_full) if a_src else ([], "")
+    res["note"] = note.strip(" ()")
+    if "--audio" in args:
+        # pistas concretas elegidas por la app, todas con el mismo codificador
+        idx = [int(x) for x in args[args.index("--audio") + 1].split(",")]
+        enc = args[args.index("-E") + 1] if "-E" in args else (pcfg.get("audio_encoder") or "")
+        fb = args[args.index("--audio-fallback") + 1] if "--audio-fallback" in args else fallback
+        chosen = [t for t in a_src if t["n"] in idx]
+        encoders = [enc]
+
+    else:
+        langs = pcfg.get("audio_langs") or []
+        if "--audio-lang-list" in args:
+            langs = args[args.index("--audio-lang-list") + 1].split(",")
+        behavior = pcfg.get("audio_behavior") or "first"
+        if "--audio-lang-list" in args and behavior == "none":
+            behavior = "first"     # con la lista de idiomas de la app HandBrake elige igualmente
+        chosen = _hb_select(a_src, langs, behavior, True)
+        encoders = pcfg.get("audio_list") or []
+
+        fb = fallback
+        if a_src and chosen and not encoders:
+            res["warnings"].append(_T(
+                "el perfil no tiene ningún codificador de audio (AudioList vacía)",
+                "the profile has no audio encoder (empty AudioList)"))
+    # AudioSecondaryEncoderMode (activado por defecto en HandBrake): solo la
+    # primera pista elegida sale con todos los códecs de AudioList; las demás,
+    # solo con el primero. Comprobado con HandBrake 1.9.
+    solo_primero = bool(pcfg.get("audio_secondary_first", True))
+    for n, t in enumerate(chosen):
+        for enc in (encoders if n == 0 or not solo_primero else encoders[:1]):
+            res["audio_out"].append({"lang": t["lang"], "codec": t["codec"],
+                                     "how": _hb_encode(enc, t["codec"], mask, fb),
+                                     "channels": t["channels"]})
+    if a_src and not res["audio_out"]:
+        res["warnings"].insert(0, _T("la salida NO tendrá audio", "the output will have NO audio"))
+
+    if s_src:
+        s_langs, s_behavior, _propio = _sub_cfg(pcfg)
+        subs = _hb_select(s_src, s_langs, s_behavior, False)
+        burn = pcfg.get("sub_burn") or "none"
+        quemar = subs[0] if subs and burn in ("first", "foreign_first") else None
+        mp4 = (pcfg.get("format") or "").endswith("mp4")
+        sin_sitio = []
+        for t in subs:
+            if t is quemar:
+                res["subs_out"].append({"lang": t["lang"], "codec": t["codec"], "how": "quemado"})
+            elif mp4 and t["codec"] in _BITMAP_SUBS:
+                sin_sitio.append(t)
+            else:
+                res["subs_out"].append({"lang": t["lang"], "codec": t["codec"], "how": "copia"})
+        if sin_sitio:
+            res["warnings"].append(_T(
+                "MP4 no admite subtítulos de imagen: se pierden %d" % len(sin_sitio),
+                "MP4 cannot hold image subtitles: %d dropped" % len(sin_sitio)))
+    return res
+
+
+def preview_many(paths, preset_full, limit=10, worker=None):
+    """Previsualización de varios ficheros (los primeros `limit`: ffprobe no es gratis)."""
+    out = []
+    problema = encoder_problem(worker or LOCAL_WORKER, preset_full)
+    for path in paths[:limit]:
+        path = library_path(path)
+        if not path:
+            continue
+        item = {"path": path, "name": os.path.basename(path)}
+        try:
+            item.update(preview_tracks(path, preset_full))
+        except ValueError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            item.update(audio_in=0, audio_out=[], subs_in=0, subs_out=[], note="",
+                        warnings=[f"{type(e).__name__}: {e}"[:200]])
+        out.append(item)
+    return {"items": out, "unchecked": max(0, len(paths) - limit), "machine_problem": problema}
+
+
 # ISO 639-1 -> 639-2/B: HandBrake compara con los códigos B, así que una pista
 # etiquetada "es" o "ja" nunca casa con el "spa"/"jpn" de AudioLanguageList.
 _LANG_ALIAS = {
@@ -1334,6 +2093,13 @@ _LANG_ALIAS = {
     "pt": "por", "ru": "rus", "ko": "kor", "zh": "chi", "ca": "cat", "pl": "pol",
     "nl": "dut", "sv": "swe", "no": "nor", "nb": "nob", "da": "dan", "fi": "fin",
     "ar": "ara", "hi": "hin", "tr": "tur", "he": "heb", "el": "gre", "cs": "cze",
+    # ISO 639-2/T → /B: «deu» y «ger» son el mismo alemán, pero HandBrake y las
+    # etiquetas de MKV usan la forma B. Un MP4 trae la T: sin esto, «deu» en
+    # Ajustes no casaba nunca con una pista «ger» (ni al revés).
+    "deu": "ger", "fra": "fre", "zho": "chi", "nld": "dut", "ces": "cze", "ell": "gre",
+    "fas": "per", "ron": "rum", "slk": "slo", "sqi": "alb", "hye": "arm", "eus": "baq",
+    "mya": "bur", "kat": "geo", "isl": "ice", "mkd": "mac", "msa": "may", "cym": "wel",
+    "bod": "tib",
 }
 
 
@@ -1491,6 +2257,16 @@ def verify_output(src, out, preset_full):
             f'{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original', "audio")
     else:
         add("Audio", True, "el original no tenía audio", "audio")
+
+    # lo previsto con el perfil y los ajustes de audio (mismo cálculo que la
+    # previsualización de antes de encolar): una pista de menos es un aviso
+    try:
+        esperadas = len(preview_tracks(src, preset_full)["audio_out"]) if a_src else 0
+    except Exception:  # noqa: BLE001
+        esperadas = None
+    if esperadas is not None and a_src:
+        add("Pistas de audio previstas", len(a_out) >= esperadas,
+            f"{len(a_out)} de {esperadas} previstas", "audio_expected")
 
     ok_dec, detail = _decodes_clean(out)
     add("Decodifica sin errores", ok_dec, detail or "15 s decodificados limpios", "decode")
@@ -1721,7 +2497,7 @@ def _pause_monitor(pid, job_id):
             with _lock:
                 manual = bool(_state.get("manual"))
             auto, why = False, None
-            if jf_pause() and jf_action() == "suspend":
+            if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
                 cache = jellyfin_state(6)
                 auto, why = cache["busy"], cache["why"]
             want = manual or auto
@@ -1734,14 +2510,14 @@ def _pause_monitor(pid, job_id):
                     break
                 _mark_paused()
                 if manual and auto:
-                    motivo = "pausado por ti (Jellyfin también transcodifica)"
+                    motivo = f"pausado por ti ({media_names()} también transcodifica)"
                     banner = "pausa manual"
                 elif manual:
                     motivo = "⏸ pausado por ti"
                     banner = "pausa manual"
                 else:
-                    motivo = f"⏸ pausado: Jellyfin transcodificando — {why}"
-                    banner = f"Jellyfin transcodificando — {why}"
+                    motivo = f"⏸ pausado: {media_names()} transcodificando — {why}"
+                    banner = f"{media_names()} transcodificando — {why}"
                 _set(suspended=True, paused=banner)
                 _update(conn, job_id, message=motivo[:250])
                 if not manual:
@@ -1815,7 +2591,7 @@ def resume(job_id):
                 job["status"] == "running":
             # igual que en local: si Jellyfin sigue transcodificando, no se
             # reanuda (el agente volvería a congelarse en el siguiente reporte)
-            if jf_pause() and jf_action() == "suspend":
+            if jf_pause() and jf_action() == "suspend" and pause_hits(job["worker"]):
                 cache = jellyfin_state(2)
                 if cache["busy"]:
                     conn.close()
@@ -1830,7 +2606,7 @@ def resume(job_id):
         if _state.get("job_id") != job_id or not _state.get("pid"):
             return False, _T("ese trabajo no está en ejecución", "that job is not running")
         pid = _state["pid"]
-    if jf_pause() and jf_action() == "suspend":
+    if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
         cache = jellyfin_state(2)
         if cache["busy"]:
             return False, f'no se puede reanudar: {cache["why"]}'
@@ -1874,23 +2650,28 @@ def _jellyfin_auto(conn, busy, why=None, action="suspend", now=None):
         " paused_sec, pause_since, cancel_requested, requeue_after_jf"
         " FROM jobs WHERE status = 'running'"
         " AND worker IS NOT NULL AND worker != ?", (LOCAL_WORKER,))]
+    servidor = media_names()
     for job in rows:
         nombre = _tg((job.get("name") or "")[:80])
         quien = _tg(job.get("worker") or "")
-        if busy and action == "requeue":
+        # solo las máquinas elegidas en Ajustes (vacío = todas); las demás se
+        # tratan como si no hubiera transcodificación y, si estaban pausadas
+        # por ella, se reanudan
+        afecta = busy and pause_hits(job.get("worker"))
+        if afecta and action == "requeue":
             if job.get("cancel_requested") or job.get("requeue_after_jf"):
                 continue
             _update(conn, job["id"], cancel_requested=1, requeue_after_jf=1,
                     pause_requested=0, pause_auto=0,
                     paused_sec=_sum_paused(job, ahora), pause_since=None,
-                    message="reencolado: Jellyfin empezó a transcodificar")
+                    message=f"reencolado: {servidor} empezó a transcodificar")
             # el aviso lo manda _close_job al devolverlo a la cola
-        elif busy:
+        elif afecta:
             if job.get("pause_requested"):
                 continue        # ya pausado (por el usuario o por Jellyfin)
             _update(conn, job["id"], pause_requested=1, pause_auto=1,
                     pause_since=job.get("pause_since") or ahora,
-                    message=f"⏸ pausado: Jellyfin transcodificando — {why}")
+                    message=f"⏸ pausado: {servidor} transcodificando — {why}")
             avisos.append(_T(
                 f"⏸ <b>Conversión pausada</b>\n<i>{nombre}</i> en <b>{quien}</b>\n{_tg(why or '')}\nSe reanuda sola al terminar.",
                 f"⏸ <b>Conversion paused</b>\n<i>{nombre}</i> on <b>{quien}</b>\n{_tg(why or '')}\nIt resumes by itself when done."))
@@ -1940,6 +2721,7 @@ def _build_cmd(job):
     ]
     audio_args, note = _audio_plan(job["path"], job["preset_full"] or "")
     cmd += audio_args
+    cmd += _sub_args(job["preset_full"] or "")
     return cmd, out_base + ext, note
 
 
@@ -2051,7 +2833,8 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
         if os.path.exists(_cancel_flag(job_id)):
             return None
 
-        if jf_action() == "requeue" and time.time() - last_jf_check > 60:
+        if jf_action() == "requeue" and pause_hits(LOCAL_WORKER) and \
+                time.time() - last_jf_check > 60:
             last_jf_check = time.time()
             busy, _why, _m = jellyfin_transcode_state()
             if busy:
@@ -2163,18 +2946,20 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 started=None, out_path=None, pid=None,
                 cancel_requested=0, requeue_after_jf=0, pause_requested=0,
                 pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0,
-                message="reencolado: Jellyfin empezó a transcodificar")
-        notify(_T(f"⏸ <b>Conversión pausada</b>\nJellyfin está transcodificando, así que "
+                message=f"reencolado: {media_names()} empezó a transcodificar")
+        notify(_T(f"⏸ <b>Conversión pausada</b>\n{media_names()} está transcodificando, así que "
                   f"<i>{_tg(job['name'][:80])}</i> vuelve a la cola.",
-                  f"⏸ <b>Conversion re-queued</b>\nJellyfin is transcoding, so "
+                  f"⏸ <b>Conversion re-queued</b>\n{media_names()} is transcoding, so "
                   f"<i>{_tg(job['name'][:80])}</i> goes back to the queue."))
     elif canceled:
         _update(conn, job["id"], status="canceled", finished=fin, paused_sec=pausado,
                 message="cancelado por el usuario", log="\n".join(log_lines[-15:]))
         _drop_outputs(out_base)
     else:
+        motivo = encoder_problem(job.get("worker") or LOCAL_WORKER, job.get("preset_full") or "")
         _update(conn, job["id"], status="error", finished=fin, paused_sec=pausado,
-                message=f"HandBrake salió con código {rc}",
+                message=(f"HandBrake salió con código {rc}: {motivo}" if motivo
+                         else f"HandBrake salió con código {rc}")[:250],
                 log="\n".join(log_lines[-25:]))
         notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
                                  f"código {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}",
@@ -2191,7 +2976,7 @@ def _recover_pause_text(job, suspended):
     """Cómo se describe una pausa recuperada al reiniciar la app (None si no lo está)."""
     if not suspended:
         return None
-    return "pausa manual" if job.get("pause_manual") else "pausado por Jellyfin"
+    return "pausa manual" if job.get("pause_manual") else f"pausado por {media_names()}"
 
 
 def _watch(job_id, job, pid, out_path, note=""):
@@ -2227,7 +3012,7 @@ def _watch(job_id, job, pid, out_path, note=""):
     if suspended:
         _update(conn, job_id, message=("⏸ pausado por ti (recuperado tras reinicio)"
                                        if manual else
-                                       "⏸ pausado por Jellyfin (recuperado tras reinicio)"))
+                                       f"⏸ pausado por {media_names()} (recuperado tras reinicio)"))
     if pid:
         threading.Thread(target=_pause_monitor, args=(pid, job_id),
                          daemon=True, name="pause-monitor").start()
@@ -2331,8 +3116,8 @@ def _done_message(job, size, ok, checks):
         if pausa >= 60:
             linea += _T(f" · {_fmt_dur(pausa)} en pausa", f" · {_fmt_dur(pausa)} paused")
         lines.append(linea)
-    if BASE_URL:
-        lines.append(f'<a href="{BASE_URL}?v=queue">{_T("Abrir la cola", "Open the queue")}</a>')
+    if base_url():
+        lines.append(f'<a href="{base_url()}?v=queue">{_T("Abrir la cola", "Open the queue")}</a>')
     return "\n".join(lines)
 
 
@@ -2342,14 +3127,18 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     if preset not in presets:
         raise ValueError(_T("perfil desconocido", "unknown profile"))
     leaf = presets[preset]["name"]
+    problema = encoder_problem(worker or LOCAL_WORKER, preset)
+    if problema:
+        raise ValueError(problema)
 
     conn = db.connect()
     created = []
     skipped = []          # se mantiene la forma de la respuesta; ya no se descarta nada
     now = time.time()
     for p in paths:
-        if not p.startswith(LIBRARY_ROOT + "/"):
-            continue
+        p = library_path(p)
+        if not p:
+            continue                       # fuera de la biblioteca (o con «..»)
         dup = conn.execute(
             "SELECT id FROM jobs WHERE path = ? AND status IN ('queued','running')", (p,)
         ).fetchone()
@@ -2934,8 +3723,11 @@ def remove_preview(ids):
     return files, skipped
 
 
-def delete(job_id):
+def delete(job_id, keep_output=False):
     """Quita un trabajo terminado y borra su conversión si sigue en la salida.
+
+    Con keep_output=True solo se quita de la cola: la conversión se queda en la
+    carpeta de salida tal cual.
 
     Devuelve (quitado, ruta borrada, error). Si el fichero no se puede borrar no
     se quita la fila: el trabajo se quedaría huérfano sin forma de encontrarlo.
@@ -2945,7 +3737,7 @@ def delete(job_id):
         job, err = _removable(conn, job_id)
         if err:
             return False, None, err["error"]
-        f, ferr = _remove_output(job)
+        f, ferr = (None, None) if keep_output else _remove_output(job)
         if ferr:
             return False, None, ferr
         conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
@@ -2955,9 +3747,10 @@ def delete(job_id):
         conn.close()
 
 
-def delete_many(ids):
+def delete_many(ids, keep_output=False):
     """Quita varios trabajos terminados y borra sus conversiones.
 
+    Con keep_output=True solo se quitan de la cola y no se borra ningún fichero.
     Devuelve (quitados, omitidos, ficheros borrados).
     """
     conn = db.connect()
@@ -2968,7 +3761,7 @@ def delete_many(ids):
             if err:
                 skipped.append(err)
                 continue
-            f, ferr = _remove_output(job)
+            f, ferr = (None, None) if keep_output else _remove_output(job)
             if ferr:
                 skipped.append({"id": jid, "name": job["name"], "error": ferr})
                 continue
@@ -3033,13 +3826,17 @@ def status():
             "suspended": bool(_state.get("suspended")),
             "pause_manual": bool(_state.get("manual")),
             "jellyfin_api": bool(jf_url() and jf_key()),
+            "plex_api": bool(px_url() and px_token()),
+            "media_names": media_names(),
+            "library_root": LIBRARY_ROOT,      # ejemplo en Ajustes → rutas de Jellyfin/Plex
+            "pause_nodes": pause_nodes(),
             "keep_originals": keep_originals(),
             # solo si hay bot Y chat: nunca el token, que no salga al navegador
-            "notify": bool(TG_TOKEN and TG_CHAT),
+            "notify": bool(tg_token() and tg_chat()),
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
-    if jf_pause() or jf_url():
+    if jf_pause() or jf_url() or px_url():
         cache = jellyfin_state()
         st["jellyfin_transcoding"] = cache["busy"]
         st["jellyfin_why"] = cache["why"]
@@ -3255,6 +4052,9 @@ CHUNK_BYTES = 8 * 1024 * 1024
 def _swap_paths(job):
     rel = job["path"][len(LIBRARY_ROOT) + 1:]
     src_rw = os.path.join(LIBRARY_RW, rel)
+    if not library_path(job["path"]) or not _inside(LIBRARY_RW, src_rw):
+        # segunda barrera: nunca se sustituye nada fuera de la biblioteca
+        raise ValueError(_T("ruta fuera de la biblioteca", "path outside the library"))
     return rel, src_rw
 
 
@@ -3354,7 +4154,10 @@ def _prepare_replace(job_id):
     if not out or not os.path.exists(out):
         return None, _T("la conversión ya no está en disco", "the conversion is no longer on disk")
 
-    rel, src_rw = _swap_paths(job)
+    try:
+        rel, src_rw = _swap_paths(job)
+    except ValueError as e:
+        return None, str(e)
     if not os.path.exists(src_rw):
         return None, _T("no encuentro el original en el montaje de escritura",
                         "cannot find the original in the writable mount")
@@ -3437,6 +4240,7 @@ def replace_many(ids):
 def _do_replace_batch(items):
     notify_each = len(items) == 1
     ok_n = fail_n = 0
+    cambiados = []                 # rutas relativas sustituidas: se avisa a Jellyfin/Plex
     try:
         for n, item in enumerate(items, start=1):
             job = item["job"]
@@ -3468,6 +4272,8 @@ def _do_replace_batch(items):
                             {"id": job["id"], "name": job["name"], "error": err})
             ok_n += 1 if ok else 0
             fail_n += 0 if ok else 1
+            if ok:
+                cambiados.append(job.get("rel") or job["path"][len(LIBRARY_ROOT) + 1:])
         if not notify_each:
             notify_event("replace", _T(f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
                                        + (f", {fail_n} con error" if fail_n else ""),
@@ -3479,6 +4285,7 @@ def _do_replace_batch(items):
             scanner.scan(force=False)
         except Exception:  # noqa: BLE001
             pass
+        _media_refresh_async(cambiados)
 
 
 def _replace_one(item, notify_item=True):
@@ -3579,7 +4386,11 @@ def undo_replace(job_id):
         conn.close()
         return False, _T("al sustituir se borró el original: no hay nada que restaurar",
                      "the original was deleted on replace: nothing to restore")
-    rel, src_rw = _swap_paths(job)
+    try:
+        rel, src_rw = _swap_paths(job)
+    except ValueError as e:
+        conn.close()
+        return False, str(e)
     backup = os.path.join(LIBRARY_RW, ORIGINALS_NAME, rel)
     if not os.path.exists(backup):
         conn.close()
@@ -3615,6 +4426,7 @@ def undo_replace(job_id):
         conn.close()
         return False, f"{type(e).__name__}: {e}"
     _update(conn, job_id, replaced=0, replaced_at=None, message="sustitución deshecha")
+    _media_refresh_async([rel])
     conn.commit()
     conn.close()
     # la biblioteca cambió (vuelve el original y desaparece el .mkv): sin esto
@@ -3627,7 +4439,93 @@ def undo_replace(job_id):
 
 
 # ---------------------------------------------------------------- máquinas (workers)
-def touch_worker(name, host="", version="", job_id=None, reports_jobs=False):
+def parse_encoders(help_text):
+    """Codificadores de vídeo que ofrece HandBrakeCLI en esta máquina (de su --help).
+
+    HandBrake solo lista los que puede usar aquí: sin la tarjeta (o sin su
+    driver) QSV, NVENC o VCE ni aparecen. Devuelve una lista en minúsculas, o
+    None si el texto no trae la sección (versión rara o error).
+    """
+    out, dentro = [], False
+    for linea in (help_text or "").splitlines():
+        t = linea.strip()
+        if t.startswith("-e, --encoder"):
+            dentro = True
+            continue
+        if dentro:
+            if t.startswith("-") or not t:
+                break
+            out.append(t.split()[0].lower())
+    return out or None
+
+
+_local_encoders = {"t": 0.0, "list": None}
+
+
+def local_encoders(max_age=3600):
+    """Codificadores de este servidor (se miran una vez por hora)."""
+    if _local_encoders["list"] is None or time.time() - _local_encoders["t"] > max_age:
+        try:
+            r = subprocess.run([HANDBRAKE, "--help"], capture_output=True, text=True, timeout=30)
+            lista = parse_encoders((r.stdout or "") + (r.stderr or ""))
+        except (OSError, subprocess.TimeoutExpired):
+            lista = None
+        _local_encoders.update(t=time.time(), list=lista)
+    return _local_encoders["list"]
+
+
+def machine_encoders(worker):
+    """Codificadores de una máquina, o None si no se saben (agente antiguo, sin HandBrake…)."""
+    if (worker or LOCAL_WORKER) == LOCAL_WORKER:
+        return local_encoders()
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT encoders FROM workers WHERE name = ?", (worker,)).fetchone()
+    finally:
+        conn.close()
+    try:
+        lista = json.loads(row["encoders"]) if row and row["encoders"] else None
+    except (TypeError, ValueError):
+        lista = None
+    return [str(e).lower() for e in lista] if isinstance(lista, list) else None
+
+
+def preset_encoder(preset_full):
+    """Codificador de vídeo de un perfil (minúsculas), o None."""
+    for p in load_presets():
+        if p["full"] == preset_full:
+            return (p.get("encoder") or "").lower() or None
+    return None
+
+
+def machines_with(encoder):
+    """Máquinas (por nombre) que tienen ese codificador. Las desconocidas no cuentan."""
+    nombres = [LOCAL_WORKER]
+    conn = db.connect()
+    try:
+        nombres += [r["name"] for r in conn.execute("SELECT name FROM workers ORDER BY name")
+                    if r["name"] != LOCAL_WORKER]
+    finally:
+        conn.close()
+    return [n for n in nombres if encoder in (machine_encoders(n) or [])]
+
+
+def encoder_problem(worker, preset_full):
+    """Texto del problema si esa máquina no puede usar el codificador del perfil; None si puede
+    (o si no se sabe: un agente antiguo no informa y se le deja intentarlo, como antes)."""
+    enc = preset_encoder(preset_full)
+    tiene = machine_encoders(worker)
+    if not enc or tiene is None or enc in tiene:
+        return None
+    quien = worker if (worker or LOCAL_WORKER) != LOCAL_WORKER else _T("este servidor", "this server")
+    otras = [m if m != LOCAL_WORKER else _T("este servidor", "this server") for m in machines_with(enc)]
+    donde = (_T(f"; lo tienen: {', '.join(otras)}", f"; available on: {', '.join(otras)}") if otras
+             else _T("; ninguna máquina lo tiene", "; no machine has it"))
+    return _T(f"{quien} no tiene el codificador {enc}{donde}",
+              f"{quien} does not have the {enc} encoder{donde}")
+
+
+def touch_worker(name, host="", version="", job_id=None, reports_jobs=False, encoders=None):
     """Marca la máquina como viva (se llama en cada petición del agente).
 
     Los agentes que informan de su trabajo en curso (versión 2 o superior)
@@ -3643,6 +4541,10 @@ def touch_worker(name, host="", version="", job_id=None, reports_jobs=False):
         " version=COALESCE(NULLIF(excluded.version,''), workers.version)",
         (name, host, time.time(), version),
     )
+    if isinstance(encoders, list):
+        # los agentes nuevos dicen qué codificadores tiene su HandBrake
+        conn.execute("UPDATE workers SET encoders = ? WHERE name = ?",
+                     (json.dumps(sorted({str(e).lower() for e in encoders})), name))
     conn.commit()
     if reports_jobs and job_id is None:
         rows = [dict(r) for r in conn.execute(
@@ -3672,13 +4574,18 @@ def workers_status():
                                             "progress": r["progress"]}
     conn.close()
     out = [{"name": LOCAL_WORKER, "label": "Esta máquina", "host": "",
-            "online": True, "current": cur.get(LOCAL_WORKER)}]
+            "online": True, "current": cur.get(LOCAL_WORKER),
+            "encoders": local_encoders()}]
     now = time.time()
     for w in rows:
         seen = w.get("last_seen") or 0
+        try:
+            encs = json.loads(w["encoders"]) if w.get("encoders") else None
+        except (TypeError, ValueError):
+            encs = None
         out.append({"name": w["name"], "label": w["name"], "host": w.get("host") or "",
                     "online": (now - seen) < 120, "seen": seen,
-                    "current": cur.get(w["name"])})
+                    "current": cur.get(w["name"]), "encoders": encs})
     return out
 
 
@@ -3686,17 +4593,16 @@ def claim(worker_name):
     """Entrega a una máquina el siguiente trabajo suyo (atómico)."""
     # con Jellyfin transcodificando no se arranca nada nuevo en ninguna máquina:
     # el agente vuelve a preguntar en la siguiente vuelta
-    if jf_pause():
+    if jf_pause() and pause_hits(worker_name):
         cache = jellyfin_state(8)
         if cache["busy"]:
             return None
     conn = db.connect()
     try:
+        job = _first_doable(conn, worker_name)       # antes del bloqueo: puede escribir motivos
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT * FROM jobs WHERE status='queued' AND COALESCE(worker, ?) = ?"
-            " ORDER BY COALESCE(priority, id), id LIMIT 1", (LOCAL_WORKER, worker_name)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM jobs WHERE id = ? AND status = 'queued'",
+                           (job["id"],)).fetchone() if job else None
         if not row:
             conn.rollback()
             return None
@@ -3765,7 +4671,11 @@ def set_job_worker(job_id, worker):
         conocidas = {r["name"] for r in conn.execute("SELECT name FROM workers")} | {LOCAL_WORKER}
         if worker not in conocidas:
             return False, "máquina desconocida"
-        conn.execute("UPDATE jobs SET worker = ? WHERE id = ?", (worker, job_id))
+        preset = conn.execute("SELECT preset_full FROM jobs WHERE id = ?", (job_id,)).fetchone()[0]
+        problema = encoder_problem(worker, preset or "")
+        if problema:
+            return False, problema
+        conn.execute("UPDATE jobs SET worker = ?, message = NULL WHERE id = ?", (worker, job_id))
         conn.commit()
     finally:
         conn.close()

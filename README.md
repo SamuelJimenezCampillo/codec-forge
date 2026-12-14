@@ -26,6 +26,7 @@ sustitución del original y cálculo de ahorro.
 - [Variables de entorno](#variables-de-entorno)
 - [Conversión a AV1 / H.265 con HandBrake](#conversion-av1-h265)
 - [Importar perfiles de HandBrake](#importar-perfiles-de-handbrake)
+  - [Crear un perfil sin salir de la app](#crear-un-perfil)
   - [Cambiar el CRF y la velocidad de un perfil](#cambiar-el-crf-y-la-velocidad-de-un-perfil)
 - [Verificación de cada conversión](#verificacion-de-cada-conversion)
 - [Sustituir el original (con tu aprobación)](#sustituir-el-original)
@@ -149,11 +150,6 @@ Se guarda como `docker-compose.yml` y se arranca con `docker compose up -d`.
         ports:
           - "8099:8080"
         environment:
-          - LIBRARY_ROOT=/media
-          - LIBRARY_RW=/library
-          - OUTPUT_ROOT=/output
-          - PRESETS_FILE=/presets/presets.json
-          - DB_PATH=/data/library.db
           - TZ=Europe/Madrid
           - FILE_UID=1000          # el número que da id -u
           - FILE_GID=1000          # el número que da id -g
@@ -174,9 +170,13 @@ Dos cosas que se atragantan si no se saben:
   `root` y Jellyfin puede no poder escribir al lado. Se sacan con `id -u` y
   `id -g` en el equipo.
 
+Telegram, Jellyfin, Plex, el escaneo y el resto de opciones se configuran
+después en la web (**Ajustes**): no hace falta tocar el compose para eso.
+
 ### 2. Con avisos, Jellyfin y token de agentes <a id="2-con-avisos-jellyfin-y-token-de-agentes"></a>
 
-Las mismas líneas más las opcionales:
+Si prefieres dejar fijados en el compose los avisos y Jellyfin (valen como valor
+inicial; lo que pongas en Ajustes manda), estas son las líneas opcionales:
 
     services:
       codec-forge:
@@ -186,11 +186,6 @@ Las mismas líneas más las opcionales:
         ports:
           - "8099:8080"
         environment:
-          - LIBRARY_ROOT=/media
-          - LIBRARY_RW=/library
-          - OUTPUT_ROOT=/output
-          - PRESETS_FILE=/presets/presets.json
-          - DB_PATH=/data/library.db
           - TZ=Europe/Madrid
           - FILE_UID=1000
           - FILE_GID=1000
@@ -239,16 +234,9 @@ Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
     PRESETS_DIR=/volume1/docker/handbrake/ghb
-    LIBRARY_ROOT=/media
-    LIBRARY_RW=/library
-    OUTPUT_ROOT=/output
-    PRESETS_FILE=/presets/presets.json
-    DB_PATH=/data/library.db
     TZ=Europe/Madrid
     FILE_UID=1026
     FILE_GID=100
-    TELEGRAM_BOT_TOKEN=
-    TELEGRAM_CHAT_ID=
     WORKER_TOKEN=
 
 Con `env_file` los valores llegan tal cual al contenedor y las rutas del host se
@@ -393,6 +381,11 @@ de HandBrake, sin tocar el compose:
   para usar los del perfil), qué hacer si no hay ninguna pista en esos idiomas
   (todas las del fichero / solo la primera, que suele ser el audio original /
   ninguna) y si se prefiere la pista más ligera entre las del mismo idioma.
+- **Subtítulos**: idiomas a conservar (`spa,eng`, vacío = los del perfil) y qué
+  pistas: todas las de esos idiomas, solo la primera de cada uno o ninguna. Con
+  idiomas puestos mandan sobre el perfil aunque este no conserve subtítulos. Los
+  subtítulos quemados siguen dependiendo del perfil. Antes de encolar, la
+  previsualización enseña cuántas pistas de audio y subtítulos tendrá cada salida.
 - **Conversión**: perfil por defecto y guardar copia del original al sustituir.
 - **Calidad**: analizar SSIM automáticamente al terminar y umbral para avisar.
 - **Estimaciones**: precio de la luz (€/kWh) y vatios de cada máquina, para
@@ -458,8 +451,12 @@ cola conservan el comando con el que se crearon.
 | `KEEP_ORIGINALS` | `1` | `1` = al sustituir guarda copia en `_Originales` (se puede deshacer); `0` = borra el original |
 | `FILE_UID` / `FILE_GID` | `0` | Dueño de los ficheros generados |
 | `JELLYFIN_URL` / `JELLYFIN_API_KEY` | — | API para pausar si Jellyfin transcodifica |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Avisos de conversiones |
-| `PUBLIC_URL` | — | Base para los enlaces de los avisos |
+| `PLEX_URL` / `PLEX_TOKEN` | — | API para pausar si Plex transcodifica (`X-Plex-Token`) |
+| `MEDIA_REFRESH` | `1` | Tras sustituir o deshacer, pide a Jellyfin/Plex que reescaneen esa carpeta |
+| `JELLYFIN_LIBRARY_PATH` / `PLEX_LIBRARY_PATH` | — | Carpeta de la biblioteca tal y como la ve cada servidor, si la monta en otra ruta. Vacío = la misma que aquí |
+| `PAUSE_NODES` | — | Máquinas que se pausan al transcodificar Jellyfin/Plex, separadas por comas (`local` = este servidor). Vacío = todas |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Avisos de conversiones (también en Ajustes, que manda) |
+| `PUBLIC_URL` | — | Base para los enlaces de los avisos (también en Ajustes) |
 
 ## Conversión a AV1 / H.265 con HandBrake <a id="conversion-av1-h265"></a>
 
@@ -500,6 +497,29 @@ abre el panel y lo importa—.
 - Importar otra vez un perfil con el mismo nombre lo actualiza; los que no
   traen nombre o codificador se omiten y se avisa.
 - **Quitar los importados** borra solo los importados.
+
+### Crear un perfil sin salir de la app <a id="crear-un-perfil"></a>
+
+En **Perfiles → Nuevo perfil…** (o **Duplicar** en cualquier fila) se crea un
+perfil sin pasar por la GUI de HandBrake. Siempre se parte de uno que ya
+funciona y solo se cambia lo del formulario; el resto (filtros, opciones
+avanzadas del codificador, capítulos…) se copia tal cual. Se guarda en
+**Importados**.
+
+- **Vídeo**: codificador (SVT-AV1, x265, x264, NVENC, QSV, VCE, VideoToolbox),
+  10 bits, calidad (con la escala de cada codificador), velocidad, resolución
+  máxima (nunca agranda) y contenedor (MKV/MP4).
+- **Audio**: idiomas, primera pista o todas, códec (copiar, AAC, Opus, AC3,
+  E-AC3), códec de reserva si no se puede copiar, bitrate y mezcla. Usa un único
+  códec para todas las pistas.
+- **Subtítulos**: idiomas, ninguna/primera/todas y si se queman (solo forzados o
+  la primera).
+- No deja guardar un perfil que se quedaría sin audio (sin códec o sin elegir
+  ninguna pista).
+- **Probar** convierte 5 s de un vídeo sintético (audio 5.1 en español, estéreo
+  en inglés y un subtítulo) con HandBrake en este servidor, sin guardar nada, y
+  dice qué pistas salen. Un codificador de tarjeta que este servidor no tenga
+  falla aquí aunque funcione en otra máquina.
 
 ### Cambiar el CRF y la velocidad de un perfil <a id="cambiar-el-crf-y-la-velocidad-de-un-perfil"></a>
 
@@ -580,6 +600,15 @@ Solo aparece en trabajos **terminados y verificados**. Al pulsarlo:
 Nada se sustituye automáticamente: es siempre un clic tuyo con confirmación.
 También se puede hacer desde el móvil con el comando `/sustituir` del bot (ver
 «Bot de Telegram»), con el mismo paso de confirmación.
+
+**Jellyfin y Plex se enteran solos.** Si están configurados (Ajustes →
+Jellyfin / Plex), al terminar la sustitución (o al deshacerla) se les pide que
+reescaneen solo la carpeta de ese fichero: Jellyfin con `/Library/Media/Updated`
+y Plex con un escaneo parcial de su sección. Así el fichero nuevo aparece al
+momento en vez de esperar al escaneo programado. Si el contenedor de Jellyfin o
+Plex monta la biblioteca en otra ruta (p. ej. `/data/media` en vez de
+`/media`), indícala en *Biblioteca vista por Jellyfin/Plex*. Se puede
+desactivar con la casilla o con `MEDIA_REFRESH=0`.
 
 ### Sustituir varios a la vez <a id="sustituir-varios-a-la-vez"></a>
 
@@ -724,7 +753,13 @@ tres resoluciones** y deja una muestra de cada una.
 
 ## Pausa automática si Jellyfin transcodifica <a id="pausa-automatica-jellyfin"></a>
 
-Dos modos, en este orden:
+Vale también para **Plex**: con `PLEX_URL` + `PLEX_TOKEN` (o en Ajustes →
+Jellyfin / Plex) se consulta `/status/sessions` y se pausa igual que con
+Jellyfin, solo si una sesión transcodifica de verdad (`videoDecision=transcode`;
+con `JELLYFIN_PAUSE_ON_AUDIO=1`, también `audioDecision=transcode`). Direct play
+y direct stream no pausan. Se pueden vigilar los dos servidores a la vez.
+
+Para Jellyfin hay dos modos, en este orden:
 
 1. **API de Jellyfin** (recomendado, requiere `JELLYFIN_URL` + `JELLYFIN_API_KEY` en
    `.env`): consulta `/Sessions` y pausa solo si hay una sesión con
@@ -751,6 +786,13 @@ el modo «devolver a la cola», el agente cancela y el trabajo vuelve a la cola
 sin perder la plaza. Mientras Jellyfin está transcodificando no se entrega
 trabajo nuevo a ninguna máquina: espera a que termine.
 
+**Pausar solo una máquina.** Si Jellyfin o Plex corren en otro equipo que el
+servidor (por ejemplo, en el mismo PC que uno de los agentes), en Ajustes →
+Jellyfin / Plex → *Máquinas que se pausan* marca solo esa máquina (o usa
+`PAUSE_NODES=nombre-del-agente`). Entonces solo se pausa ella y el resto sigue
+convirtiendo; las demás tampoco dejan de recibir trabajo. Sin ninguna marcada se
+pausan todas, como antes.
+
 **Control manual:** cada trabajo en curso tiene botón **Pausar / Reanudar**. La
 pausa manual usa el mismo mecanismo (`SIGSTOP`), así que tampoco pierde progreso.
 Si Jellyfin está transcodificando no deja reanudar (el aviso lo explica); en
@@ -775,10 +817,11 @@ registradas, así que ahí ambos tiempos coinciden.
 
 Cada conversión terminada (o fallida) manda un mensaje con el ahorro, la lista
 de comprobaciones (✓/✗ y el detalle de cada una, igual que en la web) y un
-enlace a la cola. Sale por el bot que configures, al chat de
-`TELEGRAM_CHAT_ID`. Las credenciales van en el
-`.env` (permisos 600, fuera del control de versiones). En **Ajustes → Avisos e
-histórico**, junto a la casilla de Telegram, está **Probar aviso**: manda un
+enlace a la cola. Sale por el bot que configures, al chat que indiques. El
+token del bot y el chat se ponen en **Ajustes → Avisos e histórico** (el token
+no vuelve nunca al navegador) y el bot empieza a escuchar al guardar, sin
+reiniciar; también valen `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` en el `.env`
+como valor inicial. Ahí mismo está **Probar aviso**: manda un
 mensaje de prueba para validar token y destino, y el texto de al lado dice si el
 bot está configurado o falta algo.
 
@@ -882,6 +925,25 @@ Tres detalles que cuestan tiempo si no se saben:
 
 Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
 (`gpus: all` con NVIDIA, o `/dev/dri` con Intel).
+
+### Qué codificadores tiene cada máquina <a id="codificadores-por-maquina"></a>
+
+Cada máquina dice qué codificadores de vídeo ofrece su HandBrake (los de
+`HandBrakeCLI --help`: sin la tarjeta o su driver, QSV, NVENC o VCE ni
+aparecen). Con eso:
+
+- **No se puede encolar** un perfil en una máquina que no tiene su codificador
+  (un perfil QSV en un equipo sin Intel QuickSync): el aviso dice qué máquinas
+  sí lo tienen. Lo mismo al cambiar la máquina de un trabajo en cola.
+- **Al repartir**, una máquina no coge un trabajo que no puede hacer: se queda en
+  cola con el motivo en vez de fallar en el acto con un «error 3» de HandBrake.
+- Si aun así falla (un driver roto), el error dice qué codificador falta.
+- En el **creador de perfiles** cada codificador indica en qué máquinas está, y
+  **Probar** avisa si este servidor no lo tiene en vez de intentarlo.
+
+Los agentes anteriores a esta versión no informan de sus codificadores: se les
+deja intentarlo, como antes. La lista se refresca cada hora (cambiar de tarjeta o
+de driver no exige reiniciar).
 
 ## Copia de seguridad y actualización <a id="copia-de-seguridad"></a>
 

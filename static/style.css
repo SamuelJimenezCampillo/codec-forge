@@ -48,6 +48,9 @@ input[type=search]:focus{border-color:var(--accent)}
 .btn:hover{filter:brightness(1.1)}
 .btn.ghost{background:transparent;color:var(--dim);border:1px solid var(--line)}
 .btn.ghost:hover{color:var(--txt);border-color:var(--accent)}
+/* acciones que borran ficheros: mismo botón fantasma, pero en rojo */
+.btn.ghost.danger{color:var(--other)}
+.btn.ghost.danger:hover{color:var(--other);border-color:var(--other)}
 .btn[disabled]{opacity:.5;cursor:default}
 
 /* scan bar */
@@ -404,3 +407,13 @@ body.browsing #folders .folder{cursor:progress}
 .bpct.bad{color:var(--bad,#c94f4f)}
 /* los avisos de error son frases largas: se parten en vez de salirse */
 .berr{white-space:normal;overflow-wrap:anywhere;line-height:1.35}
+/* Ajustes → máquinas que se pausan con Jellyfin/Plex */
+#setpausenodes .pnode{display:inline-flex;align-items:center;gap:4px;margin:0 12px 4px 0;cursor:pointer}
+/* creador de perfiles */
+.pcreate{background:var(--panel2);border:1px solid var(--accent);border-radius:8px;padding:10px 12px;margin:8px 0 12px;display:grid;gap:6px}
+.pcreate h4{margin:2px 0 4px;font-size:13px}
+.pcreate .pcsec{margin-top:6px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--accent)}
+.pcreate .pctest{white-space:pre-wrap;font-size:12px;border-radius:6px;padding:6px 8px;background:var(--panel)}
+.pcreate .pctest.ok{border-left:3px solid var(--h265)}
+.pcreate .pctest.bad{border-left:3px solid var(--other)}
+.pcreate details pre{max-height:180px;overflow:auto;font-size:11px;background:var(--log-bg);color:var(--log-txt);padding:6px}

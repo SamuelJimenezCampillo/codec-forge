@@ -1,5 +1,6 @@
 """Cola, cierre de trabajos y sustitución del original (con ficheros de verdad,
 pero en directorios temporales: nunca toca la biblioteca)."""
+import json
 import os
 import shutil
 import sqlite3
@@ -223,15 +224,50 @@ class TestQuitar(Base):
         self.assertIsNotNone(self.job(running))
 
 
+    def test_quitar_de_la_cola_conserva_la_conversion(self):
+        jid, src, out = self.done_job()
+        self.addCleanup(os.remove, out)               # se queda: no ensuciar otras pruebas
+        ok, removed, err = jobs.delete(jid, keep_output=True)
+        self.assertEqual((ok, removed, err), (True, None, None))
+        self.assertTrue(os.path.exists(out))          # la conversión se queda
+        self.assertTrue(os.path.exists(src))
+        self.assertIsNone(self.job(jid))
+
+    def test_quitar_de_la_cola_en_marcha_sigue_sin_poderse(self):
+        jid = self.add_job("a.mkv", status="running")
+        ok, removed, err = jobs.delete(jid, keep_output=True)
+        self.assertFalse(ok)
+        self.assertIsNotNone(self.job(jid))
+
+    def test_lote_quitar_de_la_cola_no_borra_nada(self):
+        j1, _, o1 = self.done_job("a.mkv")
+        j2, _, o2 = self.done_job("b.mkv")
+        self.addCleanup(os.remove, o1)
+        self.addCleanup(os.remove, o2)
+        deleted, skipped, files = jobs.delete_many([j1, j2], keep_output=True)
+        self.assertEqual(deleted, [j1, j2])
+        self.assertEqual((skipped, files), ([], []))
+        self.assertTrue(os.path.exists(o1))
+        self.assertTrue(os.path.exists(o2))
+        self.assertIsNone(self.job(j1))
+        self.assertIsNone(self.job(j2))
+
 class TestPausaLocal(Base):
     """La pausa de un trabajo local tiene que sobrevivir a un reinicio."""
 
     def child(self):
         import subprocess
         p = subprocess.Popen(["sleep", "30"], start_new_session=True)
-        self.addCleanup(p.kill)
+        # las limpiezas van al revés de como se añaden: primero kill, luego wait.
+        # Al revés, si la prueba fallaba con el proceso congelado (SIGSTOP), el
+        # wait no volvía nunca y colgaba toda la batería
         self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
         return p
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "lee el estado del proceso en /proc (Linux)")
+    def test_pausar_y_reanudar_guardan_la_bandera(self):
+        self._pausar_y_reanudar()
 
     def tag(self, jid, pid):
         with jobs._lock:
@@ -244,7 +280,7 @@ class TestPausaLocal(Base):
                                    manual=False, paused=None)
         self.addCleanup(limpiar)
 
-    def test_pausar_y_reanudar_guardan_la_bandera(self):
+    def _pausar_y_reanudar(self):
         p = self.child()
         jid = self.add_job("a.mkv", status="running", pid=p.pid)
         self.tag(jid, p.pid)
@@ -523,6 +559,31 @@ class TestSustitucion(Base):
         self.assertEqual(self.digest(self.out), b"B" * 1024)
         self.assertFalse(self.job(self.jid)["replaced"])
 
+    def test_al_sustituir_avisa_a_jellyfin_y_plex(self):
+        avisos = []
+        with mock.patch.object(jobs, "_media_refresh_async", lambda rels: avisos.append(rels)):
+            self.run_replace(self.jid)
+        self.assertEqual(avisos, [["Peliculas/Peli.mkv"]])
+
+    def test_una_sustitucion_fallida_no_avisa(self):
+        os.remove(self.out)                        # desaparece justo antes
+        self.write(self.out, b"B")                 # validación OK…
+        avisos = []
+        with mock.patch.object(jobs, "_media_refresh_async", lambda rels: avisos.append(rels)), \
+             mock.patch.object(jobs, "_fix_owner", side_effect=OSError("disco lleno")):
+            self.run_replace(self.jid)
+        self.assertEqual(avisos, [[]])             # se llama, pero sin rutas
+
+    def test_al_deshacer_tambien_avisa(self):
+        settings.update({"keep_originals": True})
+        self.run_replace(self.jid)
+        avisos = []
+        with mock.patch.object(jobs, "_media_refresh_async", lambda rels: avisos.append(rels)):
+            ok, err = jobs.undo_replace(self.jid)
+        self.assertTrue(ok, err)
+        self.assertEqual(avisos, [["Peliculas/Peli.mkv"]])
+        shutil.rmtree(os.path.join(LIB, jobs.ORIGINALS_NAME), ignore_errors=True)
+
     def test_no_sustituye_sin_verificacion(self):
         self.conn.execute("UPDATE jobs SET verify_ok = 0 WHERE id = ?", (self.jid,))
         self.conn.commit()
@@ -577,6 +638,319 @@ class TestCosteElectrico(Base):
         row = jobs.list_jobs()[0]
         self.assertIsNone(row["est_cost"])
         self.assertIsNone(row["cost"])               # ni empezó
+
+
+class TestPrevisualizarPistas(Base):
+    """Antes de encolar se sabe qué audio y subtítulos tendrá la salida."""
+
+    AUDIO = [
+        {"n": 1, "lang": "eng", "channels": 6, "codec": "truehd", "br": 3000},
+        {"n": 2, "lang": "spa", "channels": 6, "codec": "ac3", "br": 640},
+    ]
+    SUBS = [
+        {"n": 1, "lang": "spa", "codec": "subrip", "forced": False},
+        {"n": 2, "lang": "eng", "codec": "hdmv_pgs_subtitle", "forced": False},
+    ]
+
+    def perfil(self, **extra):
+        base = {"full": "X", "format": "av_mkv", "audio_langs": ["spa"],
+                "audio_list": ["copy"], "audio_copy_mask": [], "audio_fallback": "av_aac",
+                "audio_behavior": "first", "audio_encoder": "copy",
+                "sub_langs": [], "sub_behavior": "none", "sub_burn": "none"}
+        base.update(extra)
+        return base
+
+    def prever(self, perfil, audio=None, subs=None):
+        settings.update({"audio_langs": ""})        # manda el perfil
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=perfil), \
+             mock.patch.object(jobs, "_audio_tracks", return_value=self.AUDIO if audio is None else audio), \
+             mock.patch.object(jobs, "_sub_tracks", return_value=self.SUBS if subs is None else subs):
+            return jobs.preview_tracks(os.path.join(LIB, "Peliculas", "a.mkv"), "X")
+
+    def test_perfil_normal_copia_el_idioma_elegido(self):
+        r = self.prever(self.perfil())
+        self.assertEqual(r["audio_in"], 2)
+        self.assertEqual([(a["lang"], a["how"]) for a in r["audio_out"]], [("spa", "copia ac3")])
+        self.assertEqual(r["warnings"], [])
+
+    def test_audiolist_vacia_avisa_de_que_no_habra_audio(self):
+        r = self.prever(self.perfil(audio_list=[]))
+        self.assertEqual(r["audio_out"], [])
+        self.assertIn("NO tendrá audio", r["warnings"][0])
+        self.assertTrue(any("AudioList" in w for w in r["warnings"]))
+
+    def test_passthru_sin_fallback_recodifica_a_aac(self):
+        # comprobado con HandBrake 1.9: con «none» no quita la pista, la pasa a AAC
+        r = self.prever(self.perfil(audio_list=["copy:aac"], audio_fallback="none"))
+        self.assertEqual([a["how"] for a in r["audio_out"]], ["av_aac"])
+        self.assertEqual(r["warnings"], [])
+
+    def test_las_pistas_secundarias_solo_llevan_el_primer_codec(self):
+        # AudioSecondaryEncoderMode (por defecto): la 1.ª elegida, todos; el resto, el primero
+        r = self.prever(self.perfil(audio_langs=[], audio_behavior="all", audio_list=["copy", "av_aac"]))
+        self.assertEqual([(a["lang"], a["how"]) for a in r["audio_out"]],
+                         [("eng", "copia truehd"), ("eng", "av_aac"), ("spa", "copia ac3")])
+        r = self.prever(self.perfil(audio_langs=[], audio_behavior="all", audio_list=["copy", "av_aac"],
+                                    audio_secondary_first=False))
+        self.assertEqual(len(r["audio_out"]), 4)
+
+    def test_lista_de_idiomas_de_la_app_ignora_ninguna_del_perfil(self):
+        settings.update({"audio_langs": "spa", "audio_prefer_lightest": False})
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=self.perfil(audio_behavior="none")), \
+             mock.patch.object(jobs, "_audio_tracks", return_value=self.AUDIO), \
+             mock.patch.object(jobs, "_sub_tracks", return_value=[]):
+            r = jobs.preview_tracks(os.path.join(LIB, "Peliculas", "a.mkv"), "X")
+        self.assertEqual([a["lang"] for a in r["audio_out"]], ["spa"])
+
+    def test_passthru_con_fallback_recodifica(self):
+        r = self.prever(self.perfil(audio_list=["copy:aac"], audio_fallback="av_aac"))
+        self.assertEqual([a["how"] for a in r["audio_out"]], ["av_aac"])
+        self.assertEqual(r["warnings"], [])
+
+    def test_seleccion_none_deja_sin_audio(self):
+        # sin idiomas ni en el perfil ni en Ajustes: la app no pasa lista y manda «ninguna»
+        r = self.prever(self.perfil(audio_behavior="none", audio_langs=[]))
+        self.assertEqual(r["audio_out"], [])
+        self.assertIn("NO tendrá audio", r["warnings"][0])
+
+    def test_sin_coincidencia_manda_el_ajuste_de_la_app(self):
+        # Ajustes → Audio «si no hay ninguno de esos idiomas» = todas
+        r = self.prever(self.perfil(audio_langs=["jpn"]))
+        self.assertEqual([a["lang"] for a in r["audio_out"]], ["eng", "spa"])
+
+    def test_deu_y_ger_son_el_mismo_idioma(self):
+        aleman = [{"n": 1, "lang": "eng", "channels": 2, "codec": "aac", "br": 128},
+                  {"n": 2, "lang": "ger", "channels": 2, "codec": "aac", "br": 128}]
+        settings.update({"audio_langs": "deu", "audio_prefer_lightest": False})
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=self.perfil()), \
+             mock.patch.object(jobs, "_audio_tracks", return_value=aleman), \
+             mock.patch.object(jobs, "_sub_tracks", return_value=[]):
+            r = jobs.preview_tracks(os.path.join(LIB, "Peliculas", "a.mkv"), "X")
+            args, _ = jobs._audio_plan(os.path.join(LIB, "Peliculas", "a.mkv"), "X")
+        self.assertEqual([a["lang"] for a in r["audio_out"]], ["ger"])
+        self.assertEqual(args, ["--audio-lang-list", "ger"])
+
+    def test_regla_de_handbrake_sin_coincidencia(self):
+        self.assertEqual(jobs._hb_select(self.AUDIO, ["jpn"], "first", True), self.AUDIO[:1])
+        self.assertEqual(jobs._hb_select(self.SUBS, ["jpn"], "all", False), [])
+
+    def test_todas_y_dos_codificadores(self):
+        r = self.prever(self.perfil(audio_langs=[], audio_behavior="all",
+                                    audio_list=["copy", "av_aac"]))
+        self.assertEqual(len(r["audio_out"]), 3)          # 1.ª pista x2 + la otra x1
+
+    def test_sin_audio_en_el_original_no_avisa(self):
+        r = self.prever(self.perfil(audio_list=[]), audio=[], subs=[])
+        self.assertEqual((r["audio_in"], r["audio_out"], r["warnings"]), (0, [], []))
+
+    def test_subtitulos_por_defecto_no_se_conservan(self):
+        r = self.prever(self.perfil())
+        self.assertEqual((r["subs_in"], r["subs_out"]), (2, []))
+
+    def test_subtitulos_todos_y_quemado(self):
+        r = self.prever(self.perfil(sub_behavior="all", sub_burn="first"))
+        self.assertEqual([(t["lang"], t["how"]) for t in r["subs_out"]],
+                         [("spa", "quemado"), ("eng", "copia")])
+
+    def test_mp4_pierde_los_subtitulos_de_imagen(self):
+        r = self.prever(self.perfil(format="av_mp4", sub_behavior="all"))
+        self.assertEqual([t["lang"] for t in r["subs_out"]], ["spa"])
+        self.assertTrue(any("MP4" in w for w in r["warnings"]))
+
+    def test_ajustes_de_subtitulos_mandan_sobre_el_perfil(self):
+        settings.update({"sub_langs": "eng"})      # perfil: ninguno
+        r = self.prever(self.perfil())
+        self.assertEqual([t["lang"] for t in r["subs_out"]], ["eng"])
+
+    def test_ajustes_quitar_subtitulos(self):
+        settings.update({"sub_mode": "none"})
+        r = self.prever(self.perfil(sub_behavior="all"))
+        self.assertEqual(r["subs_out"], [])
+
+    def test_ajustes_todas_sin_idiomas(self):
+        settings.update({"sub_mode": "all"})
+        r = self.prever(self.perfil())
+        self.assertEqual([t["lang"] for t in r["subs_out"]], ["spa", "eng"])
+
+    def test_argumentos_de_subtitulos_para_handbrake(self):
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=self.perfil()):
+            self.assertEqual(jobs._sub_args("X"), [])                       # manda el perfil
+            settings.update({"sub_langs": "es, eng", "sub_mode": ""})
+            self.assertEqual(jobs._sub_args("X"),
+                             ["--subtitle-lang-list", "spa,eng", "--all-subtitles"])
+            settings.update({"sub_mode": "first"})
+            self.assertEqual(jobs._sub_args("X"),
+                             ["--subtitle-lang-list", "spa,eng", "--first-subtitle"])
+            settings.update({"sub_langs": "", "sub_mode": "all"})
+            self.assertEqual(jobs._sub_args("X"),
+                             ["--subtitle-lang-list", "any", "--all-subtitles"])
+            settings.update({"sub_mode": "none"})
+            self.assertEqual(jobs._sub_args("X"), ["--subtitle", "none"])
+
+    def test_el_comando_lleva_los_subtitulos(self):
+        settings.update({"sub_langs": "spa"})
+        job = {"rel": "Peliculas/a.mkv", "path": os.path.join(LIB, "Peliculas", "a.mkv"),
+               "preset": PRESET, "preset_full": PRESET}
+        with mock.patch.object(jobs, "_audio_plan", return_value=([], "")):
+            cmd, _out, _note = jobs._build_cmd(job)
+        self.assertIn("--subtitle-lang-list", cmd)
+        self.assertEqual(cmd[cmd.index("--subtitle-lang-list") + 1], "spa")
+
+    def test_modo_no_permitido_se_ignora(self):
+        settings.update({"sub_mode": "raro"})
+        self.assertEqual(settings.get("sub_mode"), "")
+
+    def test_api_previsualiza_sin_encolar(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        path = self.write(os.path.join(LIB, "Peliculas", "a.mkv"), b"A")
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=self.perfil(audio_list=[])), \
+             mock.patch.object(jobs, "_audio_tracks", return_value=self.AUDIO), \
+             mock.patch.object(jobs, "_sub_tracks", return_value=[]):
+            r = TestClient(app).post("/api/jobs/preview", json={"paths": [path], "preset": PRESET})
+        self.assertEqual(r.status_code, 200)
+        item = r.json()["items"][0]
+        self.assertEqual(item["name"], "a.mkv")
+        self.assertIn("NO tendrá audio", item["warnings"][0])
+        self.assertEqual(jobs.list_jobs(), [])             # no se ha encolado nada
+
+
+class TestPlex(Base):
+    """Plex se vigila igual que Jellyfin: solo cuenta la transcodificación real."""
+
+    SESIONES = {"MediaContainer": {"size": 3, "Metadata": [
+        {"title": "Dune", "type": "movie", "viewOffset": 1000,
+         "User": {"title": "ana"}, "Player": {"title": "Salón", "product": "Plex for LG", "state": "playing"},
+         "TranscodeSession": {"videoDecision": "transcode", "audioDecision": "copy",
+                              "videoCodec": "h264", "audioCodec": "eac3",
+                              "transcodeHwEncoding": "vaapi"}},
+        {"title": "Ep. 1", "grandparentTitle": "Serie", "type": "episode",
+         "User": {"title": "luis"}, "Player": {"title": "Móvil", "state": "paused"},
+         "TranscodeSession": {"videoDecision": "copy", "audioDecision": "transcode"}},
+        {"title": "Directo", "type": "movie", "User": {"title": "eva"},
+         "Player": {"title": "TV", "state": "playing"}},
+    ]}}
+
+    def respuesta(self, data):
+        import io
+        cuerpo = io.BytesIO(json.dumps(data).encode())
+        cuerpo.__enter__ = lambda *a: cuerpo
+        cuerpo.__exit__ = lambda *a: False
+        return mock.patch("urllib.request.urlopen", return_value=cuerpo)
+
+    def test_sin_configurar_no_consulta(self):
+        self.assertIsNone(jobs.plex_sessions())
+        self.assertEqual(jobs.media_names(), "Jellyfin")
+
+    def test_lee_las_sesiones(self):
+        settings.update({"plex_url": "http://plex:32400/", "plex_token": "t"})
+        with self.respuesta(self.SESIONES) as m:
+            ses = jobs.plex_sessions()
+        req = m.call_args[0][0]
+        self.assertEqual(req.full_url, "http://plex:32400/status/sessions")
+        self.assertEqual(req.get_header("X-plex-token"), "t")
+        self.assertEqual([s["user"] for s in ses], ["ana", "luis", "eva"])
+        self.assertTrue(ses[0]["video_transcode"])
+        self.assertEqual(ses[0]["hw"], "vaapi")
+        self.assertFalse(ses[1]["video_transcode"])
+        self.assertTrue(ses[1]["audio_transcode"])
+        self.assertTrue(ses[1]["paused"])
+        self.assertFalse(ses[2]["transcoding"])          # direct play
+        self.assertEqual(jobs.media_names(), "Plex")     # sin API de Jellyfin
+
+    def test_una_transcodificacion_de_plex_pausa(self):
+        settings.update({"plex_url": "http://plex:32400", "plex_token": "t"})
+        with self.respuesta(self.SESIONES), \
+             mock.patch.object(jobs, "jellyfin_transcoding", return_value=(False, None)):
+            st = jobs._evaluate_jellyfin()
+        self.assertTrue(st["busy"])
+        self.assertIn("Plex: ana", st["why"])
+        self.assertEqual(st["method"], "proc+plex")
+        self.assertEqual(len(st["sessions"]), 3)
+
+    def test_solo_audio_o_directo_no_pausa(self):
+        settings.update({"plex_url": "http://plex:32400", "plex_token": "t",
+                         "jellyfin_pause_audio": False})
+        data = {"MediaContainer": {"Metadata": self.SESIONES["MediaContainer"]["Metadata"][1:]}}
+        with self.respuesta(data), \
+             mock.patch.object(jobs, "jellyfin_transcoding", return_value=(False, None)):
+            st = jobs._evaluate_jellyfin()
+        self.assertFalse(st["busy"])
+
+    def test_si_plex_falla_no_rompe_nada(self):
+        settings.update({"plex_url": "http://plex:32400", "plex_token": "t"})
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("caído")):
+            self.assertIsNone(jobs.plex_sessions())
+
+
+class TestRefrescoMultimedia(Base):
+    """Tras sustituir se pide a Jellyfin/Plex que reescaneen solo esa carpeta."""
+
+    def respuestas(self, *cuerpos):
+        import io
+        lista = []
+        for c in cuerpos:
+            b = io.BytesIO(json.dumps(c).encode())
+            b.__enter__ = lambda *a, b=b: b
+            b.__exit__ = lambda *a: False
+            lista.append(b)
+        return mock.patch("urllib.request.urlopen", side_effect=lista)
+
+    def test_sin_configurar_no_hace_nada(self):
+        with mock.patch("urllib.request.urlopen") as m:
+            res = jobs.media_refresh(["Peliculas/a.mkv"])
+        self.assertEqual(res, {"jellyfin": (None, "sin API"), "plex": (None, "sin API")})
+        m.assert_not_called()
+
+    def test_desactivado_no_hace_nada(self):
+        settings.update({"media_refresh": False, "jellyfin_url": "http://jf", "jellyfin_key": "k"})
+        with mock.patch("urllib.request.urlopen") as m:
+            self.assertEqual(jobs.media_refresh(["Peliculas/a.mkv"]), {})
+        m.assert_not_called()
+
+    def test_jellyfin_recibe_la_carpeta_con_su_ruta(self):
+        settings.update({"jellyfin_url": "http://jf:8096", "jellyfin_key": "k",
+                         "jellyfin_path": "/data/media/"})
+        with self.respuestas({}) as m:
+            ok, detalle = jobs.jellyfin_refresh(["Peliculas/2001/a.mkv", "Peliculas/2001/b.mkv"])
+        self.assertTrue(ok, detalle)
+        req = m.call_args[0][0]
+        self.assertEqual(req.full_url, "http://jf:8096/Library/Media/Updated")
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(json.loads(req.data),
+                         {"Updates": [{"Path": "/data/media/Peliculas/2001", "UpdateType": "Modified"}]})
+
+    def test_sin_ruta_propia_usa_la_de_aqui(self):
+        self.assertEqual(jobs._media_dir("", "Peliculas/a.mkv"), f"{LIB}/Peliculas")
+        self.assertEqual(jobs._media_dir("/x", "a.mkv"), "/x")
+
+    def test_plex_escanea_la_carpeta_en_su_seccion(self):
+        settings.update({"plex_url": "http://plex:32400", "plex_token": "t",
+                         "plex_path": "/media"})
+        secciones = {"MediaContainer": {"Directory": [
+            {"key": "1", "Location": [{"path": "/media/Series"}]},
+            {"key": "2", "Location": [{"path": "/media/Peliculas"}]},
+        ]}}
+        with self.respuestas(secciones, {}) as m:
+            ok, detalle = jobs.plex_refresh(["Peliculas/Dune (2021)/Dune.mkv"])
+        self.assertTrue(ok, detalle)
+        url = m.call_args_list[1][0][0].full_url
+        self.assertEqual(url, "http://plex:32400/library/sections/2/refresh"
+                              "?path=%2Fmedia%2FPeliculas%2FDune+%282021%29")
+
+    def test_plex_sin_seccion_lo_dice(self):
+        settings.update({"plex_url": "http://plex:32400", "plex_token": "t", "plex_path": "/otra"})
+        secciones = {"MediaContainer": {"Directory": [{"key": "1", "Location": [{"path": "/media"}]}]}}
+        with self.respuestas(secciones):
+            ok, detalle = jobs.plex_refresh(["Peliculas/a.mkv"])
+        self.assertFalse(ok)
+        self.assertIn("ninguna sección", detalle)
+
+    def test_un_servidor_caido_no_rompe_nada(self):
+        settings.update({"jellyfin_url": "http://jf", "jellyfin_key": "k"})
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("caído")):
+            res = jobs.media_refresh(["Peliculas/a.mkv"])
+        self.assertFalse(res["jellyfin"][0])
 
 
 class TestPausaJellyfinRemota(Base):
@@ -649,6 +1023,41 @@ class TestPausaJellyfinRemota(Base):
              mock.patch.object(jobs, "_build_cmd",
                                return_value=(["true"], "/tmp/salida.mkv", "")):
             self.assertIsNotNone(jobs.claim("pcsamuel"))
+
+    def test_solo_se_pausan_las_maquinas_elegidas(self):
+        otro = self.add_job("otro.mkv", status="running", worker="nas",
+                            started=time.time() - 600)
+        settings.update({"pause_nodes": "nas"})
+        avisos = jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("nas", avisos[0])
+        self.assertEqual(self.job(otro)["pause_requested"], 1)
+        self.assertFalse(self.job(self.remoto)["pause_requested"])   # sigue convirtiendo
+
+    def test_quitar_una_maquina_de_la_lista_la_reanuda(self):
+        jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        self.assertEqual(self.job(self.remoto)["pause_requested"], 1)
+        settings.update({"pause_nodes": "nas"})
+        jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        self.assertEqual(self.job(self.remoto)["pause_requested"], 0)
+
+    def test_claim_entrega_a_las_maquinas_no_elegidas(self):
+        self.add_job("esperando.mkv", status="queued", worker="pcsamuel")
+        settings.update({"pause_nodes": "nas, local"})
+        self.assertTrue(jobs.pause_hits("local"))
+        self.assertTrue(jobs.pause_hits("nas"))
+        self.assertFalse(jobs.pause_hits("pcsamuel"))
+        with mock.patch.object(jobs, "jf_pause", return_value=True), \
+             mock.patch.object(jobs, "jellyfin_state",
+                               return_value={"busy": True, "why": "x"}), \
+             mock.patch.object(jobs, "_build_cmd",
+                               return_value=(["true"], "/tmp/salida.mkv", "")):
+            self.assertIsNotNone(jobs.claim("pcsamuel"))
+
+    def test_sin_lista_se_pausan_todas(self):
+        self.assertEqual(jobs.pause_nodes(), [])
+        self.assertTrue(jobs.pause_hits("cualquiera"))
+        self.assertTrue(jobs.pause_hits(None))         # None = este servidor
 
     def test_los_segundos_en_pausa_se_suman(self):
         self.assertEqual(jobs._sum_paused({"paused_sec": 30, "pause_since": None}), 30)
@@ -763,6 +1172,262 @@ class TestEditarPerfil(Base):
         self.assertEqual(jobs.count_preset_stats("My Presets/AV1 Prueba"), 0)
         self.assertEqual(jobs.count_preset_stats("Importados/Otro"), 1)
         self.assertEqual(jobs.clear_preset_stats(""), 0)
+
+
+AYUDA_HB = """
+   -e, --encoder <string>  Select video encoder:
+                               svt_av1
+                               svt_av1_10bit
+                               x264
+                               x265
+                               qsv_h265
+                               VP9
+       --encoder-preset <string>
+"""
+
+
+class TestRutasFueraDeLaBiblioteca(Base):
+    """Una ruta con «..» que empieza por /media no puede salirse de la biblioteca."""
+
+    MALAS = ["{lib}/../../../../etc/passwd", "{lib}/Peliculas/../../fuera.mkv", "{lib}/..",
+             "{lib}", "/etc/passwd", "{lib}x/peli.mkv", "{lib}/a\0b.mkv"]
+
+    def test_library_path(self):
+        for mala in self.MALAS:
+            with self.subTest(ruta=mala):
+                self.assertIsNone(jobs.library_path(mala.format(lib=LIB)))
+        self.assertEqual(jobs.library_path(f"{LIB}/Peliculas/./a.mkv"), f"{LIB}/Peliculas/a.mkv")
+        self.assertEqual(jobs.library_path(f"{LIB}/Series/x/../a.mkv"), f"{LIB}/Series/a.mkv")
+
+    def test_no_se_encolan(self):
+        ids, _ = jobs.enqueue([m.format(lib=LIB) for m in self.MALAS], PRESET)
+        self.assertEqual(ids, [])
+        self.assertEqual(jobs.list_jobs(), [])
+
+    def test_se_encola_la_ruta_normalizada(self):
+        ids, _ = jobs.enqueue([f"{LIB}/Peliculas/./x/../a.mkv"], PRESET)
+        self.assertEqual(jobs.get_job(ids[0])["path"], f"{LIB}/Peliculas/a.mkv")
+
+    def test_un_trabajo_con_ruta_mala_ya_en_la_base_no_escribe_fuera(self):
+        # segunda barrera: si una ruta así llegó a la base (de antes del arreglo)
+        jid = self.add_job("x.mkv", status="done", path=f"{LIB}/../../etc/passwd",
+                           rel="../../etc/passwd", verify_ok=1,
+                           out_path=self.write(os.path.join(OUT, "x.mkv"), b"B"))
+        with self.assertRaises(ValueError):
+            jobs._unique_output("../../etc/passwd", ".mkv")
+        items, errors = jobs.validate_replace([jid])
+        self.assertEqual(items, [])
+        self.assertIn("fuera de la biblioteca", errors[0]["error"])
+        self.conn.execute("UPDATE jobs SET replaced = 1 WHERE id = ?", (jid,))
+        self.conn.commit()
+        settings.update({"keep_originals": True})
+        ok, err = jobs.undo_replace(jid)
+        self.assertFalse(ok)
+        self.assertIn("fuera de la biblioteca", err)
+
+
+class TestCodificadoresPorMaquina(Base):
+    """Cada máquina dice qué codificadores tiene y la app no le da lo que no puede hacer."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(jobs, "local_encoders", return_value=["svt_av1", "x264", "x265"])
+        p.start()
+        self.addCleanup(p.stop)
+        self.conn.execute("DELETE FROM workers")       # cada prueba con sus máquinas
+        self.conn.commit()
+
+    def test_lee_la_ayuda_de_handbrake(self):
+        self.assertEqual(jobs.parse_encoders(AYUDA_HB),
+                         ["svt_av1", "svt_av1_10bit", "x264", "x265", "qsv_h265", "vp9"])
+        self.assertIsNone(jobs.parse_encoders("HandBrake 1.9.2\n"))
+
+    def test_guarda_los_de_cada_agente(self):
+        jobs.touch_worker("pc-salon", encoders=["X265", "qsv_h265"])
+        self.assertEqual(jobs.machine_encoders("pc-salon"), ["qsv_h265", "x265"])
+        jobs.touch_worker("pc-salon")                     # un latido sin la lista no la borra
+        self.assertEqual(jobs.machine_encoders("pc-salon"), ["qsv_h265", "x265"])
+        jobs.touch_worker("viejo", version="2")           # agente antiguo: no se sabe
+        self.assertIsNone(jobs.machine_encoders("viejo"))
+        self.assertEqual(jobs.machines_with("x265"), ["local", "pc-salon"])
+
+    def test_problema_con_un_perfil_que_la_maquina_no_puede(self):
+        jobs.touch_worker("pc-salon", encoders=["svt_av1", "x265"])
+        jobs.touch_worker("nas", encoders=["x264"])
+        jobs.touch_worker("viejo", version="2")
+        self.assertIsNone(jobs.encoder_problem("pc-salon", PRESET))       # svt_av1: sí
+        problema = jobs.encoder_problem("nas", PRESET)
+        self.assertIn("nas no tiene el codificador svt_av1", problema)
+        self.assertIn("este servidor, pc-salon", problema)
+        self.assertIsNone(jobs.encoder_problem("viejo", PRESET))          # desconocido: se intenta
+
+    def test_no_deja_encolar_ni_cambiar_a_una_maquina_que_no_puede(self):
+        jobs.touch_worker("nas", encoders=["x264"])
+        path = self.write(os.path.join(LIB, "Peliculas", "a.mkv"), b"A")
+        with self.assertRaises(ValueError) as e:
+            jobs.enqueue([path], PRESET, "nas")
+        self.assertIn("svt_av1", str(e.exception))
+        jid = self.add_job("b.mkv", preset_full=PRESET)    # en cola en este servidor
+        ok, err = jobs.set_job_worker(jid, "nas")
+        self.assertFalse(ok)
+        self.assertIn("nas no tiene", err)
+
+    def test_el_reparto_se_salta_lo_que_no_puede_y_explica_por_que(self):
+        jobs.touch_worker("nas", encoders=["x265"])
+        imposible = self.add_job("av1.mkv", worker="nas", preset_full=PRESET)  # svt_av1
+        posible = self.add_job("h265.mkv", worker="nas", preset="H265 Prueba",
+                               preset_full="H265 Prueba")
+        with mock.patch.object(jobs, "_build_cmd", return_value=(["true"], "/tmp/x.mkv", "")):
+            res = jobs.claim("nas")
+        self.assertEqual(res["job_id"], posible)
+        self.assertEqual(self.job(imposible)["status"], "queued")
+        self.assertIn("no tiene el codificador svt_av1", self.job(imposible)["message"])
+        with mock.patch.object(jobs, "_build_cmd", return_value=(["true"], "/tmp/x.mkv", "")):
+            self.assertIsNone(jobs.claim("nas"))            # el otro sigue esperando
+
+    def test_previsualizacion_avisa_de_la_maquina(self):
+        jobs.touch_worker("nas", encoders=["x264"])
+        path = self.write(os.path.join(LIB, "Peliculas", "a.mkv"), b"A")
+        with mock.patch.object(jobs, "preview_tracks", return_value={"audio_out": []}):
+            pv = jobs.preview_many([path], PRESET, worker="nas")
+        self.assertIn("nas no tiene", pv["machine_problem"])
+
+    def test_probar_en_un_servidor_sin_el_codificador_lo_dice(self):
+        jobs.touch_worker("pc-salon", encoders=["qsv_h265"])
+        with mock.patch.object(jobs, "build_preset", return_value=({"VideoEncoder": "qsv_h265", "PresetName": "x"}, None)), \
+             mock.patch("subprocess.run") as run:
+            r = jobs.test_preset("AV1 Prueba", {})
+        run.assert_not_called()
+        self.assertFalse(r["ok"])
+        self.assertIn("pc-salon", r["detail"])
+
+
+class TestCrearPerfil(Base):
+    """Crear perfiles desde la web: se parte de uno que funciona y se cambia lo pedido."""
+
+    CAMPOS = {"name": "Mi AV1", "encoder": "svt_av1", "ten_bit": True, "quality": 32,
+              "speed": "6", "resolution": "1080", "format": "av_mkv",
+              "audio_langs": "spa, en", "audio_tracks": "first", "audio_encoder": "copy",
+              "audio_fallback": "opus", "audio_bitrate": 128, "audio_mixdown": "stereo",
+              "sub_langs": "spa", "sub_tracks": "all", "sub_burn": "foreign"}
+
+    def setUp(self):
+        super().setUp()
+        jobs.clear_imported()
+
+    def tearDown(self):
+        jobs.clear_imported()
+        super().tearDown()
+
+    def campos(self, **cambios):
+        c = dict(self.CAMPOS)
+        c.update(cambios)
+        return c
+
+    def test_construye_el_perfil_de_handbrake(self):
+        p, err = jobs.build_preset("AV1 Prueba", self.campos())
+        self.assertIsNone(err)
+        self.assertEqual(p["PresetName"], "Mi AV1")
+        self.assertEqual(p["VideoEncoder"], "svt_av1_10bit")
+        self.assertEqual((p["VideoQualityType"], p["VideoQualitySlider"], p["VideoPreset"]), (2, 32.0, "6"))
+        self.assertEqual((p["PictureWidth"], p["PictureHeight"]), (1920, 1080))
+        self.assertFalse(p["PictureAllowUpscaling"])
+        self.assertEqual(p["AudioLanguageList"], ["spa", "eng"])     # «en» → eng
+        self.assertEqual(p["AudioList"][0]["AudioEncoder"], "copy")
+        self.assertEqual(p["AudioEncoderFallback"], "opus")
+        self.assertIn("copy:truehd", p["AudioCopyMask"])
+        self.assertEqual((p["SubtitleLanguageList"], p["SubtitleTrackSelectionBehavior"],
+                          p["SubtitleBurnBehavior"]), (["spa"], "all", "foreign"))
+
+    def test_hereda_lo_que_no_se_toca(self):
+        p, err = jobs.build_preset("AV1 Prueba", {"name": "Solo nombre", "audio_encoder": "av_aac",
+                                                  "audio_bitrate": 160})
+        self.assertIsNone(err)
+        self.assertEqual((p["VideoEncoder"], p["VideoQualitySlider"]), ("svt_av1", 30))
+        self.assertEqual(p["FileFormat"], "av_mkv")
+
+    def test_cambiar_de_familia_limpia_lo_que_no_vale(self):
+        p, err = jobs.build_preset("AV1 Prueba", {"name": "x", "encoder": "x265", "quality": 22,
+                                                  "audio_encoder": "opus", "audio_bitrate": 128})
+        self.assertIsNone(err)
+        self.assertEqual(p["VideoEncoder"], "x265")
+        self.assertEqual((p["VideoProfile"], p["VideoLevel"], p["VideoTune"]), ("auto", "auto", ""))
+        self.assertIn(p["VideoPreset"], jobs.speed_choices("x265"))   # no el «6» de SVT
+
+    def test_mp4_no_intenta_copiar_truehd_ni_dts(self):
+        p, _ = jobs.build_preset("AV1 Prueba", self.campos(format="av_mp4"))
+        self.assertNotIn("copy:truehd", p["AudioCopyMask"])
+        self.assertNotIn("copy:dts", p["AudioCopyMask"])
+
+    def test_rechaza_lo_que_haria_fallar_o_perder_audio(self):
+        casos = [
+            ({"name": ""}, "nombre"),
+            ({"encoder": "loquesea"}, "codificador"),
+            ({"encoder": "x264", "ten_bit": True}, "10 bits"),
+            ({"quality": 80}, "va de 0 a 63"),
+            ({"speed": "veryslow"}, "velocidad"),
+            ({"audio_fallback": "none"}, "reserva"),
+            ({"audio_encoder": "av_aac", "audio_bitrate": 5}, "bitrate"),
+            ({"audio_langs": "español"}, "idioma"),
+            ({"resolution": "999"}, "resolución"),
+        ]
+        for cambios, texto in casos:
+            with self.subTest(cambios=cambios):
+                p, err = jobs.build_preset("AV1 Prueba", self.campos(**cambios))
+                self.assertIsNone(p)
+                self.assertIn(texto, err)
+
+    def test_un_base_sin_audio_no_pasa_si_no_se_arregla(self):
+        # el perfil de prueba no tiene AudioList: copiarlo tal cual dejaría sin audio
+        p, err = jobs.build_preset("AV1 Prueba", {"name": "Sin tocar audio"})
+        self.assertIsNone(p)
+        self.assertIn("códec de audio", err)
+
+    def test_crear_lo_guarda_en_importados(self):
+        res, err = jobs.create_preset("AV1 Prueba", self.campos())
+        self.assertIsNone(err)
+        self.assertEqual(res["full"], "Importados/Mi AV1")
+        p = next(x for x in jobs.load_presets() if x["full"] == "Importados/Mi AV1")
+        self.assertEqual(p["encoder"], "svt_av1_10bit")
+        self.assertEqual(p["audio_langs"], ["spa", "eng"])
+        # el de la GUI no cambia
+        gui = next(x for x in jobs.load_presets() if x["full"] == "AV1 Prueba")
+        self.assertEqual(gui["quality"], 30)
+
+    def test_no_pisa_otro_perfil_sin_permiso(self):
+        jobs.create_preset("AV1 Prueba", self.campos())
+        res, err = jobs.create_preset("AV1 Prueba", self.campos(quality=40))
+        self.assertIsNone(res)
+        self.assertIn("ya hay", err)
+        res, err = jobs.create_preset("AV1 Prueba", self.campos(quality=40, overwrite=True))
+        self.assertIsNone(err)
+        res, err = jobs.create_preset("AV1 Prueba", self.campos(name="H265 Prueba"))
+        self.assertIn("HandBrake", err)
+
+    def test_probar_sin_handbrake_lo_dice(self):
+        with mock.patch.object(jobs, "HANDBRAKE", "/no/existe/HandBrakeCLI"):
+            r = jobs.test_preset("AV1 Prueba", self.campos())
+        if "ffmpeg" in r["detail"]:
+            self.skipTest("sin ffmpeg en esta máquina")
+        self.assertFalse(r["ok"])
+        self.assertIn("HandBrakeCLI", r["detail"])
+
+    def test_probar_un_perfil_invalido_no_lanza_nada(self):
+        with mock.patch("subprocess.run") as run:
+            r = jobs.test_preset("AV1 Prueba", self.campos(quality=99))
+        run.assert_not_called()
+        self.assertFalse(r["ok"])
+
+    def test_api(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        opts = c.get("/api/presets/creator").json()
+        self.assertIn("svt_av1", [e["encoder"] for e in opts["encoders"]])
+        r = c.post("/api/presets/create", json={"base": "AV1 Prueba", "fields": self.campos()})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = c.post("/api/presets/create", json={"base": "AV1 Prueba", "fields": self.campos(audio_fallback="none")})
+        self.assertEqual(r.status_code, 400)
 
 
 class TestCodecDelPerfil(Base):

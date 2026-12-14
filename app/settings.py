@@ -6,6 +6,7 @@ desde la web.
 """
 import json
 import os
+import re
 
 from . import db
 
@@ -18,6 +19,9 @@ DEFAULTS = {
     "audio_langs": "",                 # "spa,eng" (orden de preferencia); vacío = las del perfil
     "audio_fallback": "all",           # all = todas las del fichero | first = solo la primera | none = sin audio
     "audio_prefer_lightest": True,     # elegir la pista más ligera del idioma
+    # subtítulos: vacío = manda el perfil de HandBrake
+    "sub_langs": "",                   # "spa,eng"; vacío = los del perfil
+    "sub_mode": "",                    # "" = como el perfil | all | first | none
     # conversión / biblioteca
     "default_preset": "",              # perfil preseleccionado (vacío = el primero de "Mis perfiles")
     "scan_interval_hours": int(os.environ.get("SCAN_INTERVAL_HOURS", "6") or 6),
@@ -50,6 +54,23 @@ DEFAULTS = {
     "jellyfin_pause": os.environ.get("JELLYFIN_PAUSE", "1") == "1",
     "jellyfin_pause_audio": os.environ.get("JELLYFIN_PAUSE_ON_AUDIO", "0") == "1",
     "jellyfin_action": os.environ.get("JELLYFIN_STOP_ON_PLAYBACK", "suspend"),
+    # Telegram (avisos y comandos) y URL pública para los enlaces de los avisos.
+    # Vacío = lo que diga el entorno (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, PUBLIC_URL)
+    "telegram_token": "",
+    "telegram_chat": "",
+    "public_url": "",
+    # Plex: misma pausa que Jellyfin (usa las mismas casillas de arriba)
+    "plex_url": os.environ.get("PLEX_URL", ""),
+    "plex_token": os.environ.get("PLEX_TOKEN", ""),
+    # tras sustituir (o deshacer) se avisa a Jellyfin/Plex para que reescaneen
+    # esa carpeta. Las rutas son la carpeta de la biblioteca tal y como la ve
+    # cada servidor (su montaje puede ser otro); vacío = la misma que aquí
+    "media_refresh": os.environ.get("MEDIA_REFRESH", "1") == "1",
+    "jellyfin_path": os.environ.get("JELLYFIN_LIBRARY_PATH", ""),
+    "plex_path": os.environ.get("PLEX_LIBRARY_PATH", ""),
+    # máquinas que se pausan al transcodificar Jellyfin/Plex, separadas por
+    # comas ("local" = este servidor). Vacío = todas
+    "pause_nodes": os.environ.get("PAUSE_NODES", ""),
     # consumo eléctrico: precio de la luz y vatios por máquina
     "price_kwh": 0.0,                  # €/kWh; 0 = sin configurar (no se enseña coste)
     "worker_watts": "",                # una línea por máquina: "local=45"
@@ -72,6 +93,7 @@ DEFAULTS = {
 _ALLOWED = {
     "lang": {"", "es", "en"},
     "audio_fallback": {"all", "first", "none"},
+    "sub_mode": {"", "all", "first", "none"},
     "jellyfin_action": {"suspend", "requeue"},
     "theme": {"dark", "light"},
 }
@@ -112,6 +134,14 @@ def _clean(values):
                     out[key] = "\n".join(buenas)
                 # si escribes algo que no es una URL, se queda lo anterior
                 continue
+            if key == "public_url":
+                val = str(val).strip().rstrip("/")
+                if val and not val.lower().startswith(("http://", "https://")):
+                    continue           # no es una URL: se queda la anterior
+            if key == "telegram_chat":
+                val = str(val).strip()
+                if val and not re.fullmatch(r"-?\d+|@\w+", val):
+                    continue           # un chat es un número (o @canal)
             if key == "bench_url":
                 val = str(val).strip()
                 if not val:            # vacío = la de por defecto
@@ -174,6 +204,12 @@ def update(values):
     finally:
         conn.close()
     return data
+
+
+def sub_langs():
+    """Idiomas de subtítulos a conservar (ISO 639-2), en orden. Vacío = los del perfil."""
+    raw = (get("sub_langs") or "").replace(";", ",")
+    return [x.strip().lower() for x in raw.split(",") if x.strip()]
 
 
 def audio_langs():

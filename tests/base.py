@@ -21,6 +21,12 @@ class Base(unittest.TestCase):
                          "keep_originals": False, "lang": "es",
                          # coste eléctrico: sin configurar, cada prueba decide
                          "price_kwh": 0, "worker_watts": "",
+                         # Plex y máquinas que se pausan: sin configurar
+                         "plex_url": "", "plex_token": "", "pause_nodes": "",
+                         "jellyfin_url": "", "jellyfin_key": "", "media_refresh": True,
+                         "jellyfin_path": "", "plex_path": "",
+                         "sub_langs": "", "sub_mode": "",
+                         "telegram_token": "", "telegram_chat": "", "public_url": "",
                          # listas de vídeos de prueba: las de fábrica ("" = default)
                          "bench_urls": "", "bench_urls_h265": "",
                          # los avisos no se tocan entre pruebas: cada una parte

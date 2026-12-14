@@ -38,7 +38,7 @@ PRESETS_LOCAL = os.environ.get("PRESETS_FILE", "/data/presets.json")
 # dueño de la salida (igual que en el servidor) para que Jellyfin pueda leerla
 FILE_UID = int(os.environ.get("FILE_UID", "0") or 0)
 FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
-VERSION = "2"
+VERSION = "3"          # 3: informa de los codificadores de su HandBrake
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 
@@ -144,6 +144,41 @@ def nice(cmd):
     return pre + cmd
 
 
+def detect_encoders():
+    """Codificadores de vídeo que ofrece el HandBrakeCLI de esta máquina (de su --help).
+
+    Sin la tarjeta o su driver, QSV/NVENC/VCE no aparecen. None si no se pudo mirar.
+    """
+    for exe in EXE_OK:
+        try:
+            r = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        out, dentro = [], False
+        for linea in ((r.stdout or "") + (r.stderr or "")).splitlines():
+            t = linea.strip()
+            if t.startswith("-e, --encoder"):
+                dentro = True
+                continue
+            if dentro:
+                if t.startswith("-") or not t:
+                    break
+                out.append(t.split()[0].lower())
+        if out:
+            return out
+    return None
+
+
+ENCODERS = {"list": None, "t": 0.0}
+
+
+def encoders():
+    """Lista cacheada una hora (cambiar de tarjeta o de driver no exige reiniciar)."""
+    if ENCODERS["list"] is None or time.time() - ENCODERS["t"] > 3600:
+        ENCODERS.update(list=detect_encoders(), t=time.time())
+    return ENCODERS["list"]
+
+
 # trabajo que se está convirtiendo ahora mismo (None = ninguno); el servidor lo
 # usa para detectar que el agente se reinició a mitad y el trabajo quedó muerto
 CURRENT = {"job_id": None}
@@ -154,7 +189,7 @@ def heartbeat_loop():
         try:
             post("/api/worker/heartbeat",
                  {"worker": NAME, "host": HOST, "version": VERSION,
-                  "job_id": CURRENT["job_id"]},
+                  "job_id": CURRENT["job_id"], "encoders": encoders()},
                  timeout=15)
         except Exception:  # noqa: BLE001
             pass
@@ -407,7 +442,8 @@ def main():
         do_tasks()
         try:
             ans = post("/api/worker/claim",
-                       {"worker": NAME, "host": HOST, "version": VERSION})
+                       {"worker": NAME, "host": HOST, "version": VERSION,
+                        "encoders": encoders()})
         except Exception as e:  # noqa: BLE001
             log("sin conexión con el servidor:", e)
             time.sleep(POLL)

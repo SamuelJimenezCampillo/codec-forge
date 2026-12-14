@@ -11,6 +11,40 @@ from app import auth, db, jobs, scanner, settings
 from tests.base import LIB, PRESET, Base
 
 
+class TestTelegramEnAjustes(Base):
+    """Token, chat y URL pública se pueden poner desde la web (manda sobre el entorno)."""
+
+    def test_ajustes_mandan_y_el_entorno_es_el_valor_inicial(self):
+        with mock.patch.object(jobs, "TG_TOKEN", "del-env"), mock.patch.object(jobs, "TG_CHAT", "1"), \
+             mock.patch.object(jobs, "BASE_URL", "http://env"):
+            self.assertEqual((jobs.tg_token(), jobs.tg_chat(), jobs.base_url()), ("del-env", "1", "http://env"))
+            settings.update({"telegram_token": "web", "telegram_chat": "-1002", "public_url": "http://web:8099/"})
+            self.assertEqual((jobs.tg_token(), jobs.tg_chat(), jobs.base_url()), ("web", "-1002", "http://web:8099"))
+
+    def test_validacion(self):
+        settings.update({"telegram_chat": "no es un chat", "public_url": "ftp://x"})
+        self.assertEqual((settings.get("telegram_chat"), settings.get("public_url")), ("", ""))
+        settings.update({"telegram_chat": "@mi_canal"})
+        self.assertEqual(settings.get("telegram_chat"), "@mi_canal")
+
+    def test_el_token_no_sale_al_navegador_y_arranca_el_bot(self):
+        from fastapi.testclient import TestClient
+        from app import bot
+        from app.main import app
+        c = TestClient(app)
+        with mock.patch.object(bot, "start") as arranque:
+            r = c.put("/api/settings", json={"values": {"telegram_token": "123:SECRETO", "telegram_chat": "42"}})
+        self.assertEqual(r.status_code, 200)
+        arranque.assert_called_once()
+        d = r.json()["settings"]
+        self.assertEqual(d["telegram_token"], "")
+        self.assertTrue(d["telegram_token_set"])
+        self.assertNotIn("SECRETO", c.get("/api/settings").text)
+        self.assertEqual(jobs.tg_token(), "123:SECRETO")
+        c.put("/api/settings", json={"values": {"telegram_token": "__clear__"}})
+        self.assertEqual(settings.get("telegram_token"), "")
+
+
 class TestSettings(Base):
     def test_defaults_y_validacion(self):
         self.assertFalse(settings.get("auth_enabled"))

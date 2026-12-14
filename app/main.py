@@ -333,6 +333,7 @@ class WorkerReq(BaseModel):
     host: str = ""
     version: str = ""
     job_id: int | None = None
+    encoders: list[str] | None = None     # agentes nuevos: codificadores de su HandBrake
 
 
 class WorkerProgress(BaseModel):
@@ -356,13 +357,14 @@ def worker_heartbeat(req: WorkerReq):
     except (TypeError, ValueError):
         v = 0
     # solo los agentes nuevos informan de su trabajo en curso
-    jobs.touch_worker(req.worker, req.host, req.version, req.job_id, reports_jobs=v >= 2)
+    jobs.touch_worker(req.worker, req.host, req.version, req.job_id, reports_jobs=v >= 2,
+                      encoders=req.encoders)
     return {"ok": True, "local": jobs.LOCAL_WORKER}
 
 
 @app.post("/api/worker/claim")
 def worker_claim(req: WorkerReq):
-    jobs.touch_worker(req.worker, req.host, req.version)
+    jobs.touch_worker(req.worker, req.host, req.version, encoders=req.encoders)
     return {"job": jobs.claim(req.worker)}
 
 
@@ -418,6 +420,10 @@ def settings_get():
     data = settings.get_all()
     data["jellyfin_key"] = ""          # los secretos no salen al navegador
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    data["plex_token"] = ""
+    data["plex_token_set"] = bool(settings.get("plex_token"))
+    data["telegram_token"] = ""
+    data["telegram_token_set"] = bool(jobs.tg_token())
     data["auth_pass"] = ""
     data["auth_pass_set"] = bool(settings.get("auth_pass"))
     data["auth_secret"] = ""
@@ -430,11 +436,12 @@ def settings_get():
 def settings_put(body: SettingsIn):
     values = dict(body.values or {})
     # vacío = no cambiar; "__clear__" = borrar la clave
-    key = values.pop("jellyfin_key", None)
-    if key == "__clear__":
-        values["jellyfin_key"] = ""
-    elif key:
-        values["jellyfin_key"] = key
+    for secreto in ("jellyfin_key", "plex_token", "telegram_token"):
+        key = values.pop(secreto, None)
+        if key == "__clear__":
+            values[secreto] = ""
+        elif key:
+            values[secreto] = key
     values.pop("auth_secret", None)                 # lo gestiona el servidor
     pw = values.pop("auth_pass", None)
     user = values.get("auth_user")
@@ -448,9 +455,14 @@ def settings_put(body: SettingsIn):
     data = settings.update(values)
     data["jellyfin_key"] = ""
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    data["plex_token"] = ""
+    data["plex_token_set"] = bool(settings.get("plex_token"))
+    data["telegram_token"] = ""
+    data["telegram_token_set"] = bool(jobs.tg_token())
     data["auth_pass"] = ""
     data["auth_pass_set"] = bool(settings.get("auth_pass"))
     data["auth_secret"] = ""
+    bot.start()                     # por si se acaba de poner el token del bot
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
     return {"settings": data}
 
@@ -510,6 +522,32 @@ def presets_edit(body: PresetEdit):
     return res
 
 
+class PresetCreate(BaseModel):
+    base: str = ""                 # perfil del que se parte (ruta completa)
+    fields: dict = {}              # campos del formulario; los que falten se heredan
+
+
+@app.get("/api/presets/creator")
+def presets_creator():
+    """Opciones del formulario de creación (codificadores, rangos, velocidades…)."""
+    return jobs.creator_options()
+
+
+@app.post("/api/presets/create")
+def presets_create(body: PresetCreate):
+    """Crea un perfil en «Importados» a partir de otro, cambiando solo lo pedido."""
+    res, err = jobs.create_preset(body.base, body.fields)
+    if err:
+        raise HTTPException(400, err)
+    return res
+
+
+@app.post("/api/presets/test")
+def presets_test(body: PresetCreate):
+    """Convierte 5 s de un vídeo sintético con el perfil, sin guardarlo."""
+    return jobs.test_preset(body.base, body.fields)
+
+
 class PresetStats(BaseModel):
     full: str = ""
 
@@ -535,6 +573,17 @@ def job_create(req: JobRequest):
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"created": len(ids), "ids": ids, "skipped": skipped}
+
+
+@app.post("/api/jobs/preview")
+def job_preview(req: JobRequest):
+    """Pistas de audio y subtítulos que tendrá cada salida, antes de encolar."""
+    if not req.paths:
+        raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
+    try:
+        return jobs.preview_many(req.paths, req.preset, worker=req.worker)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 class MoveIn(BaseModel):
@@ -630,6 +679,7 @@ class BulkIds(BaseModel):
     ids: list[int] = []
     confirm: bool = False
     dry: bool = False
+    keep_output: bool = False   # solo quitar de la cola, sin borrar la conversión
 
 
 @app.post("/api/jobs/bulk-replace")
@@ -656,7 +706,7 @@ def job_bulk_delete(body: BulkIds):
         # comprobación no destructiva: qué conversiones se borrarían
         files, skipped = jobs.remove_preview(body.ids)
         return {"dry_run": True, "files": files, "skipped": skipped}
-    deleted, skipped, files = jobs.delete_many(body.ids)
+    deleted, skipped, files = jobs.delete_many(body.ids, keep_output=body.keep_output)
     return {"deleted": deleted, "skipped": skipped, "files": files}
 
 
@@ -839,10 +889,12 @@ def benchmark_status():
 
 @app.get("/api/jellyfin")
 def jellyfin_info():
-    sessions = jobs.jellyfin_sessions()
-    busy, why, method = jobs.jellyfin_transcode_state()
+    # una sola evaluación: sesiones de Jellyfin y, si está configurado, de Plex
+    st = jobs._evaluate_jellyfin()
+    sessions, busy, why, method = st["sessions"], st["busy"], st["why"], st["method"]
     return {
         "configured": bool(jobs.jf_url() and jobs.jf_key()),
+        "plex_configured": bool(jobs.px_url() and jobs.px_token()),
         "url": jobs.jf_url() or None,
         "method": method,
         "sessions": sessions,
@@ -868,13 +920,14 @@ def system_status():
         "originals_dir": jobs.ORIGINALS_NAME,
         "keep_originals": jobs.keep_originals(),
         "library_rw": os.path.isdir(jobs.LIBRARY_RW),
-        "notify": bool(jobs.TG_TOKEN and jobs.TG_CHAT),
+        "notify": bool(jobs.tg_token() and jobs.tg_chat()),
     }
 
 
 @app.delete("/api/jobs/{job_id}")
-def job_delete(job_id: int):
-    ok, removed, err = jobs.delete(job_id)
+def job_delete(job_id: int, keep_output: bool = False):
+    # keep_output=true: solo se quita de la cola; si no, se borra la conversión
+    ok, removed, err = jobs.delete(job_id, keep_output=keep_output)
     if err:
         raise HTTPException(409, err)
     return {"ok": ok, "removed": [removed] if removed else []}

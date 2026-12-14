@@ -67,14 +67,14 @@ const I18N = {
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
     "settings.save": "Guardar",
     "presets.title": "Perfiles de HandBrake",
-    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con Editar cambias el CRF y la velocidad de un perfil; si es de la GUI, se guarda una copia en «Importados».",
+    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con «Nuevo perfil…» o Duplicar creas uno sin pasar por HandBrake; con Editar cambias el CRF y la velocidad de un perfil. Lo que crees o edites se guarda en «Importados».",
     "presets.import": "Importar presets.json…", "presets.download": "Descargar los actuales",
-    "presets.clear": "Quitar los importados",
+    "presets.clear": "Quitar los importados", "presets.new": "Nuevo perfil…",
     "presets.drop": "Arrastra aquí el presets.json exportado de HandBrake",
     "presets.dropHint": "o pulsa \"Importar presets.json…\". También vale soltarlo en cualquier sitio de la app.",
     "close": "Cerrar",
     "chk.file": "Fichero generado", "chk.probe": "ffprobe", "chk.vstream": "Pista de vídeo",
-    "chk.codec": "Codec esperado", "chk.duration": "Duración", "chk.audio": "Audio",
+    "chk.codec": "Codec esperado", "chk.duration": "Duración", "chk.audio": "Audio", "chk.audio_expected": "Pistas de audio previstas",
     "chk.decode": "Decodifica sin errores", "chk.timestamps": "Marcas de tiempo", "chk.size": "Ahorro de espacio",
   },
   en: {
@@ -101,14 +101,14 @@ const I18N = {
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
     "settings.save": "Save",
     "presets.title": "HandBrake profiles",
-    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With Edit you change a profile's CRF and speed; for a GUI profile a copy is saved under «Importados».",
+    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With “New profile…” or Duplicate you create one without going through HandBrake; with Edit you change a profile's CRF and speed. Whatever you create or edit is saved under «Importados».",
     "presets.import": "Import presets.json…", "presets.download": "Download current file",
-    "presets.clear": "Remove imported",
+    "presets.clear": "Remove imported", "presets.new": "New profile…",
     "presets.drop": "Drop the presets.json exported from HandBrake here",
     "presets.dropHint": "or press \"Import presets.json…\". You can also drop it anywhere in the app.",
     "close": "Close",
     "chk.file": "Output file", "chk.probe": "ffprobe", "chk.vstream": "Video track",
-    "chk.codec": "Expected codec", "chk.duration": "Duration", "chk.audio": "Audio",
+    "chk.codec": "Expected codec", "chk.duration": "Duration", "chk.audio": "Audio", "chk.audio_expected": "Expected audio tracks",
     "chk.decode": "Decodes cleanly", "chk.timestamps": "Timestamps", "chk.size": "Space saved",
   },
 };
@@ -514,12 +514,61 @@ async function loadWorkers() {
 }
 
 /* ---------------- convertir ---------------- */
+// Antes de encolar se enseña qué pistas de audio y subtítulos tendrá cada
+// salida con el perfil elegido: un perfil sin audio se descubría al verificar
+// la conversión, horas después.
+async function tracksPreview(paths) {
+  try {
+    const r = await fetch("/api/jobs/preview", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
+    });
+    return r.ok ? await r.json() : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function tracksPreviewText(pv, total) {
+  const how = (h) => h === "quemado" ? L("quemado", "burned in")
+    : h.startsWith("copia ") ? L(h, h.replace("copia", "copy")) : h;
+  const pista = (t) => `${t.lang} ${t.codec}${t.channels && t.channels !== 2 ? ` ${t.channels}ch` : ""} → ${how(t.how)}`;
+  const items = pv.items || [];
+  const sinAudio = items.filter((i) => i.audio_in > 0 && !(i.audio_out || []).length);
+  const partes = [];
+  if (sinAudio.length) {
+    partes.push(L(`⚠ ATENCIÓN: ${sinAudio.length === 1 ? "1 fichero se quedará" : `${sinAudio.length} ficheros se quedarán`} SIN AUDIO con este perfil.`,
+                  `⚠ WARNING: ${sinAudio.length === 1 ? "1 file will have" : `${sinAudio.length} files will have`} NO AUDIO with this profile.`));
+  }
+  partes.push(L("Salida prevista:", "Expected output:"));
+  items.forEach((i) => {
+    const a = i.audio_out || [], sb = i.subs_out || [];
+    const lineas = [`· ${i.name}`];
+    lineas.push(`   ${L("Audio", "Audio")} ${i.audio_in} → ${a.length}${a.length ? ": " + a.map(pista).join(", ") : ""}`);
+    lineas.push(`   ${L("Subtítulos", "Subtitles")} ${i.subs_in} → ${sb.length}${sb.length ? ": " + sb.map((t) => t.how === "quemado" ? `${t.lang} (${how(t.how)})` : t.lang).join(", ") : ""}`);
+    (i.warnings || []).forEach((w) => lineas.push(`   ⚠ ${w}`));
+    partes.push(lineas.join("\n"));
+  });
+  if (pv.unchecked) {
+    partes.push(L(`(y ${pv.unchecked} más sin revisar: se comprueban solo los 10 primeros)`,
+                  `(and ${pv.unchecked} more not checked: only the first 10 are)`));
+  }
+  partes.push(L(`¿Encolar ${total} conversión${total === 1 ? "" : "es"}?`, `Queue ${total} job${total === 1 ? "" : "s"}?`));
+  return partes.join("\n\n");
+}
+
 $("#convert").addEventListener("click", async () => {
   const paths = [...state.selected];
   if (!paths.length) return;
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
   $("#convert").disabled = true;
   try {
+    toast(L("Comprobando las pistas de audio y subtítulos…", "Checking audio and subtitle tracks…"));
+    const pv = await tracksPreview(paths);
+    // la máquina elegida no tiene el codificador del perfil: ni se pregunta
+    if (pv && pv.machine_problem) { toast(pv.machine_problem, "bad"); return; }
+    // si la comprobación falla (sin ffprobe, red…) se encola como antes
+    if (pv && (pv.items || []).length && !confirm(tracksPreviewText(pv, paths.length))) return;
     const r = await fetch("/api/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -562,13 +611,13 @@ const MSGS = [
   [/^arrancando HandBrakeCLI$/i, () => "starting HandBrakeCLI"],
   [/^cancelado por el usuario$/i, () => "cancelled by the user"],
   [/^cancelado antes de empezar$/i, () => "cancelled before starting"],
-  [/^reencolado: Jellyfin empezó a transcodificar$/i, () => "re-queued: Jellyfin started transcoding"],
+  [/^reencolado: (Jellyfin|Plex|Jellyfin\/Plex) empezó a transcodificar$/i, (m, s) => `re-queued: ${s} started transcoding`],
   [/^reenganchado tras reiniciar la app$/i, () => "re-attached after restarting the app"],
   [/^interrumpido: el proceso de HandBrake ya no existe$/i, () => "interrupted: the HandBrake process no longer exists"],
   [/^sustituyendo el original…$/i, () => "replacing the original…"],
   [/^sustitución deshecha$/i, () => "replacement undone"],
   [/^▶ reanudado$/i, () => "▶ resumed"],
-  [/^⏸ pausado: Jellyfin transcodificando — (.+)$/i, (m, w) => `⏸ paused: Jellyfin transcoding — ${w}`],
+  [/^⏸ pausado: (Jellyfin|Plex|Jellyfin\/Plex) transcodificando — (.+)$/i, (m, s, w) => `⏸ paused: ${s} transcoding — ${w}`],
   [/^⏸ pausado por ti$/i, () => "⏸ paused by you"],
   [/^⏸ pausado por ti \(recuperado tras reinicio\)$/i, () => "⏸ paused by you (restored after restart)"],
   [/^⏸ pausa pedida a (.+)$/i, (m, w) => `⏸ pause requested on ${w}`],
@@ -620,9 +669,32 @@ function queuedEstimateTip(j) {
         "Estimated from the average of all machines (this one has no samples for this profile yet) and the profile ratio.")) + coste;
 }
 
-// Quitar de la cola un trabajo terminado borra también su conversión: antes de
-// nada se pide al servidor la lista exacta de lo que desaparecería (dry-run) y
-// se enseña en la confirmación, como en las sustituciones.
+// Dos acciones distintas para un trabajo terminado:
+//  · «Quitar de la cola»: solo saca el trabajo de la lista; la conversión se
+//    queda en la carpeta de salida.
+//  · «Borrar convertido»: borra la conversión y saca el trabajo. Antes de nada
+//    se pide al servidor la lista exacta de lo que desaparecería (dry-run) y se
+//    enseña en la confirmación, como en las sustituciones.
+function hasOutput(j) {
+  return !!(j && j.out_path && !j.replaced);
+}
+
+function dequeueConfirmText(jobs) {
+  const partes = [];
+  if (jobs.length === 1) {
+    partes.push(L(`¿Quitar «${jobs[0].name}» de la cola?`, `Remove “${jobs[0].name}” from the queue?`));
+  } else {
+    partes.push(L(`¿Quitar ${jobs.length} trabajos de la cola?`, `Remove ${jobs.length} jobs from the queue?`));
+  }
+  const varios = jobs.length > 1;
+  const quita = varios ? L("Solo desaparecen de la lista.", "They only disappear from the list.")
+                       : L("Solo desaparece de la lista.", "It only disappears from the list.");
+  partes.push(jobs.some(hasOutput)
+    ? quita + " " + L(`No se borra ningún fichero: ${varios ? "las conversiones se quedan" : "la conversión se queda"} en la carpeta de salida y los originales en la biblioteca.`,
+                      `No file is deleted: ${varios ? "the conversions stay" : "the conversion stays"} in the output folder and the originals in the library.`)
+    : quita + " " + L("No se toca ningún fichero.", "No file is touched."));
+  return partes.join("\n\n");
+}
 async function removePreview(ids) {
   try {
     const r = await fetch("/api/jobs/bulk-delete", {
@@ -648,28 +720,24 @@ function removeConfirmText(jobs, pv) {
   const partes = [];
   const n = jobs.length - skipped.length;
   if (n <= 0) {
-    partes.push(L("No se puede quitar ningún trabajo seleccionado.", "None of the selected jobs can be removed."));
-  } else if (n === 1 && jobs.length === 1) {
-    partes.push(L(`¿Quitar «${jobs[0].name}»?`, `Remove “${jobs[0].name}”?`));
-  } else {
-    partes.push(L(`¿Quitar ${n} trabajo${n === 1 ? "" : "s"} de la cola?`,
-                  `Remove ${n} job${n === 1 ? "" : "s"} from the queue?`));
-  }
-  if (files.length) {
-    partes.push(L("Se BORRARÁ también la conversión (no se puede deshacer):",
-                  "The conversion will also be DELETED (cannot be undone):"));
+    partes.push(L("No se puede borrar ninguna conversión de las seleccionadas.", "None of the selected conversions can be deleted."));
+  } else if (files.length) {
+    partes.push(L(`Se BORRARÁ${files.length === 1 ? "" : "N"} de la carpeta de salida (no se puede deshacer):`,
+                  `This will be DELETED from the output folder (cannot be undone):`));
     partes.push(files.slice(0, 8).map(una).join("\n")
       + (files.length > 8 ? `\n  · ${L(`y ${files.length - 8} más`, `and ${files.length - 8} more`)}` : ""));
-    partes.push(L("Los originales de la biblioteca no se tocan.", "Files in the library are untouched."));
-  } else if (n > 0) {
-    partes.push(L("No hay conversión que borrar: no se toca ningún fichero.",
-                  "There is no conversion to delete: no file is touched."));
+    partes.push(L("El trabajo sale también de la cola. Los originales de la biblioteca no se tocan.",
+                  "The job also leaves the queue. Files in the library are untouched."));
+  } else {
+    partes.push(L("No hay conversión que borrar: el trabajo solo sale de la cola y no se toca ningún fichero.",
+                  "There is no conversion to delete: the job only leaves the queue and no file is touched."));
   }
   if (skipped.length) {
     const why = skipped.slice(0, 3).map((s) => `  · ${s.name || "#" + s.id}: ${s.error}`).join("\n");
-    partes.push(L(`${skipped.length} no se puede${skipped.length === 1 ? "" : "n"} quitar:`,
-                  `${skipped.length} cannot be removed:`) + "\n" + why);
+    partes.push(L(`${skipped.length} no se puede${skipped.length === 1 ? "" : "n"} borrar:`,
+                  `${skipped.length} cannot be deleted:`) + "\n" + why);
   }
+  partes.push(L("¿Borrar?", "Delete?"));
   return partes.join("\n\n");
 }
 
@@ -696,7 +764,7 @@ function renderJobs() {
   const sessions = sys.sessions || [];
   let banner = "";
   if (sys.paused) banner = `<div class="pausebar">⏸ En pausa — ${esc(sys.paused)}${sys.pause_manual ? "" : ". Se reanuda sola."}</div>`;
-  else if (sys.jellyfin_transcoding) banner = `<div class="pausebar">⏸ Jellyfin está transcodificando…</div>`;
+  else if (sys.jellyfin_transcoding) banner = `<div class="pausebar">⏸ ${esc(sys.media_names || "Jellyfin")} ${L("está transcodificando…", "is transcoding…")}</div>`;
 
   let watch = "";
   if (sessions.length) {
@@ -707,13 +775,13 @@ function renderJobs() {
       const hw = s.hw ? ` · ${esc(s.hw)}` : "";
       return `<div class="watchrow">
         <span class="wdot ${cls}"></span>
-        <span class="wname"><b>${esc(s.user || s.device)}</b> · ${esc(s.title)}${s.series && s.series !== s.title ? ` <small class="dim">(${esc(s.series)})</small>` : ""}</span>
+        <span class="wname">${s.server === "Plex" ? `<small class="tag">Plex</small> ` : ""}<b>${esc(s.user || s.device)}</b> · ${esc(s.title)}${s.series && s.series !== s.title ? ` <small class="dim">(${esc(s.series)})</small>` : ""}</span>
         <span class="tag ${cls}">${tag}</span>
         <small class="dim">${esc(s.device)}${hw}</small>
       </div>`;
     }).join("");
     watch = `<div class="watchbox">
-      <div class="watchead">Jellyfin ahora <small class="dim">· vía ${esc(sys.jellyfin_method || "api")}</small></div>
+      <div class="watchead">${esc(sys.media_names || "Jellyfin")} ${L("ahora", "now")} <small class="dim">· ${L("vía", "via")} ${esc(sys.jellyfin_method || "api")}</small></div>
       ${rowsHtml}</div>`;
   }
 
@@ -800,7 +868,8 @@ function renderJobs() {
             : "")
           : `<button class="btn tiny" data-act="replace" data-id="${j.id}"${rep ? " disabled" : ""}>${L("Sustituir original", "Replace original")}</button>`)
         : "",
-      !canCancel ? `<button class="btn tiny ghost" data-act="del" data-id="${j.id}">${L("Quitar", "Remove")}</button>` : "",
+      !canCancel ? `<button class="btn tiny ghost" data-act="dequeue" data-id="${j.id}" title="${esc(L("Saca el trabajo de la lista sin borrar ningún fichero", "Removes the job from the list without deleting any file"))}">${L("Quitar de la cola", "Remove from queue")}</button>` : "",
+      (!canCancel && hasOutput(j)) ? `<button class="btn tiny ghost danger" data-act="del" data-id="${j.id}" title="${esc(L("Borra el fichero convertido de la carpeta de salida y saca el trabajo de la lista", "Deletes the converted file from the output folder and removes the job from the list"))}">${L("Borrar convertido", "Delete conversion")}</button>` : "",
       j.log ? `<button class="btn tiny ghost" data-act="log" data-id="${j.id}">Log</button>` : "",
     ].join(" ");
     return `<div class="job ${j.status}${isReplacing ? " replacing" : ""}">
@@ -943,6 +1012,20 @@ function renderJobs() {
         await pollJobs();
         return;
       }
+      if (act === "dequeue") {
+        const job = state.jobs.find((x) => String(x.id) === String(id));
+        if (!confirm(dequeueConfirmText([job || { name: "" }]))) return;
+        const r = await fetch(`/api/jobs/${id}?keep_output=true`, { method: "DELETE" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          toast(d.detail || L("No se pudo quitar", "Could not remove"), "bad");
+          await pollJobs();
+          return;
+        }
+        toast(L("Quitado de la cola", "Removed from queue"), "ok");
+        await pollJobs();
+        return;
+      }
       if (act === "del") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
         const pv = await removePreview([id]);
@@ -950,13 +1033,13 @@ function renderJobs() {
         const r = await fetch(`/api/jobs/${id}`, { method: "DELETE" });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
-          toast(d.detail || L("No se pudo quitar", "Could not remove"), "bad");
+          toast(d.detail || L("No se pudo borrar", "Could not delete"), "bad");
           await pollJobs();
           return;
         }
-        if ((d.removed || []).length) {
-          toast(L("Quitado de la cola y borrada su conversión", "Removed and its conversion deleted"), "ok");
-        }
+        toast((d.removed || []).length
+          ? L("Conversión borrada y trabajo quitado de la cola", "Conversion deleted and job removed from queue")
+          : L("Quitado de la cola", "Removed from queue"), "ok");
         await pollJobs();
         return;
       }
@@ -1010,6 +1093,7 @@ function renderJobSelBar(rep) {
   bar.hidden = false;
   const canRep = jobs.filter((j) => j.status === "done" && j.verify_ok === 1 && !j.replaced);
   const canDel = jobs.filter((j) => j.status !== "queued" && j.status !== "running");
+  const canDelOut = canDel.filter(hasOutput);
   $("#jobselcount").textContent = L(
     `${jobs.length} seleccionado${jobs.length === 1 ? "" : "s"} · ${canRep.length} para sustituir · ${canDel.length} para quitar`,
     `${jobs.length} selected · ${canRep.length} to replace · ${canDel.length} to remove`);
@@ -1019,6 +1103,9 @@ function renderJobSelBar(rep) {
   const bd = $("#bulkdel");
   bd.disabled = !canDel.length || !!rep;
   bd.textContent = canDel.length > 1 ? L(`Quitar ${canDel.length} de la cola`, `Remove ${canDel.length} from queue`) : L("Quitar de la cola", "Remove from queue");
+  const bo = $("#bulkdelout");
+  bo.disabled = !canDelOut.length || !!rep;
+  bo.textContent = canDelOut.length > 1 ? L(`Borrar ${canDelOut.length} convertidos`, `Delete ${canDelOut.length} conversions`) : L("Borrar convertido", "Delete conversion");
   updateQueueBars();
 }
 
@@ -1085,6 +1172,24 @@ $("#bulkdel").addEventListener("click", async () => {
   const jobs = state.jobs.filter((j) =>
     state.jobSel.has(j.id) && j.status !== "queued" && j.status !== "running");
   if (!jobs.length) return;
+  if (!confirm(dequeueConfirmText(jobs))) return;
+  const r = await fetch("/api/jobs/bulk-delete", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids: jobs.map((j) => j.id), keep_output: true }),
+  });
+  const d = await r.json().catch(() => ({}));
+  state.jobSel.clear();
+  toast(L(`${(d.deleted || []).length} quitado(s) de la cola`
+          + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} omitidos` : ""),
+          `${(d.deleted || []).length} removed from queue`
+          + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} skipped` : "")), "ok");
+  await pollJobs();
+});
+
+$("#bulkdelout").addEventListener("click", async () => {
+  const jobs = state.jobs.filter((j) =>
+    state.jobSel.has(j.id) && j.status !== "queued" && j.status !== "running" && hasOutput(j));
+  if (!jobs.length) return;
   const pv = await removePreview(jobs.map((j) => j.id));
   if (!confirm(removeConfirmText(jobs, pv))) return;
   const r = await fetch("/api/jobs/bulk-delete", {
@@ -1131,8 +1236,8 @@ async function pollJobs() {
     clearTimeout(pollJobs._t);
     if (running || state.jobs.some((j) => j.status === "queued") || rep) {
       pollJobs._t = setTimeout(pollJobs, rep ? 800 : 2000);
-    } else if (state.view === "queue" && state.system && state.system.jellyfin_api) {
-      pollJobs._t = setTimeout(pollJobs, 15000);  // refresca "Jellyfin ahora"
+    } else if (state.view === "queue" && state.system && (state.system.jellyfin_api || state.system.plex_api)) {
+      pollJobs._t = setTimeout(pollJobs, 15000);  // refresca las sesiones de Jellyfin/Plex
     }
   } catch (e) { /* red caída: reintenta */ }
 }
@@ -1707,7 +1812,7 @@ function renderSettings() {
         <div>
           <input id="setaudio" type="text" value="${esc(st.audio_langs || "")}" placeholder="spa,eng">
           <div class="dim small">${L("Códigos ISO 639-2 separados por comas, en orden de preferencia. Vacío = los del perfil de HandBrake.", "Comma-separated ISO 639-2 codes, in order of preference. Empty = use the HandBrake profile's list.")}</div>
-          <div class="dim small">spa · eng · deu · fra · ita · por · nld · jpn · kor · zho · rus · ara · hin · swe · pol</div>
+          <div class="dim small">spa · eng · ger · fre · ita · por · dut · jpn · kor · chi · rus · ara · hin · swe · pol ${L("(también valen deu, fra, zho… y es, en, de…)", "(deu, fra, zho… and es, en, de… also work)")}</div>
         </div>
       </div>
       <div class="setrow">
@@ -1718,6 +1823,30 @@ function renderSettings() {
         </select>
       </div>
       ${check("setlightest", st.audio_prefer_lightest, L("Preferir la pista más ligera", "Prefer the lightest track"))}
+    </div>
+    <div class="setgroup">
+      <div class="settitle">${L("Subtítulos", "Subtitles")}</div>
+      <div class="setrow">
+        <label for="setsublangs">${L("Idiomas a conservar", "Languages to keep")}</label>
+        <div>
+          <input id="setsublangs" type="text" value="${esc(st.sub_langs || "")}" placeholder="spa,eng">
+          <div class="dim small">${L("Códigos ISO 639-2 separados por comas. Vacío = los del perfil de HandBrake.", "Comma-separated ISO 639-2 codes. Empty = use the HandBrake profile's list.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="setsubmode">${L("Qué pistas", "Which tracks")}</label>
+        <div>
+          <select id="setsubmode">
+            ${[["", ["Como el perfil (o todas si pones idiomas)", "As the profile (or all if you set languages)"]],
+               ["all", ["Todas las de esos idiomas", "All tracks in those languages"]],
+               ["first", ["Solo la primera de cada idioma", "Only the first per language"]],
+               ["none", ["Ninguna (quitar subtítulos)", "None (drop subtitles)"]]].map(([k, v]) =>
+              `<option value="${k}" ${(st.sub_mode || "") === k ? "selected" : ""}>${L(v[0], v[1])}</option>`).join("")}
+          </select>
+          <div class="dim small">${L("Sin idiomas, «Todas» conserva todas las pistas del fichero. Los subtítulos quemados siguen dependiendo del perfil.",
+                                     "With no languages, “All” keeps every track in the file. Burned-in subtitles still depend on the profile.")}</div>
+        </div>
+      </div>
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Conversión", "Conversion")}</div>
@@ -1736,7 +1865,7 @@ function renderSettings() {
       </div>
     </div>
     <div class="setgroup">
-      <div class="settitle">${L("Jellyfin", "Jellyfin")}</div>
+      <div class="settitle">${L("Jellyfin / Plex", "Jellyfin / Plex")}</div>
       <div class="setrow">
         <label for="setjfurl">${L("URL del servidor", "Server URL")}</label>
         <div><input id="setjfurl" type="text" placeholder="http://192.168.1.10:8096" value="${esc(st.jellyfin_url || "")}"></div>
@@ -1748,7 +1877,31 @@ function renderSettings() {
           <div class="dim small">${L("La clave no se envía al navegador. Déjalo vacío para no cambiarla.", "The key is never sent to the browser. Leave empty to keep it.")}</div>
         </div>
       </div>
-      ${check("setjfpause", st.jellyfin_pause, L("Pausar si Jellyfin transcodifica", "Pause when Jellyfin transcodes"))}
+      <div class="setrow">
+        <label for="setpxurl">${L("URL de Plex", "Plex URL")}</label>
+        <div><input id="setpxurl" type="text" placeholder="http://192.168.1.10:32400" value="${esc(st.plex_url || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setpxtoken">${L("Token de Plex", "Plex token")}</label>
+        <div>
+          <input id="setpxtoken" type="text" autocomplete="off" placeholder="${st.plex_token_set ? L("(guardado — escribe para cambiarlo)", "(saved — type to change)") : L("opcional", "optional")}">
+          <div class="dim small">${L("X-Plex-Token. No se envía al navegador. Déjalo vacío para no cambiarlo.", "X-Plex-Token. Never sent to the browser. Leave empty to keep it.")}</div>
+        </div>
+      </div>
+      ${check("setmrefresh", st.media_refresh, L("Avisar a Jellyfin/Plex al sustituir un original (reescanean esa carpeta)", "Tell Jellyfin/Plex when an original is replaced (they rescan that folder)"))}
+      <div class="setrow">
+        <label for="setjfpath">${L("Biblioteca vista por Jellyfin", "Library as seen by Jellyfin")}</label>
+        <div><input id="setjfpath" type="text" placeholder="${esc((state.system && state.system.library_root) || "/media")}" value="${esc(st.jellyfin_path || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setpxpath">${L("Biblioteca vista por Plex", "Library as seen by Plex")}</label>
+        <div>
+          <input id="setpxpath" type="text" placeholder="${esc((state.system && state.system.library_root) || "/media")}" value="${esc(st.plex_path || "")}">
+          <div class="dim small">${L("La carpeta de la biblioteca tal y como la ve cada servidor, si su contenedor la monta en otra ruta (p. ej. /data/media). Vacío = la misma que aquí.",
+                                     "The library folder as each server sees it, if its container mounts it elsewhere (e.g. /data/media). Empty = same as here.")}</div>
+        </div>
+      </div>
+      ${check("setjfpause", st.jellyfin_pause, L("Pausar si Jellyfin o Plex transcodifican", "Pause when Jellyfin or Plex transcode"))}
       ${check("setjfaudio", st.jellyfin_pause_audio, L("Pausar también si solo transcodifica audio", "Also pause for audio-only transcoding"))}
       <div class="setrow">
         <label for="setjfaction">${L("Al pausar", "When pausing")}</label>
@@ -1756,6 +1909,18 @@ function renderSettings() {
           <option value="suspend" ${st.jellyfin_action !== "requeue" ? "selected" : ""}>${L("Congelar HandBrake (conserva el progreso)", "Freeze HandBrake (keeps progress)")}</option>
           <option value="requeue" ${st.jellyfin_action === "requeue" ? "selected" : ""}>${L("Devolver el trabajo a la cola", "Put the job back in the queue")}</option>
         </select>
+      </div>
+      <div class="setrow">
+        <label>${L("Máquinas que se pausan", "Machines to pause")}</label>
+        <div id="setpausenodes">
+          ${(() => {
+            const elegidas = String(st.pause_nodes || "").split(",").map((x) => x.trim()).filter(Boolean);
+            const lista = [...new Set(["local", ...(state.workers || []).map((w) => w.name), ...elegidas])];
+            return lista.map((m) => `<label class="pnode"><input type="checkbox" data-pausenode="${esc(m)}"${elegidas.includes(m) ? " checked" : ""}> ${esc(m === "local" ? L("este servidor", "this server") : m)}</label>`).join(" ");
+          })()}
+          <div class="dim small">${L("Marca la máquina que comparte equipo con Jellyfin o Plex: solo esa se pausa y el resto sigue convirtiendo. Sin ninguna marcada se pausan todas.",
+                                     "Tick the machine that shares hardware with Jellyfin or Plex: only that one pauses and the rest keep converting. With none ticked, all of them pause.")}</div>
+        </div>
       </div>
     </div>
     <div class="setgroup">
@@ -1858,12 +2023,30 @@ function renderSettings() {
       ${check("setnreplace", st.notify_replace, L("Avisar de sustituciones", "Notify replacements"))}
       ${check("setnworkers", st.notify_workers, L("Avisar si una máquina se cae o vuelve", "Notify when a machine goes offline or comes back"))}
       <div class="setrow">
+        <label for="settgtoken">${L("Token del bot de Telegram", "Telegram bot token")}</label>
+        <div>
+          <input id="settgtoken" type="text" autocomplete="off" placeholder="${st.telegram_token_set ? L("(guardado — escribe para cambiarlo)", "(saved — type to change)") : "123456:ABC-…"}">
+          <div class="dim small">${L("Lo da @BotFather. No se envía al navegador. Déjalo vacío para no cambiarlo.", "Get it from @BotFather. Never sent to the browser. Leave empty to keep it.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="settgchat">${L("Chat de Telegram", "Telegram chat")}</label>
+        <div><input id="settgchat" type="text" placeholder="123456789" value="${esc(st.telegram_chat || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setpublicurl">${L("URL pública de la app", "App public URL")}</label>
+        <div>
+          <input id="setpublicurl" type="text" placeholder="http://192.168.1.10:8099" value="${esc(st.public_url || "")}">
+          <div class="dim small">${L("Para el enlace «Abrir la cola» de los avisos.", "For the “Open the queue” link in notifications.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
         <label>Telegram</label>
         <div>
           <button class="btn tiny ghost" id="setnotify">${L("Probar aviso", "Test notification")}</button>
           <div class="dim small">${(state.system && state.system.notify)
-            ? L("El bot está configurado (TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env). Escribe <b>/status</b> en el chat para ver la cola desde el móvil; «Probar aviso» manda un mensaje de prueba.", "The bot is set up (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env). Type <b>/status</b> in the chat to see the queue from your phone; “Test notification” sends a test message.")
-            : L("Sin configurar: define TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el .env y reinicia el contenedor. El bot tiene que haber recibido un /start de ese chat.", "Not set up: define TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env and restart the container. The bot must have received a /start from that chat.")}</div>
+            ? L("El bot está configurado. Escribe <b>/status</b> en el chat para ver la cola desde el móvil; «Probar aviso» manda un mensaje de prueba.", "The bot is set up. Type <b>/status</b> in the chat to see the queue from your phone; “Test notification” sends a test message.")
+            : L("Sin configurar: pon el token y el chat arriba y guarda. El bot tiene que haber recibido un /start de ese chat.", "Not set up: fill in the token and chat above and save. The bot must have received a /start from that chat.")}</div>
         </div>
       </div>
       <div class="setrow">
@@ -2035,6 +2218,8 @@ $("#settingssave").addEventListener("click", async () => {
     theme: $("#settheme").value,
     audio_langs: $("#setaudio").value,
     audio_fallback: $("#setfallback").value,
+    sub_langs: $("#setsublangs").value,
+    sub_mode: $("#setsubmode").value,
     audio_prefer_lightest: $("#setlightest").checked,
     default_preset: $("#setpreset").value,
     keep_originals: $("#setkeep").checked,
@@ -2045,6 +2230,14 @@ $("#settingssave").addEventListener("click", async () => {
     jellyfin_pause: $("#setjfpause").checked,
     jellyfin_pause_audio: $("#setjfaudio").checked,
     jellyfin_action: $("#setjfaction").value,
+    plex_url: $("#setpxurl").value,
+    telegram_chat: $("#settgchat").value.trim(),
+    public_url: $("#setpublicurl").value.trim(),
+    media_refresh: $("#setmrefresh").checked,
+    jellyfin_path: $("#setjfpath").value.trim(),
+    plex_path: $("#setpxpath").value.trim(),
+    pause_nodes: [...document.querySelectorAll("#setpausenodes [data-pausenode]")]
+      .filter((el) => el.checked).map((el) => el.dataset.pausenode).join(","),
     scan_interval_hours: Number($("#setscan").value || 0),
     scan_workers: Number($("#setworkers").value || 6),
     scan_on_start: $("#setonstart").checked,
@@ -2066,6 +2259,10 @@ $("#settingssave").addEventListener("click", async () => {
   values.worker_watts = wattsOff.join("\n");
   const key = $("#setjfkey").value.trim();
   if (key) values.jellyfin_key = key;
+  const tgtoken = $("#settgtoken").value.trim();
+  if (tgtoken) values.telegram_token = tgtoken;
+  const pxtoken = $("#setpxtoken").value.trim();
+  if (pxtoken) values.plex_token = pxtoken;
   const pw = $("#setauthpass").value;
   if (pw) values.auth_pass = pw;
   const r = await fetch("/api/settings", {
@@ -2135,11 +2332,124 @@ function presetEditor(p) {
   </div>`;
 }
 
+/* ---------------- creador de perfiles ----------------
+   Se parte de un perfil que ya funciona y solo se cambia lo del formulario; el
+   resto de claves de HandBrake (filtros, opciones avanzadas…) se heredan. */
+function creatorEncoderOf(p, opts) {
+  // svt_av1_10bit → svt_av1 + 10 bits; uno que el formulario no ofrece se hereda
+  const enc = String(p.encoder || "").toLowerCase();
+  const diez = enc.endsWith("_10bit");
+  const baseEnc = diez ? enc.slice(0, -6) : enc;
+  return opts.encoders.some((e) => e.encoder === baseEnc) ? { enc: baseEnc, diez } : { enc: "", diez };
+}
+
+function creatorAudioOf(p) {
+  const a = String(p.audio_encoder || "").toLowerCase();
+  if (a.startsWith("copy")) return "copy";
+  if (a.includes("aac")) return "av_aac";
+  if (["opus", "ac3", "eac3"].includes(a)) return a;
+  return "av_aac";
+}
+
+function creatorMachinesText(enc) {
+  if (!enc) return "";
+  const m = (enc.machines || []).map((x) => x === "local" ? L("este servidor", "this server") : x);
+  return m.length
+    ? L(`Disponible en: ${m.join(", ")}`, `Available on: ${m.join(", ")}`)
+    : `⚠ ${L("Ninguna máquina conectada tiene este codificador.", "No connected machine has this encoder.")}`;
+}
+
+function creatorForm(base, list, opts) {
+  const sel = (id, pares, actual, extra = "") => `<select data-f="${id}" ${extra}>${pares.map(([v, t]) =>
+    `<option value="${esc(v)}" ${String(v) === String(actual) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+  const row = (label, html, tip = "") => `<div class="pleditrow"><span>${label}</span><div>${html}${tip ? `<div class="dim small">${tip}</div>` : ""}</div></div>`;
+  const { enc, diez } = creatorEncoderOf(base, opts);
+  const encOpt = opts.encoders.find((e) => e.encoder === enc);
+  const encPares = [...(enc ? [] : [["", L(`Como el base (${base.encoder})`, `As the base (${base.encoder})`)]]),
+                    ...opts.encoders.map((e) => [e.encoder, `${e.encoder} · ${(e.codec || "").toUpperCase()}`])];
+  const qmin = encOpt ? encOpt.quality_min : (base.quality_min ?? 0);
+  const qmax = encOpt ? encOpt.quality_max : (base.quality_max ?? 63);
+  const speeds = encOpt ? encOpt.speeds : (base.speeds || []);
+  const res = base.height >= 2000 ? "2160" : base.height >= 1000 ? "1080" : base.height >= 700 ? "720" : "";
+  const aenc = creatorAudioOf(base);
+  return `<div class="pcreate" data-base="${esc(base.full)}">
+    <h4>${L("Nuevo perfil", "New profile")}</h4>
+    ${row(L("A partir de", "Based on"), sel("base", list.map((p) => [p.full, p.full]), base.full),
+          L("Lo que no cambies aquí (filtros, opciones avanzadas…) se copia de este perfil.", "Anything not changed here (filters, advanced options…) is copied from this profile."))}
+    ${row(L("Nombre", "Name"), `<input data-f="name" type="text" value="${esc(state.presetCreate.name || base.name + L(" (mío)", " (mine)"))}">`)}
+    <div class="pcsec">${L("Vídeo", "Video")}</div>
+    ${row(L("Codificador", "Encoder"), sel("encoder", encPares, enc) +
+          ` <label class="pnode"><input type="checkbox" data-f="ten_bit"${diez ? " checked" : ""}${encOpt && !encOpt.ten_bit ? " disabled" : ""}> 10 bits</label>` +
+          `<div class="dim small" data-machines>${creatorMachinesText(encOpt)}</div>`,
+          L("Los de tarjeta (NVENC, QSV, VCE) solo funcionan en máquinas con esa tarjeta.", "GPU encoders (NVENC, QSV, VCE) only work on machines with that card."))}
+    ${row(L(`Calidad (${encOpt ? encOpt.quality_name : base.quality_name || "CRF"})`, `Quality (${encOpt ? encOpt.quality_name : base.quality_name || "CRF"})`),
+          `<input data-f="quality" type="number" step="0.5" min="${qmin}" max="${qmax}" value="${Number(base.quality ?? Math.round(qmax / 2))}"> <span class="dim small">${qmin}–${qmax} · ${L("menor = mejor calidad y más peso", "lower = better quality, bigger file")}</span>`)}
+    ${row(L("Velocidad", "Speed"), speeds.length
+          ? sel("speed", speeds.map((v) => [v, v]), speeds.includes(String(base.speed)) ? base.speed : speeds[Math.floor(speeds.length / 2)])
+          : `<input data-f="speed" type="text" value="${esc(base.speed || "")}">`)}
+    ${row(L("Resolución máxima", "Max resolution"), sel("resolution",
+          [["", L("Como el base", "As the base")], ["2160", "4K (3840×2160)"], ["1080", "1080p"], ["720", "720p"]], res),
+          L("Nunca se agranda: un 1080p sigue en 1080p con «4K».", "Never upscales: a 1080p stays 1080p with “4K”."))}
+    ${row(L("Contenedor", "Container"), sel("format", [["av_mkv", "MKV"], ["av_mp4", "MP4"]], base.format || "av_mkv"))}
+    <div class="pcsec">${L("Audio", "Audio")}</div>
+    ${row(L("Idiomas", "Languages"), `<input data-f="audio_langs" type="text" placeholder="spa,eng" value="${esc((base.audio_langs || []).join(","))}">`,
+          L("Vacío = cualquier idioma. Ajustes → Audio puede afinar la elección al convertir.", "Empty = any language. Settings → Audio can refine the choice when converting."))}
+    ${row(L("Pistas", "Tracks"), sel("audio_tracks", [["first", L("La primera de cada idioma", "First per language")], ["all", L("Todas las de esos idiomas", "All in those languages")]],
+          base.audio_behavior === "all" ? "all" : "first"))}
+    ${row(L("Códec", "Codec"), sel("audio_encoder", [["copy", L("Copiar sin recodificar (passthru)", "Copy without re-encoding (passthru)")],
+          ["av_aac", "AAC"], ["opus", "Opus"], ["ac3", "AC3"], ["eac3", "E-AC3"]], aenc))}
+    ${row(L("Si no se puede copiar", "If it can't be copied"), sel("audio_fallback", [["av_aac", "AAC"], ["opus", "Opus"], ["ac3", "AC3"], ["eac3", "E-AC3"]],
+          ["av_aac", "opus", "ac3", "eac3"].includes(String(base.audio_fallback || "").toLowerCase()) ? String(base.audio_fallback).toLowerCase() : "av_aac"),
+          L("Se usa con las pistas que no se pueden copiar (p. ej. TrueHD en MP4).", "Used for tracks that can't be copied (e.g. TrueHD in MP4)."))}
+    ${row(L("Bitrate", "Bitrate"), `<input data-f="audio_bitrate" type="number" min="32" max="1536" step="8" value="${Number(base.audio_bitrate || 160)}"> kbps`)}
+    ${row(L("Mezcla", "Mixdown"), sel("audio_mixdown", [["stereo", L("Estéreo", "Stereo")], ["5point1", "5.1"], ["none", L("Como el original", "As the source")]],
+          ["stereo", "5point1", "none"].includes(base.audio_mixdown) ? base.audio_mixdown : "stereo"),
+          L("Al recodificar. Copiando, la pista sale tal cual.", "When re-encoding. When copying, the track is untouched."))}
+    <div class="pcsec">${L("Subtítulos", "Subtitles")}</div>
+    ${row(L("Idiomas", "Languages"), `<input data-f="sub_langs" type="text" placeholder="spa,eng" value="${esc((base.sub_langs || []).join(","))}">`)}
+    ${row(L("Pistas", "Tracks"), sel("sub_tracks", [["none", L("Ninguna", "None")], ["first", L("La primera de cada idioma", "First per language")], ["all", L("Todas las de esos idiomas", "All in those languages")]],
+          base.sub_behavior || "none"))}
+    ${row(L("Quemar en la imagen", "Burn into the picture"), sel("sub_burn", [["none", L("No", "No")], ["foreign", L("Solo los forzados (diálogos en otro idioma)", "Forced only (foreign dialogue)")], ["first", L("La primera pista", "The first track")]],
+          ["none", "foreign", "first"].includes(base.sub_burn) ? base.sub_burn : "none"))}
+    <div class="pleditfoot">
+      <button class="btn tiny" data-pc="create">${L("Crear perfil", "Create profile")}</button>
+      <button class="btn tiny ghost" data-pc="test" data-tip="${esc(L("Convierte 5 s de un vídeo de prueba con HandBrake en este servidor, sin guardar el perfil.", "Converts 5 s of a test video with HandBrake on this server, without saving the profile."))}">${L("Probar", "Test")}</button>
+      <button class="btn tiny ghost" data-pc="cancel">${L("Cancelar", "Cancel")}</button>
+      <span class="dim small">${L("Se guarda en «Importados». El audio usa un único códec para todas las pistas.", "It is saved under «Importados». Audio uses a single codec for every track.")}</span>
+    </div>
+    <div class="pctestbox"></div>
+  </div>`;
+}
+
+function creatorFields(box) {
+  const v = (k) => { const el = box.querySelector(`[data-f="${k}"]`); return el ? (el.type === "checkbox" ? el.checked : el.value) : undefined; };
+  const f = {
+    name: v("name").trim(), ten_bit: v("ten_bit"), quality: v("quality"), speed: v("speed"),
+    resolution: v("resolution"), format: v("format"),
+    audio_langs: v("audio_langs"), audio_tracks: v("audio_tracks"), audio_encoder: v("audio_encoder"),
+    audio_fallback: v("audio_fallback"), audio_bitrate: Number(v("audio_bitrate") || 0), audio_mixdown: v("audio_mixdown"),
+    sub_langs: v("sub_langs"), sub_tracks: v("sub_tracks"), sub_burn: v("sub_burn"),
+  };
+  if (v("encoder")) f.encoder = v("encoder");
+  return f;
+}
+
+async function creatorOptions() {
+  if (!state.creatorOpts) state.creatorOpts = await (await fetch("/api/presets/creator")).json();
+  return state.creatorOpts;
+}
+
 async function renderPresetsList() {
   const box = $("#presetslist");
   box.innerHTML = `<p class="dim small">${L("Cargando…", "Loading…")}</p>`;
   const d = await (await fetch("/api/presets")).json();
   const list = d.presets || [];
+  let creador = "";
+  if (state.presetCreate) {
+    const opts = await creatorOptions();
+    const base = list.find((p) => p.full === state.presetCreate.base) || list[0];
+    if (base) creador = creatorForm(base, list, opts);
+  }
   const groups = {};
   for (const p of list) {
     const g = presetGroup(p);
@@ -2159,7 +2469,7 @@ async function renderPresetsList() {
         <button class="btn tiny ghost" data-stats-keep="1">${L("Conservarlas", "Keep them")}</button>
       </div>
     </div>` : "";
-  box.innerHTML = aviso + (Object.entries(groups).map(([g, items]) => `
+  box.innerHTML = creador + aviso + (Object.entries(groups).map(([g, items]) => `
     <div class="plgroup">
       <div class="plgt">${esc(g)} <span class="dim small">(${items.length})</span></div>
       ${items.map((p) => {
@@ -2169,13 +2479,96 @@ async function renderPresetsList() {
         return `<div class="plitem${abierto ? " editing" : ""}">
           <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
           <small class="dim">${esc(meta)}</small>
+          <button class="btn tiny ghost" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
           <button class="btn tiny ghost" data-edit="${esc(p.full)}">${L("Editar", "Edit")}</button>
         </div>${abierto ? presetEditor(p) : ""}`;
       }).join("")}
     </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
 }
 
+$("#presetslist").addEventListener("change", (e) => {
+  const box = e.target.closest(".pcreate");
+  if (!box) return;
+  // cambiar de base o de codificador cambia rangos y velocidades: se repinta
+  // conservando el nombre que ya se hubiera escrito
+  if (e.target.dataset.f === "base") {
+    state.presetCreate = { base: e.target.value, name: "" };
+    renderPresetsList();
+  } else if (e.target.dataset.f === "encoder") {
+    const opts = state.creatorOpts || { encoders: [] };
+    const enc = opts.encoders.find((x) => x.encoder === e.target.value);
+    const q = box.querySelector('[data-f="quality"]');
+    const ten = box.querySelector('[data-f="ten_bit"]');
+    if (enc && q) {
+      q.min = enc.quality_min; q.max = enc.quality_max;
+      if (Number(q.value) > enc.quality_max) q.value = Math.round(enc.quality_max / 2);
+      q.nextElementSibling.textContent = `${enc.quality_min}–${enc.quality_max} · ${L("menor = mejor calidad y más peso", "lower = better quality, bigger file")}`;
+      q.closest(".pleditrow").querySelector("span").textContent = `${L("Calidad", "Quality")} (${enc.quality_name})`;
+    }
+    if (ten) { ten.disabled = !!(enc && !enc.ten_bit); if (ten.disabled) ten.checked = false; }
+    const mq = box.querySelector("[data-machines]");
+    if (mq) mq.textContent = creatorMachinesText(enc);
+    const sp = box.querySelector('[data-f="speed"]');
+    if (enc && sp && enc.speeds.length) {
+      const nuevo = document.createElement("select");
+      nuevo.dataset.f = "speed";
+      nuevo.innerHTML = enc.speeds.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+      nuevo.value = enc.speeds[Math.floor(enc.speeds.length / 2)];
+      sp.replaceWith(nuevo);
+    }
+  }
+});
+
+$("#presetsnew").addEventListener("click", () => {
+  state.presetCreate = { base: state.preset || "", name: "" };
+  state.presetEdit = null;
+  renderPresetsList();
+});
+
 $("#presetslist").addEventListener("click", async (e) => {
+  const dup = e.target.closest("[data-dup]");
+  if (dup) {
+    state.presetCreate = { base: dup.dataset.dup, name: "" };
+    state.presetEdit = null;
+    await renderPresetsList();
+    $("#presetslist").scrollTop = 0;
+    return;
+  }
+  const pc = e.target.closest("[data-pc]");
+  if (pc) {
+    const box = pc.closest(".pcreate");
+    if (pc.dataset.pc === "cancel") { state.presetCreate = null; renderPresetsList(); return; }
+    const body = { base: box.querySelector('[data-f="base"]').value, fields: creatorFields(box) };
+    const out = box.querySelector(".pctestbox");
+    pc.disabled = true;
+    try {
+      if (pc.dataset.pc === "test") {
+        out.innerHTML = `<div class="pctest">${L("Convirtiendo 5 s con HandBrake…", "Converting 5 s with HandBrake…")}</div>`;
+        const r = await fetch("/api/presets/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const d = await r.json().catch(() => ({}));
+        const lineas = d.ok
+          ? [L("✓ HandBrake acepta el perfil en este servidor.", "✓ HandBrake accepts the profile on this server."),
+             `${L("Vídeo", "Video")}: ${d.video || "?"}`,
+             `${L("Audio", "Audio")} (${L("de", "from")} spa ac3 5.1 + eng aac): ${(d.audio || []).join(", ") || "—"}`,
+             `${L("Subtítulos", "Subtitles")} (${L("de", "from")} spa): ${(d.subs || []).join(", ") || "—"}`]
+          : [`✗ ${d.detail || L("No se pudo probar", "Could not test")}`];
+        out.innerHTML = `<div class="pctest ${d.ok ? "ok" : "bad"}">${esc(lineas.join("\n"))}</div>` +
+          (d.log ? `<details><summary class="dim small">${L("Log de HandBrake", "HandBrake log")}</summary><pre>${esc(d.log)}</pre></details>` : "");
+        return;
+      }
+      const r = await fetch("/api/presets/create", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { out.innerHTML = `<div class="pctest bad">✗ ${esc(d.detail || L("No se pudo crear", "Could not create"))}</div>`; return; }
+      state.presetCreate = null;
+      toast(L(`Perfil creado: ${d.full}`, `Profile created: ${d.full}`), "ok");
+      await loadPresets();
+      await renderPresetsList();
+      fillPendingPresets();
+    } finally {
+      pc.disabled = false;
+    }
+    return;
+  }
   if (e.target.closest("[data-stats-keep]")) {
     state.presetAsk = null;
     renderPresetsList();
@@ -2258,6 +2651,7 @@ $("#presetslist").addEventListener("click", async (e) => {
 
 function openPresets(on) {
   $("#presetsmodal").hidden = !on;
+  state.creatorOpts = null;              // las máquinas (y sus codificadores) pueden haber cambiado
   if (on) renderPresetsList();
 }
 
