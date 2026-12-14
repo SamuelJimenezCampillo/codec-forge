@@ -85,6 +85,11 @@ DEFAULTS = {
     "notify_error": True,
     "notify_replace": True,
     "notify_workers": True,             # caídas y vueltas de las máquinas
+    "notify_pause": True,               # pausas y reanudaciones por Jellyfin/Plex
+    "notify_queue": True,               # resumen cuando la cola se queda vacía
+    # muchos avisos del mismo tipo seguidos: tras los 3 primeros se juntan en
+    # un resumen cada N minutos (0 = siempre uno por evento)
+    "notify_group_minutes": 10,
     # apariencia
     "theme": "dark",                   # dark | light
     # acceso (opcional): si se activa, la web pide usuario y contraseña
@@ -103,7 +108,27 @@ _ALLOWED = {
 }
 
 
-def _clean(values):
+# límites de los números (los mismos que enseña la web en cada campo)
+INT_RANGE = {
+    "scan_interval_hours": (0, 168),
+    "scan_workers": (1, 16),
+    "retention_days": (0, None),
+    "notify_group_minutes": (0, 1440),
+}
+SLOTS_MAX = 16
+WATTS_MAX = 5000
+_LANG_RE = re.compile(r"[a-z]{2,3}")
+
+
+def _clean(values, notes=None):
+    """Valida y normaliza. Lo que se descarta o se ajusta se apunta en `notes`
+    (lista de {key, es, en}) para que la web lo diga: antes un valor fuera de
+    rango o mal escrito se cambiaba o se ignoraba en silencio y la web decía
+    «Ajustes guardados» igualmente."""
+    def nota(key, es, en):
+        if notes is not None:
+            notes.append({"key": key, "es": es, "en": en})
+
     out = {}
     for key, val in (values or {}).items():
         if key not in DEFAULTS:
@@ -116,54 +141,94 @@ def _clean(values):
             try:
                 num = float(str(val).replace(",", "."))
             except (TypeError, ValueError):
+                nota(key, f"«{val}» no es un número: se queda el valor anterior",
+                     f"“{val}” is not a number: the previous value is kept")
                 continue
             # ssim_min va de 0 a 1; un precio de la luz tiene otro techo
-            out[key] = min(2.0 if key == "price_kwh" else 1.0, max(0.0, num))
+            techo = 2.0 if key == "price_kwh" else 1.0
+            bien = min(techo, max(0.0, num))
+            if bien != num:
+                nota(key, f"{num:g} está fuera de rango (0 a {techo:g}): se guarda {bien:g}",
+                     f"{num:g} is out of range (0 to {techo:g}): saved as {bien:g}")
+            out[key] = bien
         elif isinstance(default, int):
             try:
-                out[key] = max(0, int(val))
+                num = float(str(val).replace(",", "."))
             except (TypeError, ValueError):
+                nota(key, f"«{val}» no es un número: se queda el valor anterior",
+                     f"“{val}” is not a number: the previous value is kept")
                 continue
+            lo, hi = INT_RANGE.get(key, (0, None))
+            # 0,5 horas no puede acabar en 0 (que apaga el rescaneo): hacia arriba
+            bien = int(num) if num == int(num) else int(num) + 1
+            bien = max(lo, bien)
+            if hi is not None:
+                bien = min(hi, bien)
+            if bien != num:
+                nota(key, f"{num:g} no vale (entero entre {lo} y {hi if hi is not None else '…'}): se guarda {bien}",
+                     f"{num:g} is not valid (whole number from {lo} to {hi if hi is not None else '…'}): saved as {bien}")
+            out[key] = bien
         else:
             val = str(val if val is not None else "").strip()
             if key in ("bench_urls", "bench_urls_h265"):
-                val = [ln.strip() for ln in str(val).splitlines() if ln.strip()][:3]
-                buenas = []
-                for ln in val:
-                    if ln.lower().startswith(("http://", "https://")):
-                        buenas.append(ln)
-                if not val:                        # vacío = las de por defecto
+                lineas = [ln.strip() for ln in str(val).splitlines() if ln.strip()]
+                buenas = [ln for ln in lineas if ln.lower().startswith(("http://", "https://"))]
+                if len(buenas) < len(lineas):
+                    nota(key, f"{len(lineas) - len(buenas)} línea(s) no son una URL (http…) y se descartan",
+                         f"{len(lineas) - len(buenas)} line(s) are not a URL (http…) and are dropped")
+                if len(buenas) > 3:
+                    nota(key, f"solo se usan 3 vídeos de prueba: sobran {len(buenas) - 3}",
+                         f"only 3 test videos are used: {len(buenas) - 3} dropped")
+                    buenas = buenas[:3]
+                if not lineas:                     # vacío = las de por defecto
                     out[key] = DEFAULTS[key]
                 elif buenas:
                     out[key] = "\n".join(buenas)
-                # si escribes algo que no es una URL, se queda lo anterior
+                # si no queda ninguna URL válida, se queda lo anterior
                 continue
             if key == "public_url":
                 val = str(val).strip().rstrip("/")
                 if val and not val.lower().startswith(("http://", "https://")):
-                    continue           # no es una URL: se queda la anterior
+                    nota(key, f"«{val}» no es una dirección (tiene que empezar por http:// o https://): se queda la anterior",
+                         f"“{val}” is not an address (it must start with http:// or https://): the previous one is kept")
+                    continue
             if key == "telegram_chat":
                 val = str(val).strip()
                 if val and not re.fullmatch(r"-?\d+|@\w+", val):
-                    continue           # un chat es un número (o @canal)
+                    nota(key, f"«{val}» no es un chat (un número, o @canal): se queda el anterior",
+                         f"“{val}” is not a chat (a number, or @channel): the previous one is kept")
+                    continue
             if key == "bench_url":
                 val = str(val).strip()
                 if not val:            # vacío = la de por defecto
                     val = DEFAULTS["bench_url"]
                 elif not val.lower().startswith(("http://", "https://")):
                     continue           # no es una URL: se queda la anterior
+            if key in ("audio_langs", "sub_langs"):
+                # códigos ISO 639-2 (o 639-1) separados por comas; lo demás no
+                # casaría nunca con ninguna pista y no se sabría por qué
+                trozos = [x.strip().lower() for x in val.replace(";", ",").split(",") if x.strip()]
+                malos = [x for x in trozos if not _LANG_RE.fullmatch(x)]
+                if malos:
+                    nota(key, "no son códigos de idioma (tres letras, como spa o eng) y se quitan: " + ", ".join(malos[:5]),
+                         "not language codes (three letters, like spa or eng), removed: " + ", ".join(malos[:5]))
+                val = ",".join(x for x in trozos if _LANG_RE.fullmatch(x))
             if key == "worker_slots":
-                # "agente=N", una por línea; 1 (lo de siempre) no hace falta
-                # guardarlo. «Este servidor» siempre hace una.
+                # "máquina=N", una por línea («local» = este servidor); 1 (lo de
+                # siempre) no hace falta guardarlo.
                 buenas = []
                 for ln in str(val).splitlines():
                     nombre, _, n = ln.partition("=")
                     nombre = nombre.strip()
                     try:
-                        n = int(n.strip())
+                        n = int(float(n.strip().replace(",", ".")))
                     except ValueError:
                         continue
-                    if nombre and nombre != "local" and 2 <= n <= 8:
+                    if n > SLOTS_MAX:      # más se ajusta al tope, no se descarta
+                        nota(key, f"{nombre}: {n} conversiones a la vez pasa del máximo ({SLOTS_MAX}): se guarda {SLOTS_MAX}",
+                             f"{nombre}: {n} jobs at once is over the maximum ({SLOTS_MAX}): saved as {SLOTS_MAX}")
+                        n = SLOTS_MAX
+                    if nombre and n >= 2:
                         buenas.append(f"{nombre}={n}")
                 out[key] = "\n".join(buenas)
                 continue
@@ -181,13 +246,19 @@ def _clean(values):
                         w = float(vatios.strip().replace(",", "."))
                     except ValueError:
                         continue
-                    if nombre and 0 < w <= 5000:
+                    if nombre and w > WATTS_MAX:
+                        nota(key, f"{nombre}: {w:g} W pasa del máximo ({WATTS_MAX} W): se guarda {WATTS_MAX}",
+                             f"{nombre}: {w:g} W is over the maximum ({WATTS_MAX} W): saved as {WATTS_MAX}")
+                        w = WATTS_MAX
+                    if nombre and w > 0:
                         buenas.append(f"{nombre}={w:g}")
                 out[key] = "\n".join(buenas)
                 continue
             if key == "audio_fallback" and val == "any":
                 val = "all"            # valor antiguo
             if key in _ALLOWED and val not in _ALLOWED[key]:
+                nota(key, f"«{val}» no es una opción válida: se queda la anterior",
+                     f"“{val}” is not a valid option: the previous one is kept")
                 continue
             out[key] = val
     return out
@@ -212,10 +283,11 @@ def get(key):
     return get_all().get(key, DEFAULTS.get(key))
 
 
-def update(values):
-    """Fusiona y valida. Devuelve los ajustes completos resultantes."""
+def update(values, notes=None):
+    """Fusiona y valida. Devuelve los ajustes completos resultantes. En `notes`
+    (una lista) quedan los valores que se descartaron o se ajustaron."""
     data = get_all()
-    data.update(_clean(values))
+    data.update(_clean(values, notes))
     conn = db.connect()
     try:
         db.set_meta(conn, KEY, json.dumps(data, ensure_ascii=False))

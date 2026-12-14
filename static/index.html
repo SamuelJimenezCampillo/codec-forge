@@ -34,6 +34,7 @@
   </div>
 </header>
 
+<div class="netbar" id="netbar" hidden></div>
 <div class="scanbar" id="scanbar" hidden>
   <div class="scanbar-fill" id="scanbar-fill"></div>
   <span id="scanbar-text"></span>
@@ -95,7 +96,7 @@
   <div class="queuehead">
     <div>
       <h2 data-i18n="queue.title">Cola de conversión</h2>
-      <p class="dim" id="queueinfo" data-i18n="queue.subtitle">Cada máquina convierte de uno en uno, salvo los agentes con más «conversiones a la vez» en Ajustes.</p>
+      <p class="dim" id="queueinfo" data-i18n="queue.subtitle">Cada máquina convierte tantos a la vez como tenga en Ajustes → Conversiones a la vez (uno, si no has puesto otra cosa).</p>
     </div>
     <div class="actions">
       <button class="btn ghost" id="holdbtn">⏸ Pausar cola</button>
@@ -106,7 +107,21 @@
   <div class="queuebars" id="queuebars" hidden>
     <div class="jobselbar" id="jobselbar" hidden>
       <span id="jobselcount">0 seleccionados</span>
+      <!-- las mismas acciones que cada tarjeta; solo se ven las que admite
+           algún seleccionado -->
       <button class="btn tiny" id="bulkreplace">Sustituir originales</button>
+      <button class="btn tiny" id="bulkresume" hidden>Reanudar</button>
+      <button class="btn tiny ghost" id="bulkpause" hidden>Pausar</button>
+      <button class="btn tiny ghost" id="bulkretry" hidden>Reintentar</button>
+      <button class="btn tiny ghost" id="bulkssim" hidden>Analizar calidad</button>
+      <button class="btn tiny ghost" id="bulkundo" hidden>Deshacer sustitución</button>
+      <button class="btn tiny ghost" id="bulktop" hidden>Al principio</button>
+      <button class="btn tiny ghost" id="bulkbottom" hidden>Al final</button>
+      <span class="bulkmove" id="bulkmove" hidden>
+        <select id="bulkworker"></select>
+        <button class="btn tiny ghost" id="bulkworkergo">Cambiar de máquina</button>
+      </span>
+      <button class="btn tiny ghost" id="bulkcancel" hidden>Cancelar</button>
       <button class="btn tiny ghost" id="bulkdel">Quitar de la cola</button>
       <button class="btn tiny ghost danger" id="bulkdelout">Borrar convertido</button>
       <button class="btn tiny ghost" id="bulkclear">Limpiar selección</button>
@@ -114,6 +129,7 @@
     <div class="replacebar" id="replacebar" hidden>
       <div class="replacebar-fill" id="replacebar-fill"></div>
       <span id="replacebar-text"></span>
+      <button class="btn tiny ghost" id="replacestop">Parar</button>
     </div>
   </div>
   <div class="joball" id="joball" hidden>

@@ -81,13 +81,42 @@ def status():
     return s
 
 
+# carpetas que no se pudieron leer en el último recorrido (NFS caído, permisos)
+_walk_errors = []
+
+
+def _walk_error(err):
+    _walk_errors.append(getattr(err, "filename", None) or str(err))
+
+
+def _no_montadas():
+    """Carpetas de primer nivel vacías o ilegibles: lo normal es que sea un
+    montaje caído, no que se haya borrado todo. Lo que la caché tenga dentro
+    no se toca hasta que vuelvan a tener algo."""
+    try:
+        tops = os.listdir(ROOT)
+    except OSError:
+        return None                       # ni la raíz se puede leer
+    out = set()
+    for d in tops:
+        p = os.path.join(ROOT, d)
+        if not os.path.isdir(p):
+            continue
+        try:
+            if not os.listdir(p):
+                out.add(p)
+        except OSError:
+            out.add(p)
+    return out
+
+
 def _walk():
     # Ajustes → Biblioteca → «Carpetas que no se escanean»: un nombre se salta
     # esté donde esté; una ruta con «/» (relativa a la biblioteca), solo esa
     nombres, rutas = set(), set()
     for x in cfg.scan_skip():
         (rutas if "/" in x else nombres).add(x.lower())
-    for dirpath, dirnames, filenames in os.walk(ROOT, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(ROOT, followlinks=False, onerror=_walk_error):
         rel = os.path.relpath(dirpath, ROOT)
         rel = "" if rel == "." else rel + "/"
         dirnames[:] = [
@@ -238,6 +267,7 @@ def scan(force=False):
     def run():
         conn = db.connect()
         try:
+            del _walk_errors[:]
             paths = list(_walk())
             _set(total=len(paths))
             seen = set()
@@ -306,9 +336,19 @@ def scan(force=False):
 
             conn.commit()
 
-            # limpia ficheros que ya no existen
+            # limpia ficheros que ya no existen… salvo que lo que falte sea el
+            # montaje: con la biblioteca sin montar (NFS caído al saltar un
+            # escaneo) esto vaciaba la caché entera y había que reanalizarlo todo
             rows = conn.execute("SELECT path FROM files").fetchall()
-            gone = [r["path"] for r in rows if r["path"] not in seen]
+            caidas = _no_montadas()
+            ilegibles = [e.rstrip("/") + "/" for e in _walk_errors if e]
+            if caidas is None or (rows and not seen):
+                gone = []
+                _set(error="biblioteca sin montar o vacía: se conserva lo que ya estaba analizado")
+            else:
+                fuera = [c.rstrip("/") + "/" for c in caidas] + ilegibles
+                gone = [r["path"] for r in rows if r["path"] not in seen
+                        and not any(r["path"].startswith(f) for f in fuera)]
             if gone:
                 conn.executemany("DELETE FROM files WHERE path = ?", [(g,) for g in gone])
             db.set_meta(conn, "last_scan", time.time())
@@ -329,28 +369,36 @@ def maybe_scan_on_start():
         on_start = cfg.get("scan_on_start")
     except Exception:  # noqa: BLE001
         on_start = SCAN_ON_START
-    if not on_start:
-        return
-    threading.Timer(2.0, lambda: scan(force=False)).start()
-    # el hilo se arranca siempre; lee el intervalo de los ajustes en cada vuelta
+    if on_start:
+        threading.Timer(2.0, lambda: scan(force=False)).start()
+    # el rescaneo periódico no depende de «Escanear al arrancar»: con esa
+    # casilla apagada el hilo no se lanzaba y no se rescaneaba nunca
     threading.Thread(target=_scheduler_loop, args=(SCAN_INTERVAL_H,),
                      daemon=True, name="scan-scheduler").start()
 
 
 def _scheduler_loop(_hours):
     """Rescaneo incremental periódico (el intervalo se lee de los ajustes)."""
+    # se despierta cada minuto y mira si ya toca: así un cambio del intervalo
+    # en Ajustes (de 168 h a 1 h) vale al momento, no cuando venza el anterior
+    ultimo = time.time()
     while True:
-        try:
-            hours = float(cfg.get("scan_interval_hours") or 0)
-        except (TypeError, ValueError):
-            hours = 0
-        if hours <= 0:
-            time.sleep(300)          # desactivado desde la web: se revisa a menudo
-            continue
-        time.sleep(hours * 3600)
-        while state["running"]:
-            time.sleep(30)
-        try:
-            scan(force=False)
-        except Exception:  # noqa: BLE001
-            pass
+        time.sleep(60)
+        if _scheduler_due(ultimo, time.time()):
+            ultimo = time.time()
+            try:
+                scan(force=False)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _scheduler_due(ultimo, now):
+    """¿Toca rescanear? El reloj cuenta desde el último escaneo que terminó
+    (también los manuales y los que siguen a una conversión)."""
+    try:
+        hours = float(cfg.get("scan_interval_hours") or 0)
+    except (TypeError, ValueError):
+        hours = 0
+    if hours <= 0 or state["running"]:
+        return False
+    return now - max(ultimo, state.get("finished") or 0) >= hours * 3600

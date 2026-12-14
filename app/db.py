@@ -123,6 +123,8 @@ MIGRATIONS = [
     # codificadores de vídeo que ofrece el HandBrake de cada máquina (JSON)
     ("workers", "encoders", "TEXT"),
     ("jobs", "interrupted", "INTEGER"),
+    ("jobs", "backup_path", "TEXT"),
+    ("jobs", "finish_rc", "INTEGER"),
 ]
 
 
