@@ -815,7 +815,56 @@ const MSGS = [
   [/^original sustituido \(original borrado\)$/i, () => "original replaced (original deleted)"],
   [/^error al sustituir: (.+)$/i, (m, e) => `error replacing: ${e}`],
   [/^revisar: (.+)$/i, (m, e) => `needs review: ${e}`],
+  // --- reencolados, cierres y pausas (mensajes que el servidor guarda en español)
+  [/^reencolado: (.+)$/i, (m, w) => `re-queued: ${tmsg(w)}`],
+  [/^el contenedor se paró$/i, () => "the container was stopped"],
+  [/^se cortó a medias \(la app o el contenedor se cerró\)$/i, () => "cut short (the app or the container went down)"],
+  [/^la máquina (.+) se reinició a mitad$/i, (m, w) => `machine ${w} restarted mid-job`],
+  [/^(.+) se paró$/i, (m, w) => `${w} was stopped`],
+  [/^se interrumpió (\d+) veces seguidas \((.+)\): revísalo$/i, (m, n, w) => `interrupted ${n} times in a row (${tmsg(w)}): check it`],
+  [/^comprobando la conversión…$/i, () => "checking the conversion…"],
+  [/^prueba de velocidad$/i, () => "speed test"],
+  [/^⏸ pausado: (.+) transcodificando; se reanuda solo$/i, (m, s) => `⏸ paused: ${s} is transcoding; it resumes by itself`],
+  [/^⏸ pausado por (.+) \(recuperado tras reinicio\)$/i, (m, s) => `⏸ paused by ${s} (restored after restart)`],
+  [/^pausado por ti \((.+) también transcodifica\)$/i, (m, s) => `paused by you (${s} is transcoding too)`],
+  [/^no se pudo deshacer: (.+)$/i, (m, e) => `could not undo: ${e}`],
+  [/^no se pudo cerrar: (.+)$/i, (m, e) => `could not close: ${e}`],
+  [/^no se pudo preparar: (.+)$/i, (m, e) => `could not prepare: ${e}`],
+  [/^no se pudo arrancar HandBrakeCLI: (.+)$/i, (m, e) => `could not start HandBrakeCLI: ${e}`],
+  // --- el cartel de pausa de la cola
+  [/^cola en pausa$/i, () => "queue paused"],
+  [/^pausa manual$/i, () => "manual pause"],
+  [/^(Jellyfin|Plex|Jellyfin\/Plex) transcodificando — (.+)$/i, (m, s, w) => `${s} transcoding — ${w}`],
 ];
+
+// Los detalles de cada comprobación se guardan en español con la conversión
+// (son parte del trabajo, no de la interfaz): se traducen al enseñarlos.
+const CHECK_DETAILS = [
+  [/^no existe la salida$/i, () => "the output does not exist"],
+  [/^cabecera legible$/i, () => "readable header"],
+  [/^sin vídeo$/i, () => "no video"],
+  [/^(.+) → (.+) \(dif\. (.+)s\)$/i, (m, a, b, d) => `${a} → ${b} (diff. ${d} s)`],
+  [/^(\d+) pista\(s\) en la salida vs (\d+) en el original$/i, (m, a, b) => `${a} track(s) in the output vs ${b} in the original`],
+  [/^el original no tenía audio$/i, () => "the original had no audio"],
+  [/^(\d+) de (\d+) previstas$/i, (m, a, b) => `${a} of ${b} expected`],
+  [/^(\d+) s decodificados limpios$/i, (m, n) => `${n} s decoded cleanly`],
+  [/^timeout al decodificar$/i, () => "timed out while decoding"],
+  [/^ffmpeg terminó con código (.+)$/i, (m, c) => `ffmpeg exited with code ${c}`],
+  [/^(\d+) paquetes en orden$/i, (m, n) => `${n} packets in order`],
+  [/^(\d+) repetidos y (\d+) retrocesos en (\d+) paquetes$/i, (m, a, b, c) => `${a} repeated and ${b} going backwards in ${c} packets`],
+  [/^no se pudieron leer las marcas de tiempo$/i, () => "could not read the timestamps"],
+  [/^(.+) → (.+) \((\d+)% menos\)$/i, (m, a, b, p) => `${a} → ${b} (${p}% smaller)`],
+  [/^(.+) → (.+) \((\d+)% más\)$/i, (m, a, b, p) => `${a} → ${b} (${p}% larger)`],
+];
+
+function tdetail(text) {
+  if (!text || LANG !== "en") return text || "";
+  for (const [re, fn] of CHECK_DETAILS) {
+    const mm = re.exec(text);
+    if (mm) return fn(...mm);
+  }
+  return text;
+}
 
 function tmsg(text) {
   if (!text || LANG !== "en") return text || "";
@@ -1282,7 +1331,7 @@ function renderJobs() {
         ${checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
             <span class="cico">${c.ok ? "✓" : "✗"}</span>
             <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
-            <small>${esc(c.detail || "")}</small></div>`).join("")}
+            <small>${esc(tdetail(c.detail || ""))}</small></div>`).join("")}
       </div>`;
     }
     const buttons = [
