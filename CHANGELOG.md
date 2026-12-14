@@ -1,5 +1,47 @@
 # Cambios
 
+## 1.3.0 — 2026-12-14
+
+Ajustes varios de la cola y de los perfiles, integración con Plex y un SSIM que
+mide de verdad. La mayor parte viene de la PR #1 de dgongut, con revisión.
+
+**Cola**
+- **Quitar de la cola** ya no borra la conversión: son dos botones (también en la
+  selección múltiple). **Borrar convertido** es el que borra, en rojo y tras
+  enseñar la lista de ficheros.
+- **Previsualización de pistas**: al pulsar Convertir se ve qué audio y
+  subtítulos tendrá cada salida y avisa si se quedaría sin audio.
+- La verificación compara además las pistas de audio con las previstas.
+
+**Jellyfin y Plex**
+- Pausa también si **Plex** transcodifica, y se puede elegir qué máquinas se
+  pausan (`PAUSE_NODES`).
+- Tras sustituir o deshacer se avisa a Jellyfin/Plex para que reescanee solo esa
+  carpeta (`MEDIA_REFRESH`, `JELLYFIN_LIBRARY_PATH`, `PLEX_LIBRARY_PATH`).
+
+**Perfiles y ajustes**
+- Crear y duplicar perfiles desde la web, con botón **Probar** (5 s con
+  HandBrake real) y sin pasar por la GUI.
+- Idiomas y subtítulos en Ajustes; Telegram, URL pública y token/chat desde la
+  web (las variables de entorno siguen como valor inicial).
+- `deu`/`ger` y el resto de formas ISO 639-2/T y 639-1 ya equivalen; HandBrake
+  usa las formas B.
+
+**Varias máquinas**
+- Cada máquina informa de los codificadores de su HandBrake: no se encola ni se
+  reparte un perfil QSV/NVENC a quien no lo tiene. Los agentes antiguos siguen
+  valiendo. El agente nuevo es `VERSION = "3"`.
+
+**Arreglos**
+- **Seguridad**: las rutas con `..` ya no salen de la biblioteca al encolar ni
+  al sustituir; segunda barrera en la escritura.
+- **SSIM**: se mide en cinco tramos repartidos por la duración (60 s en total) y
+  en la profundidad de color del original. Antes solo se miraban los primeros
+  60 s en 8-bit, y el arranque de una película (logos, rótulos) daba falsos
+  avisos de calidad baja: «La Odisea» marcaba 0,9493 cuando el resto estaba
+  entre 0,973 y 0,9955. Mide igual el servidor y el agente.
+- La batería de pruebas trabaja en macOS y Linux.
+
 ## 1.2.0 — 2026-12-14
 
 Etiquetas en las imágenes y dos arreglos.
