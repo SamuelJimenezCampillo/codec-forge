@@ -241,6 +241,13 @@ class TestColaApi(Base):
         self.assertEqual(r.json()["files"], [])
         self.assertTrue(os.path.exists(out))
 
+    def test_encolar_con_puntos_no_se_sale_de_la_biblioteca(self):
+        r = self.client.post("/api/jobs", json={"paths": [f"{LIB}/../../etc/passwd"], "preset": PRESET})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["created"], 0)
+        r = self.client.post("/api/jobs/preview", json={"paths": [f"{LIB}/../../etc/passwd"], "preset": PRESET})
+        self.assertEqual(r.json()["items"], [])
+
     def test_quitar_un_trabajo_en_marcha_da_conflicto(self):
         jid = self.add_job("a.mkv", status="running")
         r = self.client.delete(f"/api/jobs/{jid}")

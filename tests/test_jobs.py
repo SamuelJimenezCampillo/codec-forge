@@ -1186,6 +1186,46 @@ AYUDA_HB = """
 """
 
 
+class TestRutasFueraDeLaBiblioteca(Base):
+    """Una ruta con «..» que empieza por /media no puede salirse de la biblioteca."""
+
+    MALAS = ["{lib}/../../../../etc/passwd", "{lib}/Peliculas/../../fuera.mkv", "{lib}/..",
+             "{lib}", "/etc/passwd", "{lib}x/peli.mkv", "{lib}/a\0b.mkv"]
+
+    def test_library_path(self):
+        for mala in self.MALAS:
+            with self.subTest(ruta=mala):
+                self.assertIsNone(jobs.library_path(mala.format(lib=LIB)))
+        self.assertEqual(jobs.library_path(f"{LIB}/Peliculas/./a.mkv"), f"{LIB}/Peliculas/a.mkv")
+        self.assertEqual(jobs.library_path(f"{LIB}/Series/x/../a.mkv"), f"{LIB}/Series/a.mkv")
+
+    def test_no_se_encolan(self):
+        ids, _ = jobs.enqueue([m.format(lib=LIB) for m in self.MALAS], PRESET)
+        self.assertEqual(ids, [])
+        self.assertEqual(jobs.list_jobs(), [])
+
+    def test_se_encola_la_ruta_normalizada(self):
+        ids, _ = jobs.enqueue([f"{LIB}/Peliculas/./x/../a.mkv"], PRESET)
+        self.assertEqual(jobs.get_job(ids[0])["path"], f"{LIB}/Peliculas/a.mkv")
+
+    def test_un_trabajo_con_ruta_mala_ya_en_la_base_no_escribe_fuera(self):
+        # segunda barrera: si una ruta así llegó a la base (de antes del arreglo)
+        jid = self.add_job("x.mkv", status="done", path=f"{LIB}/../../etc/passwd",
+                           rel="../../etc/passwd", verify_ok=1,
+                           out_path=self.write(os.path.join(OUT, "x.mkv"), b"B"))
+        with self.assertRaises(ValueError):
+            jobs._unique_output("../../etc/passwd", ".mkv")
+        items, errors = jobs.validate_replace([jid])
+        self.assertEqual(items, [])
+        self.assertIn("fuera de la biblioteca", errors[0]["error"])
+        self.conn.execute("UPDATE jobs SET replaced = 1 WHERE id = ?", (jid,))
+        self.conn.commit()
+        settings.update({"keep_originals": True})
+        ok, err = jobs.undo_replace(jid)
+        self.assertFalse(ok)
+        self.assertIn("fuera de la biblioteca", err)
+
+
 class TestCodificadoresPorMaquina(Base):
     """Cada máquina dice qué codificadores tiene y la app no le da lo que no puede hacer."""
 

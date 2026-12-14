@@ -1501,9 +1501,33 @@ def _next_queued(conn):
     return _first_doable(conn, LOCAL_WORKER)
 
 
+def _inside(root, path):
+    """¿`path` queda dentro de `root` una vez resueltos los «..»? (sin seguir enlaces:
+    una biblioteca con carpetas enlazadas sigue funcionando)."""
+    r = os.path.normpath(root)
+    return os.path.normpath(path).startswith(r + os.sep)
+
+
+def library_path(raw):
+    """Ruta de un fichero de la biblioteca, normalizada, o None si se sale de ella.
+
+    «/media/../../etc/passwd» empieza por «/media/» pero no está dentro: sin
+    normalizar, se encolaba y la salida (y una sustitución) se escribían fuera de
+    las carpetas de la app.
+    """
+    if not isinstance(raw, str) or "\0" in raw:
+        return None
+    p = os.path.normpath(raw)
+    return p if _inside(LIBRARY_ROOT, p) else None
+
+
 def _unique_output(rel, ext):
     base = os.path.splitext(rel)[0]
     target = os.path.join(OUTPUT_ROOT, base)
+    if not _inside(OUTPUT_ROOT, target):
+        # segunda barrera: un trabajo con una ruta rara nunca escribe fuera
+        raise ValueError(_T("ruta de salida fuera de la carpeta de convertidos",
+                            "output path outside the output folder"))
     n = 1
     while os.path.exists(target + ext):
         target = os.path.join(OUTPUT_ROOT, f"{base} ({n})")
@@ -2047,7 +2071,8 @@ def preview_many(paths, preset_full, limit=10, worker=None):
     out = []
     problema = encoder_problem(worker or LOCAL_WORKER, preset_full)
     for path in paths[:limit]:
-        if not path.startswith(LIBRARY_ROOT + "/"):
+        path = library_path(path)
+        if not path:
             continue
         item = {"path": path, "name": os.path.basename(path)}
         try:
@@ -3111,8 +3136,9 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     skipped = []          # se mantiene la forma de la respuesta; ya no se descarta nada
     now = time.time()
     for p in paths:
-        if not p.startswith(LIBRARY_ROOT + "/"):
-            continue
+        p = library_path(p)
+        if not p:
+            continue                       # fuera de la biblioteca (o con «..»)
         dup = conn.execute(
             "SELECT id FROM jobs WHERE path = ? AND status IN ('queued','running')", (p,)
         ).fetchone()
@@ -4026,6 +4052,9 @@ CHUNK_BYTES = 8 * 1024 * 1024
 def _swap_paths(job):
     rel = job["path"][len(LIBRARY_ROOT) + 1:]
     src_rw = os.path.join(LIBRARY_RW, rel)
+    if not library_path(job["path"]) or not _inside(LIBRARY_RW, src_rw):
+        # segunda barrera: nunca se sustituye nada fuera de la biblioteca
+        raise ValueError(_T("ruta fuera de la biblioteca", "path outside the library"))
     return rel, src_rw
 
 
@@ -4125,7 +4154,10 @@ def _prepare_replace(job_id):
     if not out or not os.path.exists(out):
         return None, _T("la conversión ya no está en disco", "the conversion is no longer on disk")
 
-    rel, src_rw = _swap_paths(job)
+    try:
+        rel, src_rw = _swap_paths(job)
+    except ValueError as e:
+        return None, str(e)
     if not os.path.exists(src_rw):
         return None, _T("no encuentro el original en el montaje de escritura",
                         "cannot find the original in the writable mount")
@@ -4354,7 +4386,11 @@ def undo_replace(job_id):
         conn.close()
         return False, _T("al sustituir se borró el original: no hay nada que restaurar",
                      "the original was deleted on replace: nothing to restore")
-    rel, src_rw = _swap_paths(job)
+    try:
+        rel, src_rw = _swap_paths(job)
+    except ValueError as e:
+        conn.close()
+        return False, str(e)
     backup = os.path.join(LIBRARY_RW, ORIGINALS_NAME, rel)
     if not os.path.exists(backup):
         conn.close()
