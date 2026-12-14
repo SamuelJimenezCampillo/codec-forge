@@ -1,5 +1,13 @@
 # Cambios
 
+## 1.3.3 — 2026-12-14
+
+- **«Probar» un perfil ya no revienta si no hay ffmpeg**: `test_preset()` devuelve
+  el aviso en vez de lanzar `FileNotFoundError`. El runner de GitHub no trae
+  ffmpeg y por eso fallaban las pruebas en cada push desde la 1.3.0.
+- Las pruebas de GitHub instalan ffmpeg y ejecutan también `tests.test_bot` y
+  `tests.test_imagen` (antes se quedaban fuera: 240 de 258).
+
 ## 1.3.2 — 2026-12-14
 
 Dos cosas de carpetas grandes (PR #2 de dgongut).

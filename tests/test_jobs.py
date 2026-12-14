@@ -1492,6 +1492,13 @@ class TestCrearPerfil(Base):
         self.assertFalse(r["ok"])
         self.assertIn("HandBrakeCLI", r["detail"])
 
+    def test_probar_sin_ffmpeg_lo_dice(self):
+        # el runner de GitHub no trae ffmpeg: antes reventaba con FileNotFoundError
+        with mock.patch.object(jobs.subprocess, "run", side_effect=FileNotFoundError("ffmpeg")):
+            r = jobs.test_preset("AV1 Prueba", self.campos())
+        self.assertFalse(r["ok"])
+        self.assertIn("ffmpeg", r["detail"])
+
     def test_probar_un_perfil_invalido_no_lanza_nada(self):
         with mock.patch("subprocess.run") as run:
             r = jobs.test_preset("AV1 Prueba", self.campos(quality=99))
