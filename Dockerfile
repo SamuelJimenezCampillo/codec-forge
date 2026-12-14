@@ -23,9 +23,21 @@ LABEL org.opencontainers.image.title="Codec Forge" \
 
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg handbrake-cli \
- && rm -rf /var/lib/apt/lists/*
+# Intel QSV (también AV1 por QSV en Arc / iGPU recientes): HandBrake lo trae
+# compilado, pero sin el driver VA-API iHD y el runtime oneVPL no aparece ningún
+# qsv_*. El driver está en «non-free» y solo existe para amd64; en arm64 se
+# instala lo de siempre. Sin /dev/dri en el compose no cambia nada.
+ARG TARGETARCH
+RUN set -eux; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    intel=""; \
+    if [ "$arch" = "amd64" ]; then \
+      sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources; \
+      intel="intel-media-va-driver-non-free libmfx-gen1.2 vainfo"; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ffmpeg handbrake-cli $intel; \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

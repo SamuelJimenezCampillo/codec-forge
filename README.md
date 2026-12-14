@@ -281,6 +281,7 @@ además hay que pasarle el dispositivo al contenedor:
         #   - /dev/dri:/dev/dri        # Intel QSV
         # group_add:
         #   - "video"                  # Intel, para poder usar /dev/dri
+        #   - "render"
 
 En el agente se pone igual, en su servicio.
 
@@ -292,7 +293,7 @@ así que los codificadores por hardware no aparecen hasta que se le pasan.
 |---|---|---|
 | CPU (x264, x265, SVT-AV1) | Sí | nada |
 | NVIDIA NVENC | Soporte compilado, pero sin dispositivo | `gpus: all` + `nvidia-container-toolkit` en el host |
-| Intel QSV | Soporte compilado, pero falta el driver | `devices: /dev/dri` **y** el driver Intel dentro de la imagen (abajo) |
+| Intel QSV | Sí en amd64 (driver iHD y oneVPL incluidos) | `devices: /dev/dri` + `group_add: ["video", "render"]` |
 | AMD VCN | Soporte compilado (`vce_*`) | `devices: /dev/dri` + driver Mesa |
 
 Para NVIDIA el dispositivo va con el contenedor, no basta montar `/dev/dri` ni
@@ -354,17 +355,19 @@ con las pruebas de velocidad (clips de 30 s):
 El mismo PC con SVT-AV1 por CPU va a ~22 fps a 1080p y deja el fichero en ~34 %.
 La cuenta es la de siempre: la GPU acaba antes, la CPU ahorra más disco.
 
-Intel necesita además el driver iHD, que no viene en Debian main; se añade con
-un `Dockerfile` propio:
+Para Intel, las imágenes amd64 (la del servidor y la del agente) ya traen el
+driver VA-API iHD (`intel-media-va-driver-non-free`, de Debian «non-free») y el
+runtime oneVPL (`libmfx-gen1.2`), que es lo que HandBrake necesita para QSV,
+incluido AV1 en Arc y en las iGPU recientes. En el compose basta con
+`devices: ["/dev/dri:/dev/dri"]` y `group_add: ["video", "render"]`. Se comprueba
+dentro del contenedor:
 
-    FROM ghcr.io/samueljimenezcampillo/codec-forge:1.1.0
-    USER root
-    RUN apt-get update && apt-get install -y --no-install-recommends \
-          intel-media-va-driver-non-free vainfo \
-     && rm -rf /var/lib/apt/lists/*
+    vainfo                          # debe salir «Intel iHD driver»
+    HandBrakeCLI --help | grep qsv  # qsv_h264, qsv_h265, qsv_av1…
 
-y en el compose se usa esa imagen con `devices: /dev/dri` y
-`group_add: ["video", "render"]`. Se comprueba con `vainfo` dentro del contenedor.
+Si `group_add` por nombre no funciona (el grupo `render` del host tiene otro
+número), se pone el GID: `stat -c %g /dev/dri/renderD128`. En arm64 no hay
+driver de Intel, así que esas imágenes siguen igual.
 
 En cualquiera de los dos casos el **perfil de HandBrake** tiene que ser de los de
 hardware (`Hardware/… NVENC` o `Hardware/… QSV`): con un perfil por software el
