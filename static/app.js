@@ -3266,15 +3266,63 @@ async function renderPresetsList() {
         </div>${abierto ? presetEditor(p) : ""}`;
       }).join("")}
     </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
+  creatorRestore();
 }
+
+// Lo que el usuario ha tocado en el creador se recuerda: al cambiar de perfil
+// base el formulario se repinta con los valores del nuevo, y antes se perdía
+// todo lo escrito (nombre, calidad, idiomas…).
+function creatorDirty(box) {
+  const keep = {};
+  box.querySelectorAll("[data-f][data-dirty]").forEach((el) => {
+    keep[el.dataset.f] = el.type === "checkbox" ? el.checked : el.value;
+  });
+  return keep;
+}
+
+function creatorRestore() {
+  const keep = state.presetCreate && state.presetCreate.keep;
+  const box = $("#presetslist .pcreate");
+  if (!keep || !box) return;
+  state.presetCreate.keep = null;
+  const poner = (f) => {
+    const el = box.querySelector(`[data-f="${f}"]`);
+    if (!el || el.disabled || !(f in keep)) return;
+    const v = keep[f];
+    if (el.type === "checkbox") el.checked = !!v;
+    else if (el.tagName === "SELECT") {
+      if (![...el.options].some((o) => o.value === String(v))) return;   // ya no existe con esta base
+      el.value = v;
+    } else if (el.type === "number") {
+      const n = Number(v);
+      if ((el.min !== "" && n < Number(el.min)) || (el.max !== "" && n > Number(el.max))) return;
+      el.value = v;
+    } else el.value = v;
+    el.dataset.dirty = "1";
+  };
+  // primero el codificador: cambia los rangos y las velocidades de lo demás
+  if ("encoder" in keep) {
+    poner("encoder");
+    const enc = box.querySelector('[data-f="encoder"]');
+    if (enc) enc.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  Object.keys(keep).filter((f) => f !== "encoder" && f !== "base").forEach(poner);
+}
+
+$("#presetslist").addEventListener("input", (e) => {
+  if (e.target.closest(".pcreate") && e.target.dataset.f && e.target.dataset.f !== "base") {
+    e.target.dataset.dirty = "1";
+  }
+});
 
 $("#presetslist").addEventListener("change", (e) => {
   const box = e.target.closest(".pcreate");
   if (!box) return;
+  if (e.target.dataset.f && e.target.dataset.f !== "base" && e.isTrusted) e.target.dataset.dirty = "1";
   // cambiar de base o de codificador cambia rangos y velocidades: se repinta
-  // conservando el nombre que ya se hubiera escrito
+  // conservando lo que ya se hubiera escrito o elegido
   if (e.target.dataset.f === "base") {
-    state.presetCreate = { base: e.target.value, name: "" };
+    state.presetCreate = { base: e.target.value, name: "", keep: creatorDirty(box) };
     renderPresetsList();
   } else if (e.target.dataset.f === "encoder") {
     const opts = state.creatorOpts || { encoders: [] };
