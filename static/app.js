@@ -74,7 +74,7 @@ const I18N = {
     "presets.dropHint": "o pulsa \"Importar presets.json…\". También vale soltarlo en cualquier sitio de la app.",
     "close": "Cerrar",
     "chk.file": "Fichero generado", "chk.probe": "ffprobe", "chk.vstream": "Pista de vídeo",
-    "chk.codec": "Codec esperado", "chk.duration": "Duración", "chk.audio": "Audio",
+    "chk.codec": "Codec esperado", "chk.duration": "Duración", "chk.audio": "Audio", "chk.audio_expected": "Pistas de audio previstas",
     "chk.decode": "Decodifica sin errores", "chk.timestamps": "Marcas de tiempo", "chk.size": "Ahorro de espacio",
   },
   en: {
@@ -108,7 +108,7 @@ const I18N = {
     "presets.dropHint": "or press \"Import presets.json…\". You can also drop it anywhere in the app.",
     "close": "Close",
     "chk.file": "Output file", "chk.probe": "ffprobe", "chk.vstream": "Video track",
-    "chk.codec": "Expected codec", "chk.duration": "Duration", "chk.audio": "Audio",
+    "chk.codec": "Expected codec", "chk.duration": "Duration", "chk.audio": "Audio", "chk.audio_expected": "Expected audio tracks",
     "chk.decode": "Decodes cleanly", "chk.timestamps": "Timestamps", "chk.size": "Space saved",
   },
 };

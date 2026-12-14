@@ -1385,6 +1385,7 @@ def load_presets():
 CHK_EN = {
     "file": "Output file", "probe": "ffprobe", "vstream": "Video stream",
     "codec": "Codec", "duration": "Duration", "audio": "Audio tracks",
+    "audio_expected": "Expected audio tracks",
     "decode": "Decodes cleanly", "timestamps": "Timestamps in order",
     "size": "Space saved",
 }
@@ -2188,6 +2189,16 @@ def verify_output(src, out, preset_full):
             f'{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original', "audio")
     else:
         add("Audio", True, "el original no tenía audio", "audio")
+
+    # lo previsto con el perfil y los ajustes de audio (mismo cálculo que la
+    # previsualización de antes de encolar): una pista de menos es un aviso
+    try:
+        esperadas = len(preview_tracks(src, preset_full)["audio_out"]) if a_src else 0
+    except Exception:  # noqa: BLE001
+        esperadas = None
+    if esperadas is not None and a_src:
+        add("Pistas de audio previstas", len(a_out) >= esperadas,
+            f"{len(a_out)} de {esperadas} previstas", "audio_expected")
 
     ok_dec, detail = _decodes_clean(out)
     add("Decodifica sin errores", ok_dec, detail or "15 s decodificados limpios", "decode")
