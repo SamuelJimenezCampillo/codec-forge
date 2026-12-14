@@ -1,5 +1,24 @@
 # Cambios
 
+## 1.2.0 — 2026-12-14
+
+Etiquetas en las imágenes y dos arreglos.
+
+- **Las imágenes dicen qué versión son.** El servidor y el agente llevan ahora el
+  juego completo de etiquetas `org.opencontainers.image.*` (título, versión,
+  fuente, licencia, descripción, autor, revisión y fecha de creación), así que
+  `docker inspect` y herramientas como Watchtower, Diun o Portainer enseñan la
+  versión y el commit en vez de solo el hash. El build falla si el tag no
+  coincide con `app/version.py`, para que la etiqueta no pueda mentir.
+- **Un reinicio con la conversión congelada por Jellyfin ya no la deja clavada.**
+  El motivo de la pausa (Jellyfin o manual) se guarda en la propia conversión, no
+  se deduce del estado del proceso: una pausa de Jellyfin se reanuda sola en
+  cuanto deja de transcodificar, y el tiempo en pausa sobrevive al reinicio.
+- **Ajustes y Pendientes vuelven a cargar.** Un selector mal escrito en el
+  cambio de vista lanzaba un error que cortaba el pintado de esas dos pestañas;
+  la Biblioteca y la Cola funcionaban, así que parecía que solo fallaban dos.
+- El `docker-compose.example.yml` pasa también la versión a la imagen.
+
 ## 1.1.2 — 2026-12-11
 
 Arreglo de la cola.
