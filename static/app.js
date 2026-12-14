@@ -482,9 +482,16 @@ function renderSelbar() {
     return;
   }
   const total = [...state.selected].reduce((acc, p) => acc + (state.selSizes.get(p) || 0), 0);
+  // lo marcado en otra carpeta, o con otros filtros, sigue marcado aunque no
+  // se vea: se dice, porque «Convertir» lo encola igual
+  const aLaVista = new Set($$("input.pick").map((cb) => cb.dataset.path));
+  const fuera = state.allSelView === viewKey() ? 0
+    : [...state.selected].filter((p) => !aLaVista.has(p)).length;
+  const nota = fuera ? L(` · ${fuera} no están en esta lista (otra carpeta o filtro)`,
+                         ` · ${fuera} are not in this list (another folder or filter)`) : "";
   $("#selcount").textContent = L(
-    `${n} seleccionado${n === 1 ? "" : "s"}${total ? " · " + fmtSize(total) : ""}`,
-    `${n} selected${total ? " · " + fmtSize(total) : ""}`);
+    `${n} seleccionado${n === 1 ? "" : "s"}${total ? " · " + fmtSize(total) : ""}${nota}`,
+    `${n} selected${total ? " · " + fmtSize(total) : ""}${nota}`);
 }
 
 $("#selectall").addEventListener("change", async (e) => {
@@ -719,7 +726,10 @@ function tracksPreviewText(pv, total) {
     partes.push(L(`(${nf(pv.unchecked)} sin comprobar: falló la lectura)`,
                   `(${nf(pv.unchecked)} not checked: reading failed)`));
   }
-  partes.push(L(`¿Encolar ${total} conversión${total === 1 ? "" : "es"}?`, `Queue ${total} job${total === 1 ? "" : "s"}?`));
+  const perfil = (state.presets.find((p) => p.full === state.preset) || {}).name || state.preset;
+  const maquina = state.worker === "local" ? L("este servidor", "this server") : state.worker;
+  partes.push(L(`¿Encolar ${total} conversión${total === 1 ? "" : "es"} con el perfil «${perfil}» en ${maquina}?`,
+                `Queue ${total} job${total === 1 ? "" : "s"} with profile “${perfil}” on ${maquina}?`));
   return partes.join("\n\n");
 }
 
@@ -742,8 +752,13 @@ $("#convert").addEventListener("click", async () => {
     const d = await r.json();
     if (!r.ok) { toast(d.detail || L("Error al encolar", "Could not enqueue"), "bad"); return; }
     let msg = L(`${d.created} conversión(es) añadidas a la cola`, `${d.created} job(s) added to the queue`);
-    if (d.skipped && d.skipped.length) msg += L(` · ${d.skipped.length} omitidas por no compensar`, ` · ${d.skipped.length} skipped (saving too small)`);
-    toast(msg, "ok");
+    const sk = d.skipped || [];
+    const por = (motivo) => sk.filter((s) => s.reason === motivo).length;
+    if (por("queued")) msg += L(` · ${por("queued")} ya estaban en la cola`, ` · ${por("queued")} were already queued`);
+    if (por("done")) msg += L(` · ${por("done")} ya están convertidos con este perfil y sin sustituir (sustitúyelos o quítalos de la cola para repetirlos)`,
+                              ` · ${por("done")} are already converted with this profile and not replaced (replace or remove them to redo)`);
+    if (por("outside")) msg += L(` · ${por("outside")} fuera de la biblioteca`, ` · ${por("outside")} outside the library`);
+    toast(msg, d.created ? "ok" : "bad", sk.length ? 10000 : 4000);
     state.selected.clear();
     state.selSizes.clear();
     state.allSelView = "";
@@ -852,7 +867,7 @@ function jobBrief(j, sys) {
   return {
     id: j.id, name: j.name, status: j.status, worker: w, verify_ok: j.verify_ok,
     replaced: !!j.replaced, out_path: !!j.out_path, ssim: j.ssim != null,
-    ssim_requested: !!j.ssim_requested,
+    ssim_requested: !!j.ssim_requested, has_backup: j.has_backup,
     paused: j.status === "running" && (w === "local"
       ? !!(sys && sys.suspended && String(sys.job_id) === String(j.id))
       : !!j.pause_requested),
@@ -868,8 +883,9 @@ const JOB_CAN = {
   retry: (j) => j.status === "error" || j.status === "canceled"
     || (j.status === "done" && j.verify_ok !== 1 && !j.replaced),
   replace: (j) => j.status === "done" && j.verify_ok === 1 && !j.replaced,
-  undo: (j) => j.status === "done" && j.verify_ok === 1 && j.replaced
-    && !!(state.system && state.system.keep_originals),
+  // según tenga copia ESE trabajo (no según el ajuste de hoy); si no se
+  // sabe (trabajos antiguos) se ofrece y el servidor contesta
+  undo: (j) => j.status === "done" && j.replaced && j.has_backup !== false,
   // lo sustituido ya no tiene la conversión en la carpeta de salida
   ssim: (j) => j.status === "done" && !j.ssim && !j.ssim_requested && j.out_path && !j.replaced,
   worker: (j) => j.status === "queued",
@@ -989,8 +1005,10 @@ $("#holdbtn").addEventListener("click", async () => {
     if (!r.ok) { toast(d.detail || L("No se pudo reanudar", "Could not resume"), "bad"); return; }
     let msg = L("Cola reanudada", "Queue resumed");
     if (d.resumed) msg += L(` · ${d.resumed} trabajo(s) siguen donde iban`, ` · ${d.resumed} job(s) carry on`);
+    if (d.waiting) msg += L(` · ${d.waiting} siguen en pausa porque ${(state.system || {}).media_names || "Jellyfin"} está transcodificando: se reanudan solos al terminar`,
+                            ` · ${d.waiting} stay paused because ${(state.system || {}).media_names || "Jellyfin"} is transcoding: they resume by themselves`);
     if ((d.failed || []).length) msg += L(` · ${d.failed.length} no se pudieron reanudar`, ` · ${d.failed.length} could not resume`);
-    toast(msg, (d.failed || []).length ? "bad" : "ok");
+    toast(msg, (d.failed || []).length ? "bad" : "ok", d.waiting || (d.failed || []).length ? 10000 : 4000);
     await pollJobs();
     return;
   }
@@ -1057,7 +1075,10 @@ const JOB_PAGE = 200;
 const JOB_LIMIT_MAX = 5000;   // el mismo tope que /api/jobs en el servidor
 
 function jobsUrl() {
-  return "/api/jobs?" + new URLSearchParams({ filter: state.jobFilter, limit: state.jobLimit });
+  return "/api/jobs?" + new URLSearchParams({
+    filter: state.jobFilter, limit: state.jobLimit,
+    logs: [...state.logOpen].join(","),      // el log, solo de las tarjetas abiertas
+  });
 }
 
 // cuántos hay de cada filtro: los del servidor (todos), o los cargados si no
@@ -1268,7 +1289,7 @@ function renderJobs() {
       JOB_CAN.retry(j) ? `<button class="btn tiny ghost" data-act="retry" data-id="${j.id}">${L("Reintentar", "Retry")}</button>` : "",
       (j.status === "done" && j.verify_ok === 1)
         ? (j.replaced
-          ? (sys.keep_originals
+          ? (j.has_backup !== false
             ? `<button class="btn tiny ghost" data-act="undo" data-id="${j.id}">${L("Deshacer sustitución", "Undo replace")}</button>`
             : "")
           : `<button class="btn tiny" data-act="replace" data-id="${j.id}"${rep ? " disabled" : ""}>${L("Sustituir original", "Replace original")}</button>`)
@@ -1302,7 +1323,7 @@ function renderJobs() {
       ${msg}${tiempo}${out}
       ${verifyHtml}
       <div class="jobactions">${buttons}</div>
-      <pre class="joblog" id="log-${j.id}"${state.logOpen.has(j.id) ? "" : " hidden"}>${esc(j.log || "")}</pre>
+      <pre class="joblog" id="log-${j.id}"${state.logOpen.has(j.id) ? "" : " hidden"}>${esc(j.log === "…" ? L("cargando…", "loading…") : (j.log || ""))}</pre>
     </div>`;
   }).join("");
 
@@ -1324,6 +1345,7 @@ function renderJobs() {
           el.hidden = !open;
           if (open) el.scrollTop = el.scrollHeight;
         }
+        if (open) pollJobs();             // el texto llega ahora, no viaja con la lista
         return;
       }
       if (act === "checks") {
@@ -1908,6 +1930,7 @@ function pendingQuery(target) {
     scope: state.pendingScope || "pending", target,
     preset: state.pendingPreset || "",
     worker: state.pendingWorker || state.worker || "local",
+    folders: state.pendingAll === state.path ? 5000 : 60,
   }).toString();
 }
 
@@ -2121,12 +2144,18 @@ function renderPending(d, other) {
       <thead><tr><th>${L("Carpeta", "Folder")}</th><th class="num">${L("Archivos", "Files")}</th><th class="num">${L("Tamaño", "Size")}</th><th class="num">${L("Tiempo", "Time")}</th><th class="num">${L("Ahorro", "Saved")}</th>${showCost ? `<th class="num">${L("Coste", "Cost")}</th>` : ""}</tr></thead>
       <tbody>${rows || `<tr><td colspan="${showCost ? 6 : 5}" class="dim">${L("Nada pendiente por aquí.", "Nothing pending here.")}</td></tr>`}</tbody>
     </table>
+    ${(d.folders_total || 0) > d.by_folder.length ? `<div class="dim small" style="padding:8px 4px">
+      ${L(`Se muestran las ${d.by_folder.length} carpetas más grandes de ${d.folders_total}. Los totales de arriba cuentan todas.`,
+          `Showing the ${d.by_folder.length} largest folders of ${d.folders_total}. The totals above count all of them.`)}
+      <button class="btn tiny ghost" id="pendallfolders">${L("Ver todas", "Show all")}</button></div>` : ""}
     <div class="codelist">${d.by_codec.map((c) =>
       `<span class="chip on" style="cursor:default"><span class="dot" style="background:${dotColor(c.codec)}"></span>
         ${esc(codecLabel(c.codec, d.labels))} <b>${c.count}</b> <small>${fmtSize(c.size)}</small></span>`).join("")}</div>`;
 
   $("#pendingbox").querySelectorAll("[data-goto]").forEach((el) =>
     el.addEventListener("click", () => gotoPending(el.dataset.goto)));
+  const todas = $("#pendallfolders");
+  if (todas) todas.addEventListener("click", () => { state.pendingAll = state.path; loadPending(); });
 }
 
 function gotoPending(path) {
@@ -3388,6 +3417,7 @@ async function importPresetFiles(files) {
   }
   const dz = $("#presetsdrop");
   let added = 0, updated = 0, skipped = 0, total = 0;
+  const motivos = [];
   const errs = [];
   dz.classList.add("busy");
   try {
@@ -3403,15 +3433,22 @@ async function importPresetFiles(files) {
       updated += d.updated || 0;
       skipped += (d.skipped || []).length;
       total = d.total || total;
-      if (d.skipped && d.skipped.length) console.warn("Perfiles omitidos en", f.name, d.skipped);
+      (d.skipped || []).forEach((s) => motivos.push(typeof s === "string" ? s : (s.name || s.error || JSON.stringify(s))));
     }
   } finally {
     dz.classList.remove("busy");
   }
-  if (errs.length) toast(errs[0], "bad");
+  if (errs.length) toast(errs[0], "bad", 8000);
+  else if (!added && !updated) {
+    // antes no salía nada: parecía que el fichero no se había leído
+    toast(skipped
+      ? L(`No se importó ningún perfil: ${skipped} omitido(s) — ${motivos.slice(0, 3).join(" · ")}`,
+          `No profile was imported: ${skipped} skipped — ${motivos.slice(0, 3).join(" · ")}`)
+      : L("No se importó ningún perfil", "No profile was imported"), "bad", 10000);
+  }
   if (added || updated) {
     const partes = L([`${added} nuevo(s)`, `${updated} actualizado(s)`], [`${added} new`, `${updated} updated`]);
-    if (skipped) partes.push(L(`${skipped} omitido(s)`, `${skipped} skipped`));
+    if (skipped) partes.push(L(`${skipped} omitido(s): ${motivos.slice(0, 2).join(" · ")}`, `${skipped} skipped: ${motivos.slice(0, 2).join(" · ")}`));
     toast(L(`Perfiles importados: ${partes.join(" · ")} · ${total} en total · están en Perfiles → Importados`,
             `Profiles imported: ${partes.join(" · ")} · ${total} total · they live under Profiles → Importados`), "ok");
   }
@@ -3449,7 +3486,9 @@ document.addEventListener("drop", async (e) => {
 
 $("#presetsclear").addEventListener("click", async () => {
   if (!confirm(L("¿Quitar todos los perfiles importados? Los de la GUI no se tocan.", "Remove every imported profile? The GUI ones are untouched."))) return;
-  await fetch("/api/presets/import/clear", { method: "POST" });
+  const r = await fetch("/api/presets/import/clear", { method: "POST" });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(d.detail || L("No se pudieron quitar", "Could not remove them"), "bad", 10000); return; }
   await loadPresets();
   await renderPresetsList();
   toast(L("Perfiles importados eliminados", "Imported profiles removed"), "ok");

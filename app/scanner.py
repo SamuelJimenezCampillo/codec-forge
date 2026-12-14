@@ -369,28 +369,36 @@ def maybe_scan_on_start():
         on_start = cfg.get("scan_on_start")
     except Exception:  # noqa: BLE001
         on_start = SCAN_ON_START
-    if not on_start:
-        return
-    threading.Timer(2.0, lambda: scan(force=False)).start()
-    # el hilo se arranca siempre; lee el intervalo de los ajustes en cada vuelta
+    if on_start:
+        threading.Timer(2.0, lambda: scan(force=False)).start()
+    # el rescaneo periódico no depende de «Escanear al arrancar»: con esa
+    # casilla apagada el hilo no se lanzaba y no se rescaneaba nunca
     threading.Thread(target=_scheduler_loop, args=(SCAN_INTERVAL_H,),
                      daemon=True, name="scan-scheduler").start()
 
 
 def _scheduler_loop(_hours):
     """Rescaneo incremental periódico (el intervalo se lee de los ajustes)."""
+    # se despierta cada minuto y mira si ya toca: así un cambio del intervalo
+    # en Ajustes (de 168 h a 1 h) vale al momento, no cuando venza el anterior
+    ultimo = time.time()
     while True:
-        try:
-            hours = float(cfg.get("scan_interval_hours") or 0)
-        except (TypeError, ValueError):
-            hours = 0
-        if hours <= 0:
-            time.sleep(300)          # desactivado desde la web: se revisa a menudo
-            continue
-        time.sleep(hours * 3600)
-        while state["running"]:
-            time.sleep(30)
-        try:
-            scan(force=False)
-        except Exception:  # noqa: BLE001
-            pass
+        time.sleep(60)
+        if _scheduler_due(ultimo, time.time()):
+            ultimo = time.time()
+            try:
+                scan(force=False)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _scheduler_due(ultimo, now):
+    """¿Toca rescanear? El reloj cuenta desde el último escaneo que terminó
+    (también los manuales y los que siguen a una conversión)."""
+    try:
+        hours = float(cfg.get("scan_interval_hours") or 0)
+    except (TypeError, ValueError):
+        hours = 0
+    if hours <= 0 or state["running"]:
+        return False
+    return now - max(ultimo, state.get("finished") or 0) >= hours * 3600

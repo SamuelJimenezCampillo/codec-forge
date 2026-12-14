@@ -724,8 +724,24 @@ def _read_json(path):
         return None
 
 
+_imported_cache = {"key": None, "data": []}
+
+
 def imported_nodes():
     """Perfiles importados (nodos hoja tal cual vienen de HandBrake)."""
+    try:
+        st = os.stat(IMPORT_FILE)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return []
+    if _imported_cache["key"] == key:
+        return copy.deepcopy(_imported_cache["data"])
+    nodos = _imported_nodes_read()
+    _imported_cache.update(key=key, data=copy.deepcopy(nodos))
+    return nodos
+
+
+def _imported_nodes_read():
     d = _read_json(IMPORT_FILE)
     if isinstance(d, list):
         lst = d
@@ -797,6 +813,12 @@ def import_presets(payload, replace=False):
     if not incoming:
         return None, _T("no hay perfiles en el fichero", "no profiles in the file")
 
+    if replace:
+        # «sustituir» tira los importados que no vengan en el fichero: si la
+        # cola usa alguno de esos, no
+        uso = presets_in_use(keep=[p.get("PresetName") for p in incoming])
+        if uso:
+            return None, _in_use_error(uso)
     existing = [] if replace else imported_nodes()
     by_name = {p.get("PresetName"): p for p in existing}
     preexisting = set(by_name)
@@ -1045,6 +1067,17 @@ def edit_preset(full, quality=None, speed=None, name=None):
     _merge_cache["key"] = None
     _presets_cache["mtime"] = None
     full_nuevo = f"Importados/{nuevo}"
+    if es_importado and nuevo != nombre_viejo:
+        # renombrado: lo que está en cola con el nombre viejo se lleva el nuevo
+        # (si no, arrancaría con un perfil que ya no existe)
+        conn = db.connect()
+        try:
+            conn.execute("UPDATE jobs SET preset = ?, preset_full = ?"
+                         " WHERE status = 'queued' AND preset_full = ?",
+                         (nuevo, full_nuevo, f"Importados/{nombre_viejo}"))
+            conn.commit()
+        finally:
+            conn.close()
     return {"full": full_nuevo, "name": nuevo,
             "quality": original.get("VideoQualitySlider"),
             "speed": original.get("VideoPreset"),
@@ -1364,7 +1397,40 @@ def test_preset(base_full, fields, seconds=5):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def presets_in_use(keep=()):
+    """Perfiles importados con trabajos en cola o convirtiendo, salvo los de
+    `keep` (nombres que van a seguir existiendo). {nombre: cuántos}."""
+    conn = db.connect()
+    try:
+        filas = conn.execute(
+            "SELECT preset_full, COUNT(*) AS n FROM jobs"
+            " WHERE status IN ('queued', 'running') AND preset_full LIKE 'Importados/%'"
+            " GROUP BY preset_full").fetchall()
+    finally:
+        conn.close()
+    return {r["preset_full"].split("/", 1)[1]: r["n"] for r in filas
+            if r["preset_full"].split("/", 1)[1] not in set(keep)}
+
+
+def _in_use_error(uso):
+    n = sum(uso.values())
+    nombres = ", ".join(list(uso)[:3]) + ("…" if len(uso) > 3 else "")
+    return _T(f"hay {n} trabajo(s) en cola o convirtiendo con esos perfiles ({nombres}): "
+              "se quedarían sin perfil al arrancar. Espera a que terminen o cancélalos.",
+              f"{n} queued or converting job(s) use those profiles ({nombres}): "
+              "they would have no profile when they start. Wait for them or cancel them.")
+
+
 def clear_imported():
+    """Quita todos los importados. Devuelve (ok, error)."""
+    uso = presets_in_use()
+    if uso:
+        return False, _in_use_error(uso)
+    _clear_imported()
+    return True, None
+
+
+def _clear_imported():
     for path in (IMPORT_FILE, MERGED_FILE):
         try:
             os.remove(path)
@@ -1424,14 +1490,16 @@ def delete_preset(full):
 
 
 def load_presets():
-    path = presets_path()
     try:
         key = (os.path.getmtime(PRESETS_FILE),
                os.path.getmtime(IMPORT_FILE) if os.path.exists(IMPORT_FILE) else 0)
     except OSError:
         return []
+    # primero la caché: presets_path() relee los importados, y esto se llama
+    # varias veces por trabajo en cada sondeo de la cola
     if _presets_cache["data"] and _presets_cache["mtime"] == key:
         return _presets_cache["data"]
+    path = presets_path()
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -3665,26 +3733,42 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
 
     conn = db.connect()
     created = []
-    skipped = []          # se mantiene la forma de la respuesta; ya no se descarta nada
+    # lo que no se encola, con su motivo («queued»: ya está en cola o
+    # convirtiendo; «done»: ya convertido con este perfil y sin sustituir;
+    # «outside»: fuera de la biblioteca). Antes se descartaba en silencio.
+    skipped = []
     now = time.time()
+    # Al final de la cola, con orden explícito: tras usar ↑/↓ las prioridades
+    # se renumeran (0, 10, 20…) y un trabajo nuevo sin prioridad (ordenado por
+    # su id) se colaba en mitad.
+    prio = conn.execute("SELECT MAX(COALESCE(priority, id)) FROM jobs"
+                        " WHERE status = 'queued'").fetchone()[0] or 0
     for p in paths:
+        raw = p
         p = library_path(p)
         if not p:
+            skipped.append({"path": str(raw), "name": os.path.basename(str(raw)), "reason": "outside"})
             continue                       # fuera de la biblioteca (o con «..»)
         dup = conn.execute(
-            "SELECT id FROM jobs WHERE path = ? AND status IN ('queued','running')", (p,)
+            "SELECT status FROM jobs WHERE path = ? AND (status IN ('queued','running')"
+            " OR (status = 'done' AND COALESCE(replaced, 0) = 0 AND preset_full = ?"
+            "     AND COALESCE(kind, '') != 'bench'))"
+            " ORDER BY CASE status WHEN 'done' THEN 1 ELSE 0 END LIMIT 1", (p, preset)
         ).fetchone()
         if dup:
+            skipped.append({"path": p, "name": os.path.basename(p),
+                            "reason": "done" if dup["status"] == "done" else "queued"})
             continue
         row = conn.execute("SELECT name, size, duration, vcodec FROM files WHERE path = ?", (p,)).fetchone()
         name = row["name"] if row else os.path.basename(p)
         size = row["size"] if row else None
         dur = row["duration"] if row else None
         rel = p[len(LIBRARY_ROOT) + 1:]
+        prio += 10
         cur = conn.execute(
             "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
-            " status, created, worker) VALUES (?,?,?,?,?,?,?,'queued',?,?)",
-            (p, rel, name, size, dur, leaf, preset, now, worker or LOCAL_WORKER),
+            " status, created, worker, priority) VALUES (?,?,?,?,?,?,?,'queued',?,?,?)",
+            (p, rel, name, size, dur, leaf, preset, now, worker or LOCAL_WORKER, prio),
         )
         created.append(cur.lastrowid)
     conn.commit()
@@ -3749,7 +3833,7 @@ def job_briefs(filt=None, ids=None):
             cond, params = JOB_FILTERS.get(filt or "", "1"), []
         rows = conn.execute(
             "SELECT id, name, status, worker, verify_ok, replaced, out_path, ssim,"
-            " ssim_requested, pause_requested FROM jobs"
+            " ssim_requested, pause_requested, backup_path, message FROM jobs"
             f" WHERE COALESCE(kind,'') != 'bench' AND ({cond}) ORDER BY id", params).fetchall()
     finally:
         conn.close()
@@ -3763,6 +3847,7 @@ def job_briefs(filt=None, ids=None):
             "verify_ok": r["verify_ok"], "replaced": bool(r["replaced"]),
             "out_path": bool(r["out_path"]), "ssim": r["ssim"] is not None,
             "ssim_requested": bool(r["ssim_requested"]),
+            "has_backup": job_has_backup(dict(r)),
             # pausado como lo pinta la tarjeta: en local, el proceso congelado;
             # en un agente, la petición de pausa
             "paused": r["status"] == "running" and (
@@ -3836,7 +3921,10 @@ def bulk_action(action, ids, worker=None):
     return hechos, errores
 
 
-def list_jobs(limit=200, filt=""):
+def list_jobs(limit=200, filt="", logs=None):
+    """Trabajos para la cola. `logs` (ids) es para la web: sin él va todo como
+    siempre; con él, el comando no viaja y el log solo el de las tarjetas que
+    lo tienen abierto (con 1500 terminados cargados eran megas cada 2 s)."""
     conn = db.connect()
     cond = JOB_FILTERS.get(filt or "", "1")
     rows = [dict(r) for r in conn.execute(
@@ -3899,6 +3987,12 @@ def list_jobs(limit=200, filt=""):
             j["cost"] = cost_for(seg, w, vatios, kwh)
     except Exception:  # noqa: BLE001
         pass
+    for j in rows:
+        j["has_backup"] = job_has_backup(j)
+        if logs is not None:
+            j.pop("cmd", None)
+            if j.get("log") and j["id"] not in logs:
+                j["log"] = "…"           # hay log: llega entero al abrirlo
     return rows
 
 
@@ -4574,7 +4668,7 @@ def release_queue():
     Lo pausado por Jellyfin/Plex no se toca: se reanuda solo al terminar."""
     data = queue_hold() or {}
     _save_hold(None)
-    reanudados, fallidos = 0, []
+    reanudados, esperando, fallidos = 0, 0, []
     conn = db.connect()
     try:
         a_mano = [r["id"] for r in conn.execute(
@@ -4594,10 +4688,39 @@ def release_queue():
         ok, err = resume(jid)
         if ok:
             reanudados += 1
+        elif _pause_to_auto(jid):
+            # no se puede ahora (Jellyfin/Plex transcodifica): deja de ser una
+            # pausa a mano y se reanuda sola cuando terminen. Antes se quedaba
+            # pausado para siempre, sin la pausa general y sin nadie que lo soltara.
+            esperando += 1
         else:
             fallidos.append(jid)
     start_worker()
-    return {"resumed": reanudados, "failed": fallidos}
+    return {"resumed": reanudados, "waiting": esperando, "failed": fallidos}
+
+
+def _pause_to_auto(job_id):
+    """Convierte la pausa a mano de un trabajo en pausa automática (la de
+    Jellyfin/Plex), si de verdad están transcodificando. Devuelve si lo hizo."""
+    try:
+        if not (jf_pause() and jellyfin_state(2)["busy"]):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT status, worker FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row or row["status"] != "running":
+            return False
+        if (row["worker"] or LOCAL_WORKER) == LOCAL_WORKER:
+            with _lock:
+                if _state.get("job_id") == job_id:
+                    _state["manual"] = False        # el vigilante la suelta al acabar
+        _update(conn, job_id, pause_manual=0, pause_auto=1,
+                message=f"⏸ pausado: {media_names()} transcodificando; se reanuda solo")
+        return True
+    finally:
+        conn.close()
 
 
 def status():
@@ -5157,6 +5280,7 @@ def _replace_one(item, notify_item=True):
 
     conn = db.connect()
     _update(conn, job["id"], replaced=1, replaced_at=time.time(),
+            backup_path=backup or None,     # dónde quedó la copia (para deshacer)
             message=("original sustituido (copia en " + ORIGINALS_NAME + ")") if backup
             else "original sustituido (original borrado)")
     conn.commit()
@@ -5177,6 +5301,21 @@ def _replace_one(item, notify_item=True):
     return True, None
 
 
+def job_has_backup(job):
+    """¿Se guardó copia del original al sustituir? True / False / None (no se
+    sabe: trabajos de antes de guardar la ruta)."""
+    if not job.get("replaced"):
+        return None
+    if job.get("backup_path"):
+        return True
+    msg = job.get("message") or ""
+    if "original borrado" in msg:
+        return False
+    if ORIGINALS_NAME in msg:
+        return True
+    return None
+
+
 def undo_replace(job_id):
     conn = db.connect()
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -5184,18 +5323,21 @@ def undo_replace(job_id):
         conn.close()
         return False, _T("ese trabajo no está sustituido", "that job is not replaced")
     job = dict(row)
-    if not keep_originals():
-        conn.close()
-        return False, _T("al sustituir se borró el original: no hay nada que restaurar",
-                     "the original was deleted on replace: nothing to restore")
     try:
         rel, src_rw = _swap_paths(job)
     except ValueError as e:
         conn.close()
         return False, str(e)
-    backup = os.path.join(LIBRARY_RW, ORIGINALS_NAME, rel)
+    # se decide por la copia de ESTE trabajo, no por cómo esté hoy «Guardar
+    # copia del original»: se podía haber sustituido con copia y desmarcarlo
+    # después (y no dejaba deshacer), o al revés. La ruta se guarda al
+    # sustituir; en trabajos anteriores se busca donde se dejaba siempre.
+    backup = job.get("backup_path") or os.path.join(LIBRARY_RW, ORIGINALS_NAME, rel)
     if not os.path.exists(backup):
         conn.close()
+        if job_has_backup(job) is False:
+            return False, _T("al sustituir se borró el original: no hay nada que restaurar",
+                             "the original was deleted on replace: nothing to restore")
         return False, _T("no encuentro la copia de seguridad", "cannot find the backup")
     # la conversión puede tener otra extensión que el original (mp4 → mkv): se
     # devuelve a SU ruta de salida, no a la del original, o el trabajo se queda
@@ -5227,7 +5369,8 @@ def undo_replace(job_id):
     except Exception as e:  # noqa: BLE001
         conn.close()
         return False, f"{type(e).__name__}: {e}"
-    _update(conn, job_id, replaced=0, replaced_at=None, message="sustitución deshecha")
+    _update(conn, job_id, replaced=0, replaced_at=None, backup_path=None,
+            message="sustitución deshecha")
     _media_refresh_async([rel])
     conn.commit()
     conn.close()

@@ -1151,10 +1151,10 @@ class TestEditarPerfil(Base):
 
     def setUp(self):
         super().setUp()
-        jobs.clear_imported()          # cada prueba parte sin importados
+        jobs._clear_imported()          # cada prueba parte sin importados
 
     def tearDown(self):
-        jobs.clear_imported()
+        jobs._clear_imported()
         super().tearDown()
 
     def preset(self, full):
@@ -1394,10 +1394,10 @@ class TestCrearPerfil(Base):
 
     def setUp(self):
         super().setUp()
-        jobs.clear_imported()
+        jobs._clear_imported()
 
     def tearDown(self):
-        jobs.clear_imported()
+        jobs._clear_imported()
         super().tearDown()
 
     def campos(self, **cambios):
@@ -1891,10 +1891,10 @@ class TestBorrarPerfil(Base):
 
     def setUp(self):
         super().setUp()
-        jobs.clear_imported()
+        jobs._clear_imported()
 
     def tearDown(self):
-        jobs.clear_imported()
+        jobs._clear_imported()
         super().tearDown()
 
     def nombres(self):
@@ -2113,7 +2113,7 @@ class TestPausaGeneral(Base):
             r = jobs.release_queue()
         # «Reanudar cola» reanuda también lo pausado a mano; lo de Jellyfin
         # sigue esperando a que termine
-        self.assertEqual(r, {"resumed": 3, "failed": []})
+        self.assertEqual(r, {"resumed": 3, "waiting": 0, "failed": []})
         self.assertEqual([self.job(j)["pause_requested"] for j in (a, b, tuyo, jellyfin)], [0, 0, 0, 1])
         self.assertIsNone(jobs.queue_hold())
 
@@ -2135,7 +2135,7 @@ class TestPausaGeneral(Base):
         self.conn.commit()
         with mock.patch.object(jobs, "start_worker"):
             r = jobs.release_queue()
-        self.assertEqual(r, {"resumed": 1, "failed": []})
+        self.assertEqual(r, {"resumed": 1, "waiting": 0, "failed": []})
         self.assertEqual(self.job(corriendo)["pause_requested"], 0)
 
     def test_modo_raro(self):
@@ -2264,7 +2264,7 @@ class TestAccionesEnBloque(Base):
         d = c.post("/api/jobs/selection", json={"filter": "done"}).json()["jobs"]
         self.assertEqual(len(d), 250)
         self.assertEqual(set(d[0]), {"id", "name", "status", "worker", "verify_ok", "replaced",
-                                     "out_path", "ssim", "ssim_requested", "paused"})
+                                     "out_path", "ssim", "ssim_requested", "paused", "has_backup"})
         self.assertTrue(all(b["status"] == "done" and b["out_path"] for b in d))
         uno = c.post("/api/jobs/selection", json={"ids": [d[0]["id"], 999999]}).json()["jobs"]
         self.assertEqual([b["id"] for b in uno], [d[0]["id"]])       # los que ya no existen, fuera
@@ -2756,6 +2756,113 @@ class TestAjustesAvisan(Base):
         self.assertEqual(c.get("/api/presets").json()["default"], otro[0])
         settings.update({"default_preset": "No/Existe"})
         self.assertEqual(c.get("/api/presets").json()["default"], todos["default"])
+
+
+class TestColaCoherente(Base):
+    """Orden al encolar, duplicados, reanudar con Jellyfin y deshacer."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(jobs._save_hold, None)
+        self.addCleanup(shutil.rmtree, os.path.join(LIB, jobs.ORIGINALS_NAME), True)
+
+    def encolar(self, *nombres, worker="nadie"):
+        rutas = [self.write(os.path.join(LIB, "Peliculas", n), b"A") for n in nombres]
+        for r in rutas:
+            self.addCleanup(lambda r=r: os.path.exists(r) and os.remove(r))
+        with mock.patch.object(jobs, "encoder_problem", return_value=None), \
+             mock.patch.object(jobs, "start_worker"):
+            return jobs.enqueue(rutas, PRESET, worker=worker)
+
+    def test_lo_nuevo_va_al_final_aunque_se_haya_reordenado(self):
+        ids, _ = self.encolar(*[f"o{i}.mkv" for i in range(30)])
+        jobs.move_job(ids[5], "up")                  # renumera 0, 10, 20…
+        nuevo, _ = self.encolar("nuevo.mkv")
+        orden = [j["id"] for j in jobs.list_jobs(100, "queued")]
+        self.assertEqual(orden[-1], nuevo[0])
+        self.assertEqual(orden[4], ids[5])           # y el movido, donde se dejó
+
+    def test_dice_lo_que_no_encola_y_por_que(self):
+        ids, sk = self.encolar("a.mkv", "b.mkv")
+        self.assertEqual(sk, [])
+        self.conn.execute("UPDATE jobs SET status='done', verify_ok=1 WHERE id=?", (ids[1],))
+        self.conn.commit()
+        ids2, sk = self.encolar("a.mkv", "b.mkv", "c.mkv")
+        self.assertEqual(len(ids2), 1)
+        self.assertEqual({(os.path.basename(s["path"]), s["reason"]) for s in sk},
+                         {("a.mkv", "queued"), ("b.mkv", "done")})
+        # ya sustituido: se puede volver a convertir
+        self.conn.execute("UPDATE jobs SET replaced=1 WHERE id=?", (ids[1],))
+        self.conn.commit()
+        ids3, sk = self.encolar("b.mkv")
+        self.assertEqual((len(ids3), sk), (1, []))
+
+    def test_reanudar_cola_con_jellyfin_activo_no_deja_nada_pausado_para_siempre(self):
+        a = self.add_job("a.mkv", status="running", worker="nas", started=time.time())
+        jobs.hold_queue("freeze")
+        self.assertEqual(self.job(a)["pause_manual"], 1)
+        with mock.patch.object(jobs, "jf_pause", return_value=True), \
+             mock.patch.object(jobs, "jf_action", return_value="suspend"), \
+             mock.patch.object(jobs, "jellyfin_state", return_value={"busy": True, "why": "x"}), \
+             mock.patch.object(jobs, "start_worker"):
+            r = jobs.release_queue()
+        self.assertEqual(r, {"resumed": 0, "waiting": 1, "failed": []})
+        j = self.job(a)
+        self.assertEqual((j["pause_manual"], j["pause_auto"], j["pause_requested"]), (0, 1, 1))
+        # cuando Jellyfin termina, se reanuda solo
+        jobs._jellyfin_auto(self.conn, False, None, "suspend")
+        self.assertEqual(self.job(a)["pause_requested"], 0)
+
+    def test_deshacer_depende_de_la_copia_y_no_del_ajuste_de_hoy(self):
+        settings.update({"keep_originals": True})
+        src = self.write(os.path.join(LIB, "Peliculas", "U.mkv"), b"ORIGINAL")
+        out = self.write(os.path.join(OUT, "Peliculas", "U.mkv"), b"CONV")
+        self.addCleanup(lambda: [os.path.exists(p) and os.remove(p) for p in (src, out)])
+        jid = self.add_job("U.mkv", status="done", verify_ok=1, size=8, out_path=out)
+        item, _err = jobs._prepare_replace(jid)
+        with mock.patch.object(jobs.scanner, "scan", lambda **k: None), \
+             mock.patch.object(jobs, "notify_event", lambda *a, **k: None):
+            self.assertTrue(jobs._replace_one(item, notify_item=False)[0])
+            self.assertTrue(self.job(jid)["backup_path"])
+            self.assertIs(jobs.job_has_backup(self.job(jid)), True)
+            settings.update({"keep_originals": False})       # se desmarca después
+            ok, err = jobs.undo_replace(jid)
+        self.assertTrue(ok, err)
+        with open(src, "rb") as fh:
+            self.assertEqual(fh.read(), b"ORIGINAL")
+
+    def test_sin_copia_lo_dice(self):
+        jid = self.add_job("S.mkv", status="done", verify_ok=1, replaced=1,
+                           out_path=os.path.join(OUT, "Peliculas", "S.mkv"),
+                           message="original sustituido (original borrado)")
+        self.write(os.path.join(LIB, "Peliculas", "S.mkv"), b"C")
+        self.addCleanup(os.remove, os.path.join(LIB, "Peliculas", "S.mkv"))
+        self.assertIs(jobs.job_has_backup(self.job(jid)), False)
+        ok, err = jobs.undo_replace(jid)
+        self.assertFalse(ok)
+        self.assertIn("se borró el original", err)
+
+    def test_la_lista_de_la_web_no_carga_logs_ni_comandos(self):
+        a = self.add_job("a.mkv", status="error", log="linea\n" * 30, cmd='["x"]')
+        b = self.add_job("b.mkv", status="error", log="otro")
+        filas = {j["id"]: j for j in jobs.list_jobs(50, "", logs={b})}
+        self.assertEqual(filas[a]["log"], "…")
+        self.assertEqual(filas[b]["log"], "otro")
+        self.assertNotIn("cmd", filas[a])
+        self.assertIn("linea", jobs.list_jobs(50)[1]["log"] + jobs.list_jobs(50)[0]["log"])   # sin `logs`, como siempre
+
+    def test_no_se_quitan_perfiles_importados_que_usa_la_cola(self):
+        jobs._clear_imported()
+        self.addCleanup(jobs._clear_imported)
+        res, err = jobs.import_presets({"PresetName": "Mío", "VideoEncoder": "x265"})
+        self.assertIsNone(err)
+        self.add_job("p.mkv", preset="Mío", preset_full="Importados/Mío")
+        ok, err = jobs.clear_imported()
+        self.assertFalse(ok)
+        self.assertIn("1 trabajo", err)
+        self.assertEqual(len(jobs.imported_nodes()), 1)
+        _res, err = jobs.import_presets({"PresetName": "Otro", "VideoEncoder": "x265"}, replace=True)
+        self.assertIn("sin perfil", err)
 
 
 if __name__ == "__main__":

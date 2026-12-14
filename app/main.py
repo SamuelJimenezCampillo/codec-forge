@@ -553,7 +553,9 @@ def presets_import(body: PresetImport):
 
 @app.post("/api/presets/import/clear")
 def presets_import_clear():
-    jobs.clear_imported()
+    ok, err = jobs.clear_imported()
+    if not ok:
+        raise HTTPException(409, err)
     return {"ok": True}
 
 
@@ -624,14 +626,15 @@ def presets_stats_clear(body: PresetStats):
 
 
 @app.get("/api/jobs")
-def job_list(filter: str = "", limit: int = 200):
+def job_list(filter: str = "", limit: int = 200, logs: str = ""):
     """Cola por páginas: la web pide más al deslizar. `counts` cuenta todos los
     trabajos de cada filtro (no solo los devueltos) y `total`, los del filtro."""
     if filter not in jobs.JOB_FILTERS:
         filter = ""
     limit = max(1, min(limit, 5000))
     counts = jobs.job_counts()
-    return {"jobs": jobs.list_jobs(limit, filter), "system": jobs.status(),
+    abiertos = {int(x) for x in logs.split(",") if x.strip().isdigit()}
+    return {"jobs": jobs.list_jobs(limit, filter, logs=abiertos), "system": jobs.status(),
             "counts": counts, "total": counts[filter], "filter": filter, "limit": limit}
 
 
@@ -836,7 +839,7 @@ def job_bulk_delete(body: BulkIds):
 @app.get("/api/pending")
 def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending",
             include_done: bool = False, target: str = "av1", preset: str = "",
-            worker: str = ""):
+            worker: str = "", folders: int = 60):
     rel = _rel_path(path)
     base = _abs(rel)
     sel = [c for c in (codecs or "").split(",") if c]
@@ -976,7 +979,8 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
                          "sec": tot_sec, "sec_known": tot_sec_known,
                          "saving": tot_saving, "known": tot_n - unknown}),
         "by_codec": [enrich(c) for c in sorted(by_codec.values(), key=lambda x: -x["size"])],
-        "by_folder": [enrich(f) for f in sorted(by_folder.values(), key=lambda x: -x["size"])][:60],
+        "by_folder": [enrich(f) for f in sorted(by_folder.values(), key=lambda x: -x["size"])][:max(1, min(folders, 5000))],
+        "folders_total": len(by_folder),
         "estimate": est,
         "labels": CODEC_LABELS,
     }
@@ -1063,23 +1067,18 @@ def scan(force: bool = False):
 
 
 @app.get("/api/export")
-def export(path: str = "", codecs: str = "", q: str = ""):
+def export(path: str = "", codecs: str = "", q: str = "", recursive: bool = True):
+    """CSV de lo que enseña la tabla: con «Ficheros de subcarpetas» desmarcado,
+    solo esta carpeta (antes exportaba siempre el subárbol entero). Sin el
+    parámetro, como siempre."""
     rel = _rel_path(path)
     base = _abs(rel)
     sel = [c for c in (codecs or "").split(",") if c]
-    where = ["path LIKE ? ESCAPE '\\'"]
-    params = [_esc(base) + "/%"]
-    clause, cparams = _codec_clause(sel)
-    if clause:
-        where.append(clause)
-        params.extend(cparams)
-    if q:
-        where.append("name LIKE ? ESCAPE '\\'")
-        params.append("%" + _esc(q) + "%")
+    wsql, params = _files_where(base, sel, q, recursive)
 
     conn = db.connect()
     rows = conn.execute(
-        f"SELECT * FROM files WHERE {' AND '.join(where)} ORDER BY dir, name", params
+        f"SELECT * FROM files WHERE {wsql} ORDER BY dir, name", params
     ).fetchall()
     conn.close()
 
