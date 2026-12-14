@@ -552,6 +552,31 @@ class TestSustitucion(Base):
         self.assertEqual(self.digest(self.out), b"B" * 1024)
         self.assertFalse(self.job(self.jid)["replaced"])
 
+    def test_al_sustituir_avisa_a_jellyfin_y_plex(self):
+        avisos = []
+        with mock.patch.object(jobs, "_media_refresh_async", lambda rels: avisos.append(rels)):
+            self.run_replace(self.jid)
+        self.assertEqual(avisos, [["Peliculas/Peli.mkv"]])
+
+    def test_una_sustitucion_fallida_no_avisa(self):
+        os.remove(self.out)                        # desaparece justo antes
+        self.write(self.out, b"B")                 # validación OK…
+        avisos = []
+        with mock.patch.object(jobs, "_media_refresh_async", lambda rels: avisos.append(rels)), \
+             mock.patch.object(jobs, "_fix_owner", side_effect=OSError("disco lleno")):
+            self.run_replace(self.jid)
+        self.assertEqual(avisos, [[]])             # se llama, pero sin rutas
+
+    def test_al_deshacer_tambien_avisa(self):
+        settings.update({"keep_originals": True})
+        self.run_replace(self.jid)
+        avisos = []
+        with mock.patch.object(jobs, "_media_refresh_async", lambda rels: avisos.append(rels)):
+            ok, err = jobs.undo_replace(self.jid)
+        self.assertTrue(ok, err)
+        self.assertEqual(avisos, [["Peliculas/Peli.mkv"]])
+        shutil.rmtree(os.path.join(LIB, jobs.ORIGINALS_NAME), ignore_errors=True)
+
     def test_no_sustituye_sin_verificacion(self):
         self.conn.execute("UPDATE jobs SET verify_ok = 0 WHERE id = ?", (self.jid,))
         self.conn.commit()
@@ -794,6 +819,76 @@ class TestPlex(Base):
         settings.update({"plex_url": "http://plex:32400", "plex_token": "t"})
         with mock.patch("urllib.request.urlopen", side_effect=OSError("caído")):
             self.assertIsNone(jobs.plex_sessions())
+
+
+class TestRefrescoMultimedia(Base):
+    """Tras sustituir se pide a Jellyfin/Plex que reescaneen solo esa carpeta."""
+
+    def respuestas(self, *cuerpos):
+        import io
+        lista = []
+        for c in cuerpos:
+            b = io.BytesIO(json.dumps(c).encode())
+            b.__enter__ = lambda *a, b=b: b
+            b.__exit__ = lambda *a: False
+            lista.append(b)
+        return mock.patch("urllib.request.urlopen", side_effect=lista)
+
+    def test_sin_configurar_no_hace_nada(self):
+        with mock.patch("urllib.request.urlopen") as m:
+            res = jobs.media_refresh(["Peliculas/a.mkv"])
+        self.assertEqual(res, {"jellyfin": (None, "sin API"), "plex": (None, "sin API")})
+        m.assert_not_called()
+
+    def test_desactivado_no_hace_nada(self):
+        settings.update({"media_refresh": False, "jellyfin_url": "http://jf", "jellyfin_key": "k"})
+        with mock.patch("urllib.request.urlopen") as m:
+            self.assertEqual(jobs.media_refresh(["Peliculas/a.mkv"]), {})
+        m.assert_not_called()
+
+    def test_jellyfin_recibe_la_carpeta_con_su_ruta(self):
+        settings.update({"jellyfin_url": "http://jf:8096", "jellyfin_key": "k",
+                         "jellyfin_path": "/data/media/"})
+        with self.respuestas({}) as m:
+            ok, detalle = jobs.jellyfin_refresh(["Peliculas/2001/a.mkv", "Peliculas/2001/b.mkv"])
+        self.assertTrue(ok, detalle)
+        req = m.call_args[0][0]
+        self.assertEqual(req.full_url, "http://jf:8096/Library/Media/Updated")
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(json.loads(req.data),
+                         {"Updates": [{"Path": "/data/media/Peliculas/2001", "UpdateType": "Modified"}]})
+
+    def test_sin_ruta_propia_usa_la_de_aqui(self):
+        self.assertEqual(jobs._media_dir("", "Peliculas/a.mkv"), f"{LIB}/Peliculas")
+        self.assertEqual(jobs._media_dir("/x", "a.mkv"), "/x")
+
+    def test_plex_escanea_la_carpeta_en_su_seccion(self):
+        settings.update({"plex_url": "http://plex:32400", "plex_token": "t",
+                         "plex_path": "/media"})
+        secciones = {"MediaContainer": {"Directory": [
+            {"key": "1", "Location": [{"path": "/media/Series"}]},
+            {"key": "2", "Location": [{"path": "/media/Peliculas"}]},
+        ]}}
+        with self.respuestas(secciones, {}) as m:
+            ok, detalle = jobs.plex_refresh(["Peliculas/Dune (2021)/Dune.mkv"])
+        self.assertTrue(ok, detalle)
+        url = m.call_args_list[1][0][0].full_url
+        self.assertEqual(url, "http://plex:32400/library/sections/2/refresh"
+                              "?path=%2Fmedia%2FPeliculas%2FDune+%282021%29")
+
+    def test_plex_sin_seccion_lo_dice(self):
+        settings.update({"plex_url": "http://plex:32400", "plex_token": "t", "plex_path": "/otra"})
+        secciones = {"MediaContainer": {"Directory": [{"key": "1", "Location": [{"path": "/media"}]}]}}
+        with self.respuestas(secciones):
+            ok, detalle = jobs.plex_refresh(["Peliculas/a.mkv"])
+        self.assertFalse(ok)
+        self.assertIn("ninguna sección", detalle)
+
+    def test_un_servidor_caido_no_rompe_nada(self):
+        settings.update({"jellyfin_url": "http://jf", "jellyfin_key": "k"})
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("caído")):
+            res = jobs.media_refresh(["Peliculas/a.mkv"])
+        self.assertFalse(res["jellyfin"][0])
 
 
 class TestPausaJellyfinRemota(Base):

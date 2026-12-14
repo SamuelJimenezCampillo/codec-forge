@@ -459,6 +459,8 @@ cola conservan el comando con el que se crearon.
 | `FILE_UID` / `FILE_GID` | `0` | Dueño de los ficheros generados |
 | `JELLYFIN_URL` / `JELLYFIN_API_KEY` | — | API para pausar si Jellyfin transcodifica |
 | `PLEX_URL` / `PLEX_TOKEN` | — | API para pausar si Plex transcodifica (`X-Plex-Token`) |
+| `MEDIA_REFRESH` | `1` | Tras sustituir o deshacer, pide a Jellyfin/Plex que reescaneen esa carpeta |
+| `JELLYFIN_LIBRARY_PATH` / `PLEX_LIBRARY_PATH` | — | Carpeta de la biblioteca tal y como la ve cada servidor, si la monta en otra ruta. Vacío = la misma que aquí |
 | `PAUSE_NODES` | — | Máquinas que se pausan al transcodificar Jellyfin/Plex, separadas por comas (`local` = este servidor). Vacío = todas |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Avisos de conversiones |
 | `PUBLIC_URL` | — | Base para los enlaces de los avisos |
@@ -582,6 +584,15 @@ Solo aparece en trabajos **terminados y verificados**. Al pulsarlo:
 Nada se sustituye automáticamente: es siempre un clic tuyo con confirmación.
 También se puede hacer desde el móvil con el comando `/sustituir` del bot (ver
 «Bot de Telegram»), con el mismo paso de confirmación.
+
+**Jellyfin y Plex se enteran solos.** Si están configurados (Ajustes →
+Jellyfin / Plex), al terminar la sustitución (o al deshacerla) se les pide que
+reescaneen solo la carpeta de ese fichero: Jellyfin con `/Library/Media/Updated`
+y Plex con un escaneo parcial de su sección. Así el fichero nuevo aparece al
+momento en vez de esperar al escaneo programado. Si el contenedor de Jellyfin o
+Plex monta la biblioteca en otra ruta (p. ej. `/data/media` en vez de
+`/media`), indícala en *Biblioteca vista por Jellyfin/Plex*. Se puede
+desactivar con la casilla o con `MEDIA_REFRESH=0`.
 
 ### Sustituir varios a la vez <a id="sustituir-varios-a-la-vez"></a>
 

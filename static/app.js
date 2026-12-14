@@ -1862,6 +1862,19 @@ function renderSettings() {
           <div class="dim small">${L("X-Plex-Token. No se envía al navegador. Déjalo vacío para no cambiarlo.", "X-Plex-Token. Never sent to the browser. Leave empty to keep it.")}</div>
         </div>
       </div>
+      ${check("setmrefresh", st.media_refresh, L("Avisar a Jellyfin/Plex al sustituir un original (reescanean esa carpeta)", "Tell Jellyfin/Plex when an original is replaced (they rescan that folder)"))}
+      <div class="setrow">
+        <label for="setjfpath">${L("Biblioteca vista por Jellyfin", "Library as seen by Jellyfin")}</label>
+        <div><input id="setjfpath" type="text" placeholder="${esc((state.system && state.system.library_root) || "/media")}" value="${esc(st.jellyfin_path || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setpxpath">${L("Biblioteca vista por Plex", "Library as seen by Plex")}</label>
+        <div>
+          <input id="setpxpath" type="text" placeholder="${esc((state.system && state.system.library_root) || "/media")}" value="${esc(st.plex_path || "")}">
+          <div class="dim small">${L("La carpeta de la biblioteca tal y como la ve cada servidor, si su contenedor la monta en otra ruta (p. ej. /data/media). Vacío = la misma que aquí.",
+                                     "The library folder as each server sees it, if its container mounts it elsewhere (e.g. /data/media). Empty = same as here.")}</div>
+        </div>
+      </div>
       ${check("setjfpause", st.jellyfin_pause, L("Pausar si Jellyfin o Plex transcodifican", "Pause when Jellyfin or Plex transcode"))}
       ${check("setjfaudio", st.jellyfin_pause_audio, L("Pausar también si solo transcodifica audio", "Also pause for audio-only transcoding"))}
       <div class="setrow">
@@ -2172,6 +2185,9 @@ $("#settingssave").addEventListener("click", async () => {
     jellyfin_pause_audio: $("#setjfaudio").checked,
     jellyfin_action: $("#setjfaction").value,
     plex_url: $("#setpxurl").value,
+    media_refresh: $("#setmrefresh").checked,
+    jellyfin_path: $("#setjfpath").value.trim(),
+    plex_path: $("#setpxpath").value.trim(),
     pause_nodes: [...document.querySelectorAll("#setpausenodes [data-pausenode]")]
       .filter((el) => el.checked).map((el) => el.dataset.pausenode).join(","),
     scan_interval_hours: Number($("#setscan").value || 0),

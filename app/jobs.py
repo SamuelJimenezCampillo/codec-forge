@@ -282,6 +282,94 @@ def plex_sessions():
     return out
 
 
+def _media_dir(root, rel):
+    """Carpeta del fichero tal y como la ve Jellyfin/Plex (su ruta de la biblioteca)."""
+    base = (root or LIBRARY_ROOT).rstrip("/")
+    d = os.path.dirname(rel.strip("/"))
+    return f"{base}/{d}" if d else base
+
+
+def jellyfin_refresh(rels):
+    """Pide a Jellyfin que revise las carpetas de esos ficheros. (ok, detalle)."""
+    url, key = jf_url(), jf_key()
+    if not (url and key):
+        return None, "sin API"
+    dirs = sorted({_media_dir(cfg.get("jellyfin_path"), r) for r in rels})
+    body = json.dumps({"Updates": [{"Path": d, "UpdateType": "Modified"} for d in dirs]}).encode()
+    try:
+        req = urllib.request.Request(
+            f"{url}/Library/Media/Updated", data=body, method="POST",
+            headers={"Authorization": f'MediaBrowser Token="{key}"',
+                     "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10):
+            pass
+    except Exception as e:  # noqa: BLE001
+        return False, f"{type(e).__name__}: {e}"
+    return True, ", ".join(dirs)
+
+
+def plex_refresh(rels):
+    """Pide a Plex un escaneo parcial de esas carpetas en su sección. (ok, detalle)."""
+    url, token = px_url(), px_token()
+    if not (url and token):
+        return None, "sin API"
+    hdr = {"X-Plex-Token": token, "Accept": "application/json"}
+    try:
+        req = urllib.request.Request(f"{url}/library/sections", headers=hdr)
+        with urllib.request.urlopen(req, timeout=10) as fh:
+            data = json.loads(fh.read() or b"{}")
+    except Exception as e:  # noqa: BLE001
+        return False, f"{type(e).__name__}: {e}"
+    secciones = []
+    for d in ((data.get("MediaContainer") or {}).get("Directory") or []):
+        for loc in d.get("Location") or []:
+            secciones.append((str(d.get("key")), (loc.get("path") or "").rstrip("/")))
+    hechas, fallos = [], []
+    for carpeta in sorted({_media_dir(cfg.get("plex_path"), r) for r in rels}):
+        # la sección cuya carpeta contiene el fichero (la más concreta si hay varias)
+        cand = [(k, loc) for k, loc in secciones
+                if loc and (carpeta == loc or carpeta.startswith(loc + "/"))]
+        if not cand:
+            fallos.append(f"{carpeta}: ninguna sección de Plex la contiene")
+            continue
+        key = max(cand, key=lambda c: len(c[1]))[0]
+        q = urllib.parse.urlencode({"path": carpeta})
+        try:
+            req = urllib.request.Request(f"{url}/library/sections/{key}/refresh?{q}", headers=hdr)
+            with urllib.request.urlopen(req, timeout=10):
+                pass
+            hechas.append(carpeta)
+        except Exception as e:  # noqa: BLE001
+            fallos.append(f"{carpeta}: {type(e).__name__}: {e}")
+    if fallos:
+        return False, "; ".join(fallos)
+    return True, ", ".join(hechas)
+
+
+def media_refresh(rels):
+    """Avisa a Jellyfin y Plex de que esos ficheros han cambiado (tras sustituir o deshacer).
+
+    Sin esto el fichero nuevo no aparece hasta su siguiente escaneo programado (y
+    mientras tanto el viejo, que ya no existe, da error al reproducirlo).
+    Devuelve {"jellyfin": (ok, detalle), "plex": (ok, detalle)}; None = no configurado.
+    """
+    rels = [r for r in (rels or []) if r]
+    if not rels or not cfg.get("media_refresh"):
+        return {}
+    res = {"jellyfin": jellyfin_refresh(rels), "plex": plex_refresh(rels)}
+    for servidor, (ok, detalle) in res.items():
+        if ok is not None:
+            print(f"[refresh] {servidor}: {'ok' if ok else 'error'} — {detalle}", flush=True)
+    return res
+
+
+def _media_refresh_async(rels):
+    """media_refresh en segundo plano: un servidor lento no debe frenar la sustitución."""
+    if rels and cfg.get("media_refresh") and ((jf_url() and jf_key()) or (px_url() and px_token())):
+        threading.Thread(target=media_refresh, args=(list(rels),), daemon=True,
+                         name="codec-forge-refresh").start()
+
+
 def _heavy_reason(sessions):
     """(transcodificando, motivo) de una lista de sesiones de Jellyfin o Plex."""
     heavy = [s for s in sessions
@@ -3320,6 +3408,7 @@ def status():
             "jellyfin_api": bool(jf_url() and jf_key()),
             "plex_api": bool(px_url() and px_token()),
             "media_names": media_names(),
+            "library_root": LIBRARY_ROOT,      # ejemplo en Ajustes → rutas de Jellyfin/Plex
             "pause_nodes": pause_nodes(),
             "keep_originals": keep_originals(),
             # solo si hay bot Y chat: nunca el token, que no salga al navegador
@@ -3725,6 +3814,7 @@ def replace_many(ids):
 def _do_replace_batch(items):
     notify_each = len(items) == 1
     ok_n = fail_n = 0
+    cambiados = []                 # rutas relativas sustituidas: se avisa a Jellyfin/Plex
     try:
         for n, item in enumerate(items, start=1):
             job = item["job"]
@@ -3756,6 +3846,8 @@ def _do_replace_batch(items):
                             {"id": job["id"], "name": job["name"], "error": err})
             ok_n += 1 if ok else 0
             fail_n += 0 if ok else 1
+            if ok:
+                cambiados.append(job.get("rel") or job["path"][len(LIBRARY_ROOT) + 1:])
         if not notify_each:
             notify_event("replace", _T(f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
                                        + (f", {fail_n} con error" if fail_n else ""),
@@ -3767,6 +3859,7 @@ def _do_replace_batch(items):
             scanner.scan(force=False)
         except Exception:  # noqa: BLE001
             pass
+        _media_refresh_async(cambiados)
 
 
 def _replace_one(item, notify_item=True):
@@ -3903,6 +3996,7 @@ def undo_replace(job_id):
         conn.close()
         return False, f"{type(e).__name__}: {e}"
     _update(conn, job_id, replaced=0, replaced_at=None, message="sustitución deshecha")
+    _media_refresh_async([rel])
     conn.commit()
     conn.close()
     # la biblioteca cambió (vuelve el original y desaparece el .mkv): sin esto

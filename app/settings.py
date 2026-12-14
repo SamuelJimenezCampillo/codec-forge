@@ -53,6 +53,12 @@ DEFAULTS = {
     # Plex: misma pausa que Jellyfin (usa las mismas casillas de arriba)
     "plex_url": os.environ.get("PLEX_URL", ""),
     "plex_token": os.environ.get("PLEX_TOKEN", ""),
+    # tras sustituir (o deshacer) se avisa a Jellyfin/Plex para que reescaneen
+    # esa carpeta. Las rutas son la carpeta de la biblioteca tal y como la ve
+    # cada servidor (su montaje puede ser otro); vacío = la misma que aquí
+    "media_refresh": os.environ.get("MEDIA_REFRESH", "1") == "1",
+    "jellyfin_path": os.environ.get("JELLYFIN_LIBRARY_PATH", ""),
+    "plex_path": os.environ.get("PLEX_LIBRARY_PATH", ""),
     # máquinas que se pausan al transcodificar Jellyfin/Plex, separadas por
     # comas ("local" = este servidor). Vacío = todas
     "pause_nodes": os.environ.get("PAUSE_NODES", ""),
