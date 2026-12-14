@@ -1,5 +1,45 @@
 # Cambios
 
+## 1.4.2 — 2026-12-14
+
+Revisión a fondo de dgongut (PR #13: pérdida de datos, agentes, acciones en
+bloque, Ajustes que avisan y avisos agrupados) y el visto de Jellyfin al
+sustituir (PR #12).
+
+- **Sustituir en lote**: dos trabajos del mismo fichero ya no pueden pisarse el
+  original; `_Originales` no se sobrescribe nunca. El lote se puede parar, y
+  «Deshacer» en bloque va en segundo plano con su barra.
+- **Escaneo**: con la biblioteca sin montar o vacía no se borra la caché; una
+  carpeta de primer nivel vacía o ilegible se conserva. El rescaneo periódico
+  ya no depende de «Escanear al arrancar».
+- **Agentes v6**: perfiles por `/api/worker/presets` (con el token del agente),
+  entrega del resultado con reintentos (hasta media hora), cierre en servidor
+  en segundo plano (`jobs.finish_rc`) que se retoma al arrancar, trabajos de
+  máquinas caídas o reiniciadas que vuelven a la cola (tope de 3 cortes), y
+  hasta 16 conversiones a la vez. El servidor no da por muertos a los agentes
+  en los primeros minutos tras arrancar.
+- **Varias conversiones también en este servidor** (`worker_slots` admite
+  `local=N`); cada una con su estado, su pausa y su cancelación.
+- **Cola**: «Seleccionar todo» marca todo el filtro (no solo lo cargado) y la
+  barra hace lo mismo que cada tarjeta (cancelar, reintentar, pausar, reanudar,
+  analizar calidad, deshacer, mover de máquina, ↑/↓ en bloque); chip
+  «Pausados»; «Reanudar cola» reanuda también lo pausado a mano; reintentar los
+  «a revisar» borra la conversión mala; lo encolado dice qué no encola y por qué.
+- **Web**: el sondeo se recupera de un fallo de red; la cola no lleva logs ni
+  comandos salvo los abiertos; confirmaciones antes de cancelar en marcha;
+  arreglos de tablet y del creador de perfiles.
+- **Ajustes**: avisan de lo que se descartó o ajustó (nombres de campo, no un
+  «guardado» a secas); cambiar el usuario sin contraseña da 400; tope de
+  conversiones a la vez hasta 16; botón «Quitar» para claves y tokens.
+- **Telegram**: los 3 primeros avisos de cada tipo salen como siempre y el
+  resto se agrupa en un resumen cada 10 min (`notify_group_minutes`, 0 = como
+  antes); aviso con el balance cuando la cola se vacía; reintento con 429.
+- **Visto de Jellyfin** (PR #12): al sustituir con cambio de extensión (`.avi` o
+  `.mp4` → `.mkv`) Jellyfin crea otro ítem; Codec Forge apunta antes el estado
+  de todos los usuarios (visto, contador, posición, favorito) y lo devuelve al
+  ítem nuevo por la API.
+- 361 pruebas; la CI las pasa sin root y sin `/data`.
+
 ## 1.4.1 — 2026-12-14
 
 Cola con todos los números y por páginas, pausa general, progreso al comprobar
