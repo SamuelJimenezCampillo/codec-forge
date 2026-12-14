@@ -18,9 +18,22 @@ class TestComando(unittest.TestCase):
         self.assertEqual(out[0], "HandBrakeCLI")
         self.assertEqual(len(out), len(CMD))
 
-    def test_no_cambia_nada_si_no_hay_perfiles(self):
-        with mock.patch.object(worker, "fetch_presets", return_value=None):
-            self.assertEqual(worker.local_cmd(list(CMD)), CMD)
+    def test_sin_perfiles_no_se_arranca_el_trabajo(self):
+        # antes se lanzaba con la ruta del servidor y fallaba toda la cola
+        with mock.patch.object(worker, "fetch_presets", return_value=None), \
+             mock.patch.object(worker, "PRESETS_LOCAL", "/tmp/no-existe-presets.json"):
+            with self.assertRaises(worker.PresetsError):
+                worker.local_cmd(list(CMD))
+            # un comando sin fichero de perfiles no lo necesita
+            self.assertEqual(worker.local_cmd(["HandBrakeCLI", "-i", "a"]), ["HandBrakeCLI", "-i", "a"])
+
+    def test_sin_conexion_valen_los_perfiles_de_la_ultima_descarga(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".json") as fh, \
+             mock.patch.object(worker, "fetch_presets", return_value=None), \
+             mock.patch.object(worker, "PRESETS_LOCAL", fh.name):
+            out = worker.local_cmd(list(CMD))
+        self.assertEqual(out[out.index("--preset-import-file") + 1], fh.name)
 
     def test_solo_la_opcion_del_perfil(self):
         cmd = ["HandBrakeCLI", "--preset-import-file", "viejo.json", "-i", "a",
@@ -223,6 +236,71 @@ class TestPararElContenedor(unittest.TestCase):
         self.assertIsNotNone(proc.returncode)
         self.assertEqual(avisado, [1])              # el hilo terminó antes de salir
         self.assertTrue(worker.STOPPING["on"])
+
+
+class TestEntregaYPerfiles(unittest.TestCase):
+    def test_la_entrega_insiste_hasta_que_el_servidor_contesta(self):
+        intentos = []
+
+        def post(path, payload, timeout=30):
+            intentos.append(timeout)
+            if len(intentos) < 4:
+                raise OSError("servidor reiniciándose")
+            return {"ok": True}
+        with mock.patch.object(worker, "post", side_effect=post), \
+             mock.patch.object(worker.time, "sleep"):
+            self.assertTrue(worker.deliver(7, 0, "log"))
+        self.assertEqual(len(intentos), 4)
+
+    def test_si_el_trabajo_ya_no_existe_no_insiste(self):
+        import io
+        import urllib.error
+        err = urllib.error.HTTPError("u", 404, "no", {}, io.BytesIO(b"{}"))
+        with mock.patch.object(worker, "post", side_effect=err) as p, \
+             mock.patch.object(worker.time, "sleep"):
+            self.assertFalse(worker.deliver(7, 0, "log"))
+        self.assertEqual(p.call_count, 1)
+
+    def test_los_perfiles_se_piden_por_la_ruta_de_agentes_y_luego_por_la_antigua(self):
+        import io
+        import tempfile
+        pedidas = []
+
+        def urlopen(req, timeout=0):
+            pedidas.append((req.full_url, req.headers))
+            if req.full_url.endswith("/api/worker/presets"):
+                raise OSError("404")                      # servidor antiguo
+            return io.BytesIO(b'{"PresetList": []}')
+        d = tempfile.mkdtemp()
+        with mock.patch.object(worker, "SERVER", "http://srv"), \
+             mock.patch.object(worker, "TOKEN", "secreto"), \
+             mock.patch.object(worker, "PRESETS_LOCAL", os.path.join(d, "p.json")), \
+             mock.patch("urllib.request.urlopen", side_effect=urlopen):
+            self.assertEqual(worker.fetch_presets(), os.path.join(d, "p.json"))
+        self.assertEqual([u for u, _h in pedidas],
+                         ["http://srv/api/worker/presets", "http://srv/api/presets/file"])
+        self.assertIn("secreto", str(pedidas[0][1]))      # con el token de agente
+
+    def test_una_pagina_de_login_no_vale_como_perfiles(self):
+        import io
+        import tempfile
+        d = tempfile.mkdtemp()
+        with mock.patch.object(worker, "SERVER", "http://srv"), \
+             mock.patch.object(worker, "PRESETS_LOCAL", os.path.join(d, "p.json")), \
+             mock.patch("urllib.request.urlopen", side_effect=lambda r, timeout=0: io.BytesIO(b"<html>login</html>")):
+            self.assertIsNone(worker.fetch_presets())
+        self.assertFalse(os.path.exists(os.path.join(d, "p.json")))
+
+    def test_sin_perfiles_el_trabajo_vuelve_a_la_cola(self):
+        worker.RUNNING.add(9)
+        enviados = []
+        with mock.patch.object(worker, "run_job", side_effect=worker.PresetsError("x")), \
+             mock.patch.object(worker, "post", side_effect=lambda p, d, timeout=30: enviados.append((p, d))), \
+             mock.patch.object(worker.time, "sleep"):
+            worker._run_slot({"job_id": 9})
+        self.assertEqual(enviados[0][0], "/api/worker/9/finish")
+        self.assertTrue(enviados[0][1]["requeue"])
+        self.assertEqual(worker.running_ids(), [])
 
 
 if __name__ == "__main__":

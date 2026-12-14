@@ -38,7 +38,9 @@ PRESETS_LOCAL = os.environ.get("PRESETS_FILE", "/data/presets.json")
 # dueño de la salida (igual que en el servidor) para que Jellyfin pueda leerla
 FILE_UID = int(os.environ.get("FILE_UID", "0") or 0)
 FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
-VERSION = "5"          # 3: codificadores; 4: varios a la vez; 5: reencola al pararse
+# 3: codificadores; 4: varios a la vez; 5: reencola al pararse; 6: hasta 16 a
+# la vez, perfiles por la ruta de agentes y entrega del resultado con reintentos
+VERSION = "6"
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 
@@ -78,24 +80,52 @@ def get(path, params=None, timeout=30):
         return json.loads(r.read().decode("utf-8") or "{}")
 
 
+class PresetsError(Exception):
+    """No hay perfiles con los que convertir: el trabajo no se arranca."""
+
+
 def fetch_presets():
-    """Descarga el presets.json efectivo del servidor (incluye importados)."""
+    """Descarga el presets.json efectivo del servidor (incluye importados).
+
+    Por la ruta de los agentes (con su token): la de la web exige sesión
+    cuando el acceso con contraseña está activado. Si el servidor es antiguo
+    y no la tiene, se prueba la de siempre. Devuelve la ruta local o None.
+    """
+    os.makedirs(os.path.dirname(PRESETS_LOCAL) or ".", exist_ok=True)
+    tmp = "%s.%d.tmp" % (PRESETS_LOCAL, threading.get_ident())
+    error = None
+    for ruta in ("/api/worker/presets", "/api/presets/file"):
+        try:
+            req = urllib.request.Request(SERVER + ruta, headers=_headers())
+            with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as fh:
+                shutil.copyfileobj(r, fh)
+            with open(tmp, "rb") as fh:
+                json.load(fh)                    # una página de login no vale
+            os.replace(tmp, PRESETS_LOCAL)
+            return PRESETS_LOCAL
+        except Exception as e:  # noqa: BLE001
+            error = e
     try:
-        os.makedirs(os.path.dirname(PRESETS_LOCAL) or ".", exist_ok=True)
-        tmp = "%s.%d.tmp" % (PRESETS_LOCAL, threading.get_ident())
-        with urllib.request.urlopen(SERVER + "/api/presets/file", timeout=60) as r, \
-                open(tmp, "wb") as fh:
-            shutil.copyfileobj(r, fh)
-        os.replace(tmp, PRESETS_LOCAL)
-        return PRESETS_LOCAL
-    except Exception as e:  # noqa: BLE001
-        log("no pude descargar los perfiles:", e)
-        return None
+        os.remove(tmp)
+    except OSError:
+        pass
+    log("no pude descargar los perfiles:", error)
+    return None
 
 
 def local_cmd(cmd):
     """Cambia la ruta del fichero de perfiles por la local del contenedor."""
+    lleva = "--preset-import-file" in cmd
     local = fetch_presets()
+    if not local and lleva:
+        if os.path.exists(PRESETS_LOCAL):
+            # sin conexión un momento: valen los de la última descarga
+            log("uso los perfiles de la última descarga")
+            local = PRESETS_LOCAL
+        else:
+            # sin perfiles el comando falla seguro (y con él, en segundos,
+            # toda la cola de esta máquina): mejor no arrancarlo
+            raise PresetsError("no pude descargar los perfiles del servidor")
     if not local:
         return cmd
     out, skip = [], False
@@ -349,6 +379,21 @@ def run_job(job):
         if proc.poll() is not None:
             rc = proc.returncode if proc.returncode is not None else -1
             break
+        # mientras HandBrake no escribe progreso (el escaneo inicial, el
+        # multiplexado final, un cuelgue) también se pregunta al servidor: si
+        # no, «Cancelar» y «Pausar» no llegaban hasta la siguiente línea
+        if time.time() - last_post > 10:
+            last_post = time.time()
+            try:
+                ans = post("/api/worker/%d/progress" % jid, {"worker": NAME}, timeout=15)
+                if ans.get("cancel"):
+                    log("cancelado por el servidor")
+                    kill()
+                elif ans.get("pause") and suspend(signal.SIGSTOP):
+                    paused = True
+                    log("pausado por el servidor")
+            except Exception:  # noqa: BLE001
+                pass
         time.sleep(0.5)
 
     if FILE_UID and job.get("out_path"):
@@ -385,12 +430,36 @@ def run_job(job):
             tail = "".join(fh.readlines()[-30:])
     except OSError:
         pass
-    try:
-        post("/api/worker/%d/finish" % jid,
-             {"worker": NAME, "rc": rc, "log": tail}, timeout=60)
-        log("trabajo %d terminado (código %s)" % (jid, rc))
-    except Exception as e:  # noqa: BLE001
-        log("no pude entregar el resultado del trabajo %d: %s" % (jid, e))
+    deliver(jid, rc, tail)
+
+
+FINISH_TRIES = 120          # × 15 s = media hora de servidor caído
+
+
+def deliver(jid, rc, tail, wait=15):
+    """Entrega el resultado al servidor, insistiendo: si justo se está
+    actualizando (o tarda en verificar por NFS), una conversión de horas no
+    puede perderse por un único intento. Mientras tanto el trabajo sigue en
+    los latidos, así que el servidor no lo da por perdido."""
+    for intento in range(FINISH_TRIES):
+        try:
+            post("/api/worker/%d/finish" % jid,
+                 {"worker": NAME, "rc": rc, "log": tail}, timeout=300)
+            log("trabajo %d terminado (código %s)" % (jid, rc))
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code == 404:                    # el trabajo ya no existe: nada que entregar
+                log("el trabajo %d ya no está en el servidor" % jid)
+                return False
+            log("no pude entregar el resultado del trabajo %d (%s); reintento" % (jid, e))
+        except Exception as e:  # noqa: BLE001
+            if intento == 0:
+                log("no pude entregar el resultado del trabajo %d (%s); reintento" % (jid, e))
+        if STOPPING["on"]:
+            break
+        time.sleep(wait)
+    log("no pude entregar el resultado del trabajo %d" % jid)
+    return False
 
 
 def _hard_kill(pid):
@@ -480,9 +549,26 @@ def do_tasks():
             post("/api/worker/%d/ssim" % jid, {"worker": NAME, "ssim": val})
             log("calidad del trabajo %d: SSIM %.4f" % (jid, val))
         except Exception as e:  # noqa: BLE001
-            post("/api/worker/%d/ssim" % jid,
-                 {"worker": NAME, "error": "%s: %s" % (type(e).__name__, e)})
             log("no pude analizar el trabajo %d: %s" % (jid, e))
+            try:
+                post("/api/worker/%d/ssim" % jid,
+                     {"worker": NAME, "error": "%s: %s" % (type(e).__name__, e)})
+            except Exception:  # noqa: BLE001
+                return                           # sin servidor: en otra vuelta
+
+
+TASKS = {"thread": None}
+
+
+def tasks_in_background():
+    """Con varias conversiones a la vez la máquina no queda libre nunca
+    mientras haya cola: el análisis de calidad va en su hilo, de uno en uno."""
+    t = TASKS["thread"]
+    if t is not None and t.is_alive():
+        return
+    t = threading.Thread(target=do_tasks, daemon=True, name="calidad")
+    TASKS["thread"] = t
+    t.start()
 
 
 def library_ready():
@@ -541,8 +627,11 @@ def main():
         if STOPPING["on"]:
             time.sleep(1)
             continue
-        # el análisis de calidad, solo con la máquina libre (como antes)
-        if not running_ids():
+        # el análisis de calidad: con un hueco, entre trabajo y trabajo (como
+        # siempre); con varios, en su hilo, porque si no esperaría a vaciar la cola
+        if SLOTS["n"] > 1:
+            tasks_in_background()
+        elif not running_ids():
             do_tasks()
         if len(running_ids()) >= SLOTS["n"]:
             time.sleep(2)
@@ -571,6 +660,17 @@ def main():
 def _run_slot(job):
     try:
         run_job(job)
+    except PresetsError as e:
+        # no es culpa del trabajo: se devuelve a la cola y se espera antes de
+        # pedir otro, para no tumbar la cola entera en segundos
+        log("trabajo %s: %s; lo devuelvo a la cola" % (job.get("job_id"), e))
+        try:
+            post("/api/worker/%s/finish" % job.get("job_id"),
+                 {"worker": NAME, "rc": -1, "requeue": True,
+                  "log": "sin perfiles: %s" % e})
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(60)
     except ValueError as e:            # comando rechazado
         log("trabajo %s rechazado: %s" % (job.get("job_id"), e))
         try:
@@ -580,6 +680,11 @@ def _run_slot(job):
             pass
     except Exception as e:  # noqa: BLE001
         log("trabajo %s: fallo inesperado: %s" % (job.get("job_id"), e))
+        try:                             # que no se quede «convirtiendo» para siempre
+            post("/api/worker/%s/finish" % job.get("job_id"),
+                 {"worker": NAME, "rc": -1, "log": "fallo del agente: %s" % e})
+        except Exception:  # noqa: BLE001
+            pass
     finally:
         with RUNNING_LOCK:
             RUNNING.discard(job.get("job_id"))

@@ -1988,7 +1988,7 @@ class TestVariasALaVez(Base):
         muerto = self.add_job("b.mkv", status="running", worker="nas", started=viejo)
         jobs.touch_worker("nas", version="4", job_ids=[vivo])
         self.assertEqual(self.job(vivo)["status"], "running")
-        self.assertEqual(self.job(muerto)["status"], "error")
+        self.assertEqual(self.job(muerto)["status"], "queued")       # vuelve a la cola
         self.assertIn("se reinició", self.job(muerto)["message"])
 
     def test_agente_antiguo_sigue_igual(self):
@@ -1997,7 +1997,7 @@ class TestVariasALaVez(Base):
         jobs.touch_worker("nas", version="3", job_id=jid, reports_jobs=True)
         self.assertEqual(self.job(jid)["status"], "running")
         jobs.touch_worker("nas", version="3", job_id=None, reports_jobs=True)
-        self.assertEqual(self.job(jid)["status"], "error")
+        self.assertEqual(self.job(jid)["status"], "queued")
 
     def test_la_api_dice_cuantos_huecos_tiene(self):
         from fastapi.testclient import TestClient
@@ -2588,6 +2588,59 @@ class TestEscaneoSinMontaje(Base):
         self.meter(f"{base}/HDD/Peliculas/borrado.mkv")
         self.escanear(base)
         self.assertEqual(self.filas(), {f"{base}/SSD/Series/x.mkv", f"{base}/HDD/Peliculas/sigue.mkv"})
+
+
+class TestAgentesRobustos(Base):
+    """Reinicios del servidor, contraseña activada y entregas repetidas."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM workers")
+        self.conn.commit()
+
+    def test_los_perfiles_de_los_agentes_no_piden_sesion(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        from app import auth
+        settings.update({"auth_enabled": True})
+        settings.update(auth.set_password("yo", "clave1234"))
+        c = TestClient(app)
+        self.assertEqual(c.get("/api/presets/file").status_code, 401)     # la de la web, sí
+        r = c.get("/api/worker/presets")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("PresetList", r.text)
+
+    def test_recien_arrancado_no_se_da_a_nadie_por_muerto(self):
+        jobs.touch_worker("nas")
+        self.conn.execute("UPDATE workers SET last_seen = ? WHERE name='nas'", (time.time() - 3600,))
+        self.conn.commit()
+        jid = self.add_job("a.mkv", status="running", worker="nas", started=time.time() - 4000)
+        jobs._reap_stale(now=jobs._BOOT + 100)             # el servidor acaba de volver
+        self.assertEqual(self.job(jid)["status"], "running")
+        jobs._reap_stale(now=jobs._BOOT + 10000)           # ya ha tenido tiempo de dar señales
+        self.assertEqual(self.job(jid)["status"], "queued")
+        self.assertIn("dejó de responder", self.job(jid)["message"])
+
+    def test_entrega_repetida_no_cierra_dos_veces(self):
+        jid = self.add_job("a.mkv", status="running", worker="nas")
+        cierres = []
+        with mock.patch.object(jobs, "_close_job",
+                               side_effect=lambda conn, job, *a, **k: (
+                                   cierres.append(job["id"]),
+                                   jobs._update(conn, job["id"], status="done"))), \
+             mock.patch.object(jobs, "_wait_for_output"):
+            self.assertEqual(jobs.worker_finish(jid, 0), (True, None))
+            self.assertEqual(jobs.worker_finish(jid, 0), (True, None))    # el agente reintenta
+        self.assertEqual(cierres, [jid])
+
+    def test_tope_de_huecos_segun_la_version_del_agente(self):
+        settings.update({"worker_slots": "viejo=10\nnuevo=10"})
+        self.addCleanup(settings.update, {"worker_slots": ""})
+        jobs.touch_worker("viejo", version="5")
+        jobs.touch_worker("nuevo", version="6")
+        st = {w["name"]: w for w in jobs.workers_status()}
+        self.assertEqual((st["viejo"]["slots"], st["viejo"]["slots_set"], st["viejo"]["slots_cap"]), (8, 10, 8))
+        self.assertEqual((st["nuevo"]["slots"], st["nuevo"]["slots_cap"]), (10, 16))
 
 
 if __name__ == "__main__":

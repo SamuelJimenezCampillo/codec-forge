@@ -508,6 +508,15 @@ def presets():
     }
 
 
+@app.get("/api/worker/presets")
+def worker_presets():
+    """Los perfiles para los agentes, bajo su propia ruta: con «pedir usuario
+    y contraseña» activado, /api/presets/file exige sesión y los agentes (que
+    no tienen navegador) se quedaban sin perfiles y fallaba toda su cola."""
+    return FileResponse(jobs.presets_path(), media_type="application/json",
+                        filename="presets.json")
+
+
 @app.get("/api/presets/file")
 def presets_file():
     """El presets.json efectivo (GUI + importados), para que las máquinas

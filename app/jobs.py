@@ -146,6 +146,16 @@ def worker_slots(worker, raw=None):
     return 1
 
 
+def worker_cap(version):
+    """Cuántas a la vez admite un agente según su versión: los anteriores a
+    la 4 van de una en una; 4 y 5 tenían el tope en 8."""
+    try:
+        v = int(version or 0)
+    except (TypeError, ValueError):
+        v = 0
+    return SLOTS_MAX if v >= 6 else (8 if v >= 4 else 1)
+
+
 def price_kwh():
     try:
         return float(cfg.get("price_kwh") or 0)
@@ -1913,6 +1923,10 @@ def _watchdog_loop(interval=120, limit=600):
         # avisar fuera de la conexión: el envío a Telegram puede tardar
         for texto in avisos:
             notify_event("workers", texto)
+        # aquí también: el bucle de conversión solo lo mira entre trabajo y
+        # trabajo, y con este servidor convirtiendo algo largo un agente caído
+        # seguía «convirtiendo» durante horas
+        _reap_stale()
 
 
 def _maintenance_loop(interval=6 * 3600):
@@ -5324,20 +5338,27 @@ def touch_worker(name, host="", version="", job_id=None, reports_jobs=False, enc
         vivos = set()
     if vivos is not None:
         rows = [dict(r) for r in conn.execute(
-            "SELECT id, started, claimed_at FROM jobs WHERE status='running' AND worker = ?",
-            (name,))]
+            "SELECT * FROM jobs WHERE status='running' AND worker = ?", (name,))]
         for r in rows:
-            if r["id"] in vivos:
+            if r["id"] in vivos or r["id"] in _closing:
                 continue
             # `started` se escribe con el primer reporte de progreso: hasta
             # entonces el reloj de referencia es el claim, no cero (que daría
             # «se reinició» en el acto).
             desde = r["started"] or r.get("claimed_at") or 0
             if time.time() - desde > 90:   # margen para arrancar
-                _update(conn, r["id"], status="error", finished=time.time(),
-                        message=f"la máquina {name} se reinició y ya no lo estaba convirtiendo")
-                notify_event("error", _T(f"❌ <b>Conversión perdida</b>\n<i>{_tg(name)}</i> se reinició a mitad de un trabajo.",
-                                         f"❌ <b>Conversion lost</b>\n<i>{name}</i> restarted mid-job."))
+                # vuelve a la cola para hacerse entero (antes quedaba en error)
+                sigue = _requeue_interrupted(conn, r, _T(
+                    f"la máquina {name} se reinició a mitad", f"machine {name} restarted mid-job"),
+                    count=True)
+                notify_event("error", _T(
+                    f"🔁 <b>Conversión interrumpida</b>\n<i>{_tg(name)}</i> se reinició a mitad de "
+                    f"<i>{_tg((r.get('name') or '')[:80])}</i>."
+                    + (" Vuelve a la cola." if sigue else " Ya van varias veces: queda en error."),
+                    f"🔁 <b>Conversion interrupted</b>\n<i>{_tg(name)}</i> restarted in the middle of "
+                    f"<i>{_tg((r.get('name') or '')[:80])}</i>."
+                    + (" Back to the queue." if sigue else " Several times now: left as failed.")),
+                    {"name": r.get("name"), "why": _T("máquina reiniciada", "machine restarted")})
         conn.commit()
     conn.close()
 
@@ -5369,7 +5390,12 @@ def workers_status():
                     "online": (now - seen) < 120, "seen": seen,
                     "current": cur.get(w["name"]), "encoders": encs,
                     "running": n_running.get(w["name"], 0),
-                    "slots": worker_slots(w["name"], raw_slots)})
+                    "version": w.get("version") or "",
+                    # lo configurado y lo que ese agente puede de verdad
+                    "slots_set": worker_slots(w["name"], raw_slots),
+                    "slots_cap": worker_cap(w.get("version")),
+                    "slots": min(worker_slots(w["name"], raw_slots),
+                                 worker_cap(w.get("version")))})
     return out
 
 
@@ -5591,13 +5617,36 @@ def _wait_for_output(path, timeout=150):
     return None
 
 
+# trabajos de agentes que se están cerrando ahora (verificar puede tardar
+# minutos por NFS): el agente reintenta la entrega y no puede cerrarse dos veces
+_closing = set()
+_closing_lock = threading.Lock()
+
+
 def worker_finish(job_id, rc, log_text="", requeue=False):
+    with _closing_lock:
+        if job_id in _closing:
+            return True, None            # ya se está cerrando: entregado
+        _closing.add(job_id)
+    try:
+        return _worker_finish(job_id, rc, log_text, requeue)
+    finally:
+        with _closing_lock:
+            _closing.discard(job_id)
+
+
+def _worker_finish(job_id, rc, log_text, requeue):
     conn = db.connect()
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row:
         conn.close()
         return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
+    if job.get("status") != "running":
+        # entrega repetida (el agente no vio la respuesta de la primera) o un
+        # trabajo que ya se reencoló o canceló: nada que cerrar
+        conn.close()
+        return True, None
     if requeue and job.get("status") == "running":
         # el agente se está parando (docker stop, actualización): lo ha cortado
         # y vuelve a la cola para hacerse entero
@@ -5620,19 +5669,33 @@ def worker_finish(job_id, rc, log_text="", requeue=False):
     return True, None
 
 
-def _reap_stale(max_age=180):
-    """Trabajos en máquinas que dejaron de dar señales: a error, no colgados."""
+_BOOT = time.time()
+
+
+def _reap_stale(max_age=180, now=None):
+    """Trabajos en máquinas que dejaron de dar señales: vuelven a la cola
+    (antes quedaban en error) para hacerse enteros cuando la máquina vuelva.
+
+    Recién arrancado el servidor no se da a nadie por muerto: si estuvo caído
+    más de `max_age` (una actualización larga, un reinicio del NAS), el último
+    latido de todos los agentes es de antes de la caída aunque sigan
+    convirtiendo, y se les mataba el trabajo al volver.
+    """
+    now = now or time.time()
+    if now - _BOOT < max_age + 60:
+        return
     try:
         conn = db.connect()
         rows = [dict(r) for r in conn.execute(
-            "SELECT j.id, j.worker, w.last_seen FROM jobs j"
+            "SELECT j.*, w.last_seen AS w_seen FROM jobs j"
             " LEFT JOIN workers w ON w.name = j.worker"
             " WHERE j.status='running' AND j.worker IS NOT NULL AND j.worker != ?",
             (LOCAL_WORKER,))]
         for job in rows:
-            if time.time() - (job.get("last_seen") or 0) > max_age:
-                _update(conn, job["id"], status="error", finished=time.time(),
-                        message=f"la máquina {job['worker']} dejó de responder")
+            if now - (job.get("w_seen") or 0) > max_age:
+                _requeue_interrupted(conn, job, _T(
+                    f"la máquina {job['worker']} dejó de responder",
+                    f"machine {job['worker']} stopped responding"), count=True)
         conn.commit()
         conn.close()
     except Exception:  # noqa: BLE001
