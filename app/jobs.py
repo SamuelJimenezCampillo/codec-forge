@@ -3343,10 +3343,37 @@ def get_job(job_id):
     return dict(row) if row else None
 
 
-def list_jobs(limit=200):
+# filtros de la cola (los chips de la web): clave -> condición SQL. «review»
+# son los terminados cuya verificación no salió bien del todo (el «⚠ revisar»)
+JOB_FILTERS = {
+    "": "1",
+    "running": "status = 'running'",
+    "queued": "status = 'queued'",
+    "done": "status = 'done'",
+    "review": "status = 'done' AND COALESCE(verify_ok, 0) != 1",
+    "error": "status = 'error'",
+    "canceled": "status = 'canceled'",
+}
+
+
+def job_counts():
+    """Cuántos trabajos hay con cada filtro, contando todos (la lista se pide
+    por páginas y los chips no pueden contar solo lo cargado)."""
     conn = db.connect()
+    try:
+        sel = ", ".join(f"SUM(CASE WHEN {cond} THEN 1 ELSE 0 END) AS \"{k or 'all'}\""
+                        for k, cond in JOB_FILTERS.items())
+        row = conn.execute(f"SELECT {sel} FROM jobs WHERE COALESCE(kind,'') != 'bench'").fetchone()
+        return {k: int(row[k or "all"] or 0) for k in JOB_FILTERS}
+    finally:
+        conn.close()
+
+
+def list_jobs(limit=200, filt=""):
+    conn = db.connect()
+    cond = JOB_FILTERS.get(filt or "", "1")
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM jobs WHERE COALESCE(kind,'') != 'bench'"
+        f"SELECT * FROM jobs WHERE COALESCE(kind,'') != 'bench' AND ({cond})"
         " ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1"
         " ELSE 2 END,"
         # los encolados, en el orden en que van a salir (el mismo que usa el

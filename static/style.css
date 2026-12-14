@@ -121,6 +121,7 @@ td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .detail td{background:#0f1620;font-size:12px;color:var(--dim);padding:10px 14px}
 .detail code{color:var(--txt);word-break:break-all}
 .empty{padding:40px;text-align:center;color:var(--dim)}
+.jobsmore{padding:14px 18px 28px;text-align:center}
 .more{text-align:center;padding:16px}
 
 /* footer */

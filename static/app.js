@@ -27,6 +27,10 @@ const state = {
   checksOpen: new Set(),
   jobSel: new Set(),
   jobFilter: localStorage.getItem("jobFilter") || "",   // filtro de la cola por estado
+  // la cola se pide por páginas: se carga más al llegar al final (scroll infinito)
+  jobLimit: 200,
+  jobCounts: null,   // cuántos hay de cada filtro, contando todos (del servidor)
+  jobTotal: 0,       // cuántos hay con el filtro puesto
   view: "lib",
   jobs: [],
   system: {},
@@ -885,13 +889,27 @@ function visibleJobs() {
   return state.jobs.filter(f.test);
 }
 
+const JOB_PAGE = 200;
+
+function jobsUrl() {
+  return "/api/jobs?" + new URLSearchParams({ filter: state.jobFilter, limit: state.jobLimit });
+}
+
+// cuántos hay de cada filtro: los del servidor (todos), o los cargados si no
+// los manda (servidor antiguo)
+function jobCount(key) {
+  if (state.jobCounts && key in state.jobCounts) return state.jobCounts[key];
+  const f = JOB_FILTERS.find((x) => x.key === key) || JOB_FILTERS[0];
+  return state.jobs.filter(f.test).length;
+}
+
 function renderJobChips() {
   const el = $("#jobchips");
-  el.hidden = state.jobs.length === 0;
+  el.hidden = jobCount("") === 0;
   if (el.hidden) return;
   const cur = jobFilterDef().key;
   el.innerHTML = JOB_FILTERS.map((f) => {
-    const n = state.jobs.filter(f.test).length;
+    const n = jobCount(f.key);
     // los vacíos no estorban, salvo el que está puesto (para poder quitarlo)
     if (f.key && !n && f.key !== cur) return "";
     return `<div class="chip ${f.key ? "" : "chip-all"} ${f.key === cur ? "on" : ""}" data-jf="${f.key}">
@@ -905,8 +923,30 @@ $("#jobchips").addEventListener("click", (e) => {
   // pulsar el que ya está puesto lo quita (como en Biblioteca)
   state.jobFilter = c.dataset.jf && c.dataset.jf !== state.jobFilter ? c.dataset.jf : "";
   localStorage.setItem("jobFilter", state.jobFilter);
-  renderJobs();
+  state.jobLimit = JOB_PAGE;      // cada filtro empieza por su primera página
+  renderJobs();                   // al momento con lo cargado; luego, del servidor
+  pollJobs();
 });
+
+// scroll infinito: al asomar el final de la lista se pide la página siguiente
+function renderJobsMore(shown) {
+  const el = $("#jobsmore");
+  const total = state.jobTotal || shown;
+  el.hidden = !shown || shown >= total;
+  if (el.hidden) return;
+  el.textContent = L(`Mostrando ${shown} de ${total} · cargando más al bajar…`,
+                     `Showing ${shown} of ${total} · scroll for more…`);
+}
+
+const jobsMoreObs = new IntersectionObserver((entries) => {
+  if (!entries.some((e) => e.isIntersecting)) return;
+  if (pollJobs._more || state.view !== "queue") return;
+  if (state.jobs.length >= state.jobTotal || state.jobs.length < state.jobLimit) return;
+  pollJobs._more = true;
+  state.jobLimit += JOB_PAGE;
+  pollJobs().finally(() => { pollJobs._more = false; });
+}, { rootMargin: "600px" });
+jobsMoreObs.observe($("#jobsmore"));
 
 function renderJobs() {
   syncQueueSticky();
@@ -914,11 +954,12 @@ function renderJobs() {
   const jobs = visibleJobs();
   renderJobChips();
   $("#jobsempty").hidden = jobs.length > 0;
-  $("#jobsempty").textContent = state.jobs.length && !jobs.length
+  $("#jobsempty").textContent = jobCount("") && !jobs.length
     ? L("Ningún trabajo con este filtro.", "No jobs match this filter.")
     : t("queue.empty");
   $("#joball").hidden = jobs.length === 0;
-  const act = state.jobs.filter((j) => j.status === "running" || j.status === "queued").length;
+  renderJobsMore(jobs.length);
+  const act = jobCount("running") + jobCount("queued");
   $("#queuecount").textContent = act;
   $("#queuecount").classList.toggle("hot", act > 0);
 
@@ -1386,12 +1427,17 @@ async function pollJobs() {
       pollJobs._w = Date.now();
       loadWorkers();
     }
-    const r = await fetch("/api/jobs");
+    // si llega una respuesta vieja (otro filtro, otra página) se descarta
+    const seq = (pollJobs._seq = (pollJobs._seq || 0) + 1);
+    const r = await fetch(jobsUrl());
     const d = await r.json();
-    const prevRunning = state.jobs.some((j) => j.status === "running");
+    if (seq !== pollJobs._seq) return;
+    const prevRunning = jobCount("running") > 0;
     const hadRep = !!(state.system && state.system.replace);
     state.jobs = d.jobs || [];
     state.system = d.system || {};
+    state.jobCounts = d.counts || null;
+    state.jobTotal = d.total ?? state.jobs.length;
     // no se repinta mientras hay un desplegable (máquina, perfil) o un campo
     // en uso: el repintado cada 2 s se llevaba por delante la selección a
     // medio hacer y el cambio se perdía
@@ -1400,14 +1446,14 @@ async function pollJobs() {
       && (ae.tagName === "SELECT" || ae.tagName === "INPUT");
     if (!usando) renderJobs();
     const rep = state.system.replace || null;
-    const running = state.jobs.some((j) => j.status === "running");
+    const running = jobCount("running") > 0;
     if (prevRunning && !running) load();  // refresca la biblioteca al terminar
     if (hadRep && !rep) {
       toast(L("Sustitución terminada", "Replacement finished"), "ok");
       load();
     }
     clearTimeout(pollJobs._t);
-    if (running || state.jobs.some((j) => j.status === "queued") || rep) {
+    if (running || jobCount("queued") > 0 || rep) {
       pollJobs._t = setTimeout(pollJobs, rep ? 800 : 2000);
     } else if (state.view === "queue" && state.system && (state.system.jellyfin_api || state.system.plex_api)) {
       pollJobs._t = setTimeout(pollJobs, 15000);  // refresca las sesiones de Jellyfin/Plex
@@ -1725,9 +1771,11 @@ document.addEventListener("change", async (e) => {
   // foco y el sondeo no repinta para no cortar la interacción, así que la
   // estimación se quedaba con la máquina anterior hasta soltar el foco
   try {
-    const d2 = await (await fetch("/api/jobs")).json();
+    const d2 = await (await fetch(jobsUrl())).json();
     state.jobs = d2.jobs || [];
     state.system = d2.system || {};
+    state.jobCounts = d2.counts || null;
+    state.jobTotal = d2.total ?? state.jobs.length;
     renderJobs();
   } catch (e) { /* si falla, el sondeo lo hará en el siguiente ciclo */ }
 });

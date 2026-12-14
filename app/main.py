@@ -594,8 +594,15 @@ def presets_stats_clear(body: PresetStats):
 
 
 @app.get("/api/jobs")
-def job_list():
-    return {"jobs": jobs.list_jobs(), "system": jobs.status()}
+def job_list(filter: str = "", limit: int = 200):
+    """Cola por páginas: la web pide más al deslizar. `counts` cuenta todos los
+    trabajos de cada filtro (no solo los devueltos) y `total`, los del filtro."""
+    if filter not in jobs.JOB_FILTERS:
+        filter = ""
+    limit = max(1, min(limit, 5000))
+    counts = jobs.job_counts()
+    return {"jobs": jobs.list_jobs(limit, filter), "system": jobs.status(),
+            "counts": counts, "total": counts[filter], "filter": filter, "limit": limit}
 
 
 @app.post("/api/jobs")

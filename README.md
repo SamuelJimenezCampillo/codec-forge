@@ -476,7 +476,8 @@ casilla de la cabecera), elige un perfil en la barra inferior y pulsa
 **Convertir**. Los trabajos van a la pestaña **Cola**, que muestra progreso, fps,
 ETA y log. Arriba tiene filtros por estado, como los de códec de Biblioteca:
 convirtiendo, en cola, terminados, a revisar (terminados con la verificación
-en ⚠), con error y cancelados. El filtro se recuerda.
+en ⚠), con error y cancelados. El filtro se recuerda. Los números cuentan
+todos los trabajos; la lista se carga de 200 en 200 al ir bajando.
 
 - Perfiles: se leen de `presets.json` de la GUI de HandBrake (todos los built-in
   + los tuyos, "Mis perfiles" primero). Se ejecutan con el mismo `HandBrakeCLI

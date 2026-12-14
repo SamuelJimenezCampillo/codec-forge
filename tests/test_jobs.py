@@ -2033,5 +2033,44 @@ class TestVariasALaVez(Base):
         self.assertAlmostEqual(jobs.cost_for(3600, "nas"), 0.01)    # 100 W / 2 · 1 h · 0,20
 
 
+class TestColaPorPaginas(Base):
+    """La cola se pide por páginas, pero los chips cuentan todos los trabajos."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        for i in range(450):
+            self.add_job(f"q{i:03d}.mkv", worker="nadie")
+        self.add_job("r.mkv", status="running", worker="nadie")
+        for i in range(30):
+            self.add_job(f"d{i}.mkv", status="done", verify_ok=1 if i < 25 else 0)
+        self.add_job("e.mkv", status="error")
+        self.add_job("b.mkv", kind="bench", status="done")      # las pruebas de velocidad no cuentan
+
+    def test_cuenta_todos_aunque_devuelva_una_pagina(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        d = TestClient(app).get("/api/jobs").json()
+        self.assertEqual(len(d["jobs"]), 200)
+        self.assertEqual(d["counts"], {"": 482, "running": 1, "queued": 450, "done": 30,
+                                       "review": 5, "error": 1, "canceled": 0})
+        self.assertEqual(d["total"], 482)
+        self.assertEqual(d["jobs"][0]["status"], "running")      # el orden de siempre
+
+    def test_filtro_y_pagina_siguiente(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        d = c.get("/api/jobs", params={"filter": "queued", "limit": 400}).json()
+        self.assertEqual((len(d["jobs"]), d["total"]), (400, 450))
+        self.assertTrue(all(j["status"] == "queued" for j in d["jobs"]))
+        self.assertEqual(d["jobs"][0]["name"], "q000.mkv")      # en el orden en que saldrán
+        d = c.get("/api/jobs", params={"filter": "review"}).json()
+        self.assertEqual(sorted(j["name"] for j in d["jobs"]), [f"d{i}.mkv" for i in range(25, 30)])
+        d = c.get("/api/jobs", params={"filter": "raro", "limit": 999999}).json()
+        self.assertEqual((d["filter"], d["limit"], d["total"]), ("", 5000, 482))
+
+
 if __name__ == "__main__":
     unittest.main()
