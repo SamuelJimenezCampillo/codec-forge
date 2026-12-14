@@ -1155,6 +1155,134 @@ class TestEditarPerfil(Base):
         self.assertEqual(jobs.clear_preset_stats(""), 0)
 
 
+class TestCrearPerfil(Base):
+    """Crear perfiles desde la web: se parte de uno que funciona y se cambia lo pedido."""
+
+    CAMPOS = {"name": "Mi AV1", "encoder": "svt_av1", "ten_bit": True, "quality": 32,
+              "speed": "6", "resolution": "1080", "format": "av_mkv",
+              "audio_langs": "spa, en", "audio_tracks": "first", "audio_encoder": "copy",
+              "audio_fallback": "opus", "audio_bitrate": 128, "audio_mixdown": "stereo",
+              "sub_langs": "spa", "sub_tracks": "all", "sub_burn": "foreign"}
+
+    def setUp(self):
+        super().setUp()
+        jobs.clear_imported()
+
+    def tearDown(self):
+        jobs.clear_imported()
+        super().tearDown()
+
+    def campos(self, **cambios):
+        c = dict(self.CAMPOS)
+        c.update(cambios)
+        return c
+
+    def test_construye_el_perfil_de_handbrake(self):
+        p, err = jobs.build_preset("AV1 Prueba", self.campos())
+        self.assertIsNone(err)
+        self.assertEqual(p["PresetName"], "Mi AV1")
+        self.assertEqual(p["VideoEncoder"], "svt_av1_10bit")
+        self.assertEqual((p["VideoQualityType"], p["VideoQualitySlider"], p["VideoPreset"]), (2, 32.0, "6"))
+        self.assertEqual((p["PictureWidth"], p["PictureHeight"]), (1920, 1080))
+        self.assertFalse(p["PictureAllowUpscaling"])
+        self.assertEqual(p["AudioLanguageList"], ["spa", "eng"])     # «en» → eng
+        self.assertEqual(p["AudioList"][0]["AudioEncoder"], "copy")
+        self.assertEqual(p["AudioEncoderFallback"], "opus")
+        self.assertIn("copy:truehd", p["AudioCopyMask"])
+        self.assertEqual((p["SubtitleLanguageList"], p["SubtitleTrackSelectionBehavior"],
+                          p["SubtitleBurnBehavior"]), (["spa"], "all", "foreign"))
+
+    def test_hereda_lo_que_no_se_toca(self):
+        p, err = jobs.build_preset("AV1 Prueba", {"name": "Solo nombre", "audio_encoder": "av_aac",
+                                                  "audio_bitrate": 160})
+        self.assertIsNone(err)
+        self.assertEqual((p["VideoEncoder"], p["VideoQualitySlider"]), ("svt_av1", 30))
+        self.assertEqual(p["FileFormat"], "av_mkv")
+
+    def test_cambiar_de_familia_limpia_lo_que_no_vale(self):
+        p, err = jobs.build_preset("AV1 Prueba", {"name": "x", "encoder": "x265", "quality": 22,
+                                                  "audio_encoder": "opus", "audio_bitrate": 128})
+        self.assertIsNone(err)
+        self.assertEqual(p["VideoEncoder"], "x265")
+        self.assertEqual((p["VideoProfile"], p["VideoLevel"], p["VideoTune"]), ("auto", "auto", ""))
+        self.assertIn(p["VideoPreset"], jobs.speed_choices("x265"))   # no el «6» de SVT
+
+    def test_mp4_no_intenta_copiar_truehd_ni_dts(self):
+        p, _ = jobs.build_preset("AV1 Prueba", self.campos(format="av_mp4"))
+        self.assertNotIn("copy:truehd", p["AudioCopyMask"])
+        self.assertNotIn("copy:dts", p["AudioCopyMask"])
+
+    def test_rechaza_lo_que_haria_fallar_o_perder_audio(self):
+        casos = [
+            ({"name": ""}, "nombre"),
+            ({"encoder": "loquesea"}, "codificador"),
+            ({"encoder": "x264", "ten_bit": True}, "10 bits"),
+            ({"quality": 80}, "va de 0 a 63"),
+            ({"speed": "veryslow"}, "velocidad"),
+            ({"audio_fallback": "none"}, "reserva"),
+            ({"audio_encoder": "av_aac", "audio_bitrate": 5}, "bitrate"),
+            ({"audio_langs": "español"}, "idioma"),
+            ({"resolution": "999"}, "resolución"),
+        ]
+        for cambios, texto in casos:
+            with self.subTest(cambios=cambios):
+                p, err = jobs.build_preset("AV1 Prueba", self.campos(**cambios))
+                self.assertIsNone(p)
+                self.assertIn(texto, err)
+
+    def test_un_base_sin_audio_no_pasa_si_no_se_arregla(self):
+        # el perfil de prueba no tiene AudioList: copiarlo tal cual dejaría sin audio
+        p, err = jobs.build_preset("AV1 Prueba", {"name": "Sin tocar audio"})
+        self.assertIsNone(p)
+        self.assertIn("códec de audio", err)
+
+    def test_crear_lo_guarda_en_importados(self):
+        res, err = jobs.create_preset("AV1 Prueba", self.campos())
+        self.assertIsNone(err)
+        self.assertEqual(res["full"], "Importados/Mi AV1")
+        p = next(x for x in jobs.load_presets() if x["full"] == "Importados/Mi AV1")
+        self.assertEqual(p["encoder"], "svt_av1_10bit")
+        self.assertEqual(p["audio_langs"], ["spa", "eng"])
+        # el de la GUI no cambia
+        gui = next(x for x in jobs.load_presets() if x["full"] == "AV1 Prueba")
+        self.assertEqual(gui["quality"], 30)
+
+    def test_no_pisa_otro_perfil_sin_permiso(self):
+        jobs.create_preset("AV1 Prueba", self.campos())
+        res, err = jobs.create_preset("AV1 Prueba", self.campos(quality=40))
+        self.assertIsNone(res)
+        self.assertIn("ya hay", err)
+        res, err = jobs.create_preset("AV1 Prueba", self.campos(quality=40, overwrite=True))
+        self.assertIsNone(err)
+        res, err = jobs.create_preset("AV1 Prueba", self.campos(name="H265 Prueba"))
+        self.assertIn("HandBrake", err)
+
+    def test_probar_sin_handbrake_lo_dice(self):
+        with mock.patch.object(jobs, "HANDBRAKE", "/no/existe/HandBrakeCLI"):
+            r = jobs.test_preset("AV1 Prueba", self.campos())
+        if "ffmpeg" in r["detail"]:
+            self.skipTest("sin ffmpeg en esta máquina")
+        self.assertFalse(r["ok"])
+        self.assertIn("HandBrakeCLI", r["detail"])
+
+    def test_probar_un_perfil_invalido_no_lanza_nada(self):
+        with mock.patch("subprocess.run") as run:
+            r = jobs.test_preset("AV1 Prueba", self.campos(quality=99))
+        run.assert_not_called()
+        self.assertFalse(r["ok"])
+
+    def test_api(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        opts = c.get("/api/presets/creator").json()
+        self.assertIn("svt_av1", [e["encoder"] for e in opts["encoders"]])
+        r = c.post("/api/presets/create", json={"base": "AV1 Prueba", "fields": self.campos()})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = c.post("/api/presets/create", json={"base": "AV1 Prueba", "fields": self.campos(audio_fallback="none")})
+        self.assertEqual(r.status_code, 400)
+
+
 class TestCodecDelPerfil(Base):
     """El codec de salida se saca del codificador del perfil, no de su nombre."""
 

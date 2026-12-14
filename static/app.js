@@ -67,9 +67,9 @@ const I18N = {
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
     "settings.save": "Guardar",
     "presets.title": "Perfiles de HandBrake",
-    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con Editar cambias el CRF y la velocidad de un perfil; si es de la GUI, se guarda una copia en «Importados».",
+    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con «Nuevo perfil…» o Duplicar creas uno sin pasar por HandBrake; con Editar cambias el CRF y la velocidad de un perfil. Lo que crees o edites se guarda en «Importados».",
     "presets.import": "Importar presets.json…", "presets.download": "Descargar los actuales",
-    "presets.clear": "Quitar los importados",
+    "presets.clear": "Quitar los importados", "presets.new": "Nuevo perfil…",
     "presets.drop": "Arrastra aquí el presets.json exportado de HandBrake",
     "presets.dropHint": "o pulsa \"Importar presets.json…\". También vale soltarlo en cualquier sitio de la app.",
     "close": "Cerrar",
@@ -101,9 +101,9 @@ const I18N = {
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
     "settings.save": "Save",
     "presets.title": "HandBrake profiles",
-    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With Edit you change a profile's CRF and speed; for a GUI profile a copy is saved under «Importados».",
+    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With “New profile…” or Duplicate you create one without going through HandBrake; with Edit you change a profile's CRF and speed. Whatever you create or edit is saved under «Importados».",
     "presets.import": "Import presets.json…", "presets.download": "Download current file",
-    "presets.clear": "Remove imported",
+    "presets.clear": "Remove imported", "presets.new": "New profile…",
     "presets.drop": "Drop the presets.json exported from HandBrake here",
     "presets.dropHint": "or press \"Import presets.json…\". You can also drop it anywhere in the app.",
     "close": "Close",
@@ -2308,11 +2308,115 @@ function presetEditor(p) {
   </div>`;
 }
 
+/* ---------------- creador de perfiles ----------------
+   Se parte de un perfil que ya funciona y solo se cambia lo del formulario; el
+   resto de claves de HandBrake (filtros, opciones avanzadas…) se heredan. */
+function creatorEncoderOf(p, opts) {
+  // svt_av1_10bit → svt_av1 + 10 bits; uno que el formulario no ofrece se hereda
+  const enc = String(p.encoder || "").toLowerCase();
+  const diez = enc.endsWith("_10bit");
+  const baseEnc = diez ? enc.slice(0, -6) : enc;
+  return opts.encoders.some((e) => e.encoder === baseEnc) ? { enc: baseEnc, diez } : { enc: "", diez };
+}
+
+function creatorAudioOf(p) {
+  const a = String(p.audio_encoder || "").toLowerCase();
+  if (a.startsWith("copy")) return "copy";
+  if (a.includes("aac")) return "av_aac";
+  if (["opus", "ac3", "eac3"].includes(a)) return a;
+  return "av_aac";
+}
+
+function creatorForm(base, list, opts) {
+  const sel = (id, pares, actual, extra = "") => `<select data-f="${id}" ${extra}>${pares.map(([v, t]) =>
+    `<option value="${esc(v)}" ${String(v) === String(actual) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+  const row = (label, html, tip = "") => `<div class="pleditrow"><span>${label}</span><div>${html}${tip ? `<div class="dim small">${tip}</div>` : ""}</div></div>`;
+  const { enc, diez } = creatorEncoderOf(base, opts);
+  const encOpt = opts.encoders.find((e) => e.encoder === enc);
+  const encPares = [...(enc ? [] : [["", L(`Como el base (${base.encoder})`, `As the base (${base.encoder})`)]]),
+                    ...opts.encoders.map((e) => [e.encoder, `${e.encoder} · ${(e.codec || "").toUpperCase()}`])];
+  const qmin = encOpt ? encOpt.quality_min : (base.quality_min ?? 0);
+  const qmax = encOpt ? encOpt.quality_max : (base.quality_max ?? 63);
+  const speeds = encOpt ? encOpt.speeds : (base.speeds || []);
+  const res = base.height >= 2000 ? "2160" : base.height >= 1000 ? "1080" : base.height >= 700 ? "720" : "";
+  const aenc = creatorAudioOf(base);
+  return `<div class="pcreate" data-base="${esc(base.full)}">
+    <h4>${L("Nuevo perfil", "New profile")}</h4>
+    ${row(L("A partir de", "Based on"), sel("base", list.map((p) => [p.full, p.full]), base.full),
+          L("Lo que no cambies aquí (filtros, opciones avanzadas…) se copia de este perfil.", "Anything not changed here (filters, advanced options…) is copied from this profile."))}
+    ${row(L("Nombre", "Name"), `<input data-f="name" type="text" value="${esc(state.presetCreate.name || base.name + L(" (mío)", " (mine)"))}">`)}
+    <div class="pcsec">${L("Vídeo", "Video")}</div>
+    ${row(L("Codificador", "Encoder"), sel("encoder", encPares, enc) +
+          ` <label class="pnode"><input type="checkbox" data-f="ten_bit"${diez ? " checked" : ""}${encOpt && !encOpt.ten_bit ? " disabled" : ""}> 10 bits</label>`,
+          L("Los de tarjeta (NVENC, QSV, VCE) solo funcionan en máquinas con esa tarjeta.", "GPU encoders (NVENC, QSV, VCE) only work on machines with that card."))}
+    ${row(L(`Calidad (${encOpt ? encOpt.quality_name : base.quality_name || "CRF"})`, `Quality (${encOpt ? encOpt.quality_name : base.quality_name || "CRF"})`),
+          `<input data-f="quality" type="number" step="0.5" min="${qmin}" max="${qmax}" value="${Number(base.quality ?? Math.round(qmax / 2))}"> <span class="dim small">${qmin}–${qmax} · ${L("menor = mejor calidad y más peso", "lower = better quality, bigger file")}</span>`)}
+    ${row(L("Velocidad", "Speed"), speeds.length
+          ? sel("speed", speeds.map((v) => [v, v]), speeds.includes(String(base.speed)) ? base.speed : speeds[Math.floor(speeds.length / 2)])
+          : `<input data-f="speed" type="text" value="${esc(base.speed || "")}">`)}
+    ${row(L("Resolución máxima", "Max resolution"), sel("resolution",
+          [["", L("Como el base", "As the base")], ["2160", "4K (3840×2160)"], ["1080", "1080p"], ["720", "720p"]], res),
+          L("Nunca se agranda: un 1080p sigue en 1080p con «4K».", "Never upscales: a 1080p stays 1080p with “4K”."))}
+    ${row(L("Contenedor", "Container"), sel("format", [["av_mkv", "MKV"], ["av_mp4", "MP4"]], base.format || "av_mkv"))}
+    <div class="pcsec">${L("Audio", "Audio")}</div>
+    ${row(L("Idiomas", "Languages"), `<input data-f="audio_langs" type="text" placeholder="spa,eng" value="${esc((base.audio_langs || []).join(","))}">`,
+          L("Vacío = cualquier idioma. Ajustes → Audio puede afinar la elección al convertir.", "Empty = any language. Settings → Audio can refine the choice when converting."))}
+    ${row(L("Pistas", "Tracks"), sel("audio_tracks", [["first", L("La primera de cada idioma", "First per language")], ["all", L("Todas las de esos idiomas", "All in those languages")]],
+          base.audio_behavior === "all" ? "all" : "first"))}
+    ${row(L("Códec", "Codec"), sel("audio_encoder", [["copy", L("Copiar sin recodificar (passthru)", "Copy without re-encoding (passthru)")],
+          ["av_aac", "AAC"], ["opus", "Opus"], ["ac3", "AC3"], ["eac3", "E-AC3"]], aenc))}
+    ${row(L("Si no se puede copiar", "If it can't be copied"), sel("audio_fallback", [["av_aac", "AAC"], ["opus", "Opus"], ["ac3", "AC3"], ["eac3", "E-AC3"]],
+          ["av_aac", "opus", "ac3", "eac3"].includes(String(base.audio_fallback || "").toLowerCase()) ? String(base.audio_fallback).toLowerCase() : "av_aac"),
+          L("Se usa con las pistas que no se pueden copiar (p. ej. TrueHD en MP4).", "Used for tracks that can't be copied (e.g. TrueHD in MP4)."))}
+    ${row(L("Bitrate", "Bitrate"), `<input data-f="audio_bitrate" type="number" min="32" max="1536" step="8" value="${Number(base.audio_bitrate || 160)}"> kbps`)}
+    ${row(L("Mezcla", "Mixdown"), sel("audio_mixdown", [["stereo", L("Estéreo", "Stereo")], ["5point1", "5.1"], ["none", L("Como el original", "As the source")]],
+          ["stereo", "5point1", "none"].includes(base.audio_mixdown) ? base.audio_mixdown : "stereo"),
+          L("Al recodificar. Copiando, la pista sale tal cual.", "When re-encoding. When copying, the track is untouched."))}
+    <div class="pcsec">${L("Subtítulos", "Subtitles")}</div>
+    ${row(L("Idiomas", "Languages"), `<input data-f="sub_langs" type="text" placeholder="spa,eng" value="${esc((base.sub_langs || []).join(","))}">`)}
+    ${row(L("Pistas", "Tracks"), sel("sub_tracks", [["none", L("Ninguna", "None")], ["first", L("La primera de cada idioma", "First per language")], ["all", L("Todas las de esos idiomas", "All in those languages")]],
+          base.sub_behavior || "none"))}
+    ${row(L("Quemar en la imagen", "Burn into the picture"), sel("sub_burn", [["none", L("No", "No")], ["foreign", L("Solo los forzados (diálogos en otro idioma)", "Forced only (foreign dialogue)")], ["first", L("La primera pista", "The first track")]],
+          ["none", "foreign", "first"].includes(base.sub_burn) ? base.sub_burn : "none"))}
+    <div class="pleditfoot">
+      <button class="btn tiny" data-pc="create">${L("Crear perfil", "Create profile")}</button>
+      <button class="btn tiny ghost" data-pc="test" data-tip="${esc(L("Convierte 5 s de un vídeo de prueba con HandBrake en este servidor, sin guardar el perfil.", "Converts 5 s of a test video with HandBrake on this server, without saving the profile."))}">${L("Probar", "Test")}</button>
+      <button class="btn tiny ghost" data-pc="cancel">${L("Cancelar", "Cancel")}</button>
+      <span class="dim small">${L("Se guarda en «Importados». El audio usa un único códec para todas las pistas.", "It is saved under «Importados». Audio uses a single codec for every track.")}</span>
+    </div>
+    <div class="pctestbox"></div>
+  </div>`;
+}
+
+function creatorFields(box) {
+  const v = (k) => { const el = box.querySelector(`[data-f="${k}"]`); return el ? (el.type === "checkbox" ? el.checked : el.value) : undefined; };
+  const f = {
+    name: v("name").trim(), ten_bit: v("ten_bit"), quality: v("quality"), speed: v("speed"),
+    resolution: v("resolution"), format: v("format"),
+    audio_langs: v("audio_langs"), audio_tracks: v("audio_tracks"), audio_encoder: v("audio_encoder"),
+    audio_fallback: v("audio_fallback"), audio_bitrate: Number(v("audio_bitrate") || 0), audio_mixdown: v("audio_mixdown"),
+    sub_langs: v("sub_langs"), sub_tracks: v("sub_tracks"), sub_burn: v("sub_burn"),
+  };
+  if (v("encoder")) f.encoder = v("encoder");
+  return f;
+}
+
+async function creatorOptions() {
+  if (!state.creatorOpts) state.creatorOpts = await (await fetch("/api/presets/creator")).json();
+  return state.creatorOpts;
+}
+
 async function renderPresetsList() {
   const box = $("#presetslist");
   box.innerHTML = `<p class="dim small">${L("Cargando…", "Loading…")}</p>`;
   const d = await (await fetch("/api/presets")).json();
   const list = d.presets || [];
+  let creador = "";
+  if (state.presetCreate) {
+    const opts = await creatorOptions();
+    const base = list.find((p) => p.full === state.presetCreate.base) || list[0];
+    if (base) creador = creatorForm(base, list, opts);
+  }
   const groups = {};
   for (const p of list) {
     const g = presetGroup(p);
@@ -2332,7 +2436,7 @@ async function renderPresetsList() {
         <button class="btn tiny ghost" data-stats-keep="1">${L("Conservarlas", "Keep them")}</button>
       </div>
     </div>` : "";
-  box.innerHTML = aviso + (Object.entries(groups).map(([g, items]) => `
+  box.innerHTML = creador + aviso + (Object.entries(groups).map(([g, items]) => `
     <div class="plgroup">
       <div class="plgt">${esc(g)} <span class="dim small">(${items.length})</span></div>
       ${items.map((p) => {
@@ -2342,13 +2446,94 @@ async function renderPresetsList() {
         return `<div class="plitem${abierto ? " editing" : ""}">
           <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
           <small class="dim">${esc(meta)}</small>
+          <button class="btn tiny ghost" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
           <button class="btn tiny ghost" data-edit="${esc(p.full)}">${L("Editar", "Edit")}</button>
         </div>${abierto ? presetEditor(p) : ""}`;
       }).join("")}
     </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
 }
 
+$("#presetslist").addEventListener("change", (e) => {
+  const box = e.target.closest(".pcreate");
+  if (!box) return;
+  // cambiar de base o de codificador cambia rangos y velocidades: se repinta
+  // conservando el nombre que ya se hubiera escrito
+  if (e.target.dataset.f === "base") {
+    state.presetCreate = { base: e.target.value, name: "" };
+    renderPresetsList();
+  } else if (e.target.dataset.f === "encoder") {
+    const opts = state.creatorOpts || { encoders: [] };
+    const enc = opts.encoders.find((x) => x.encoder === e.target.value);
+    const q = box.querySelector('[data-f="quality"]');
+    const ten = box.querySelector('[data-f="ten_bit"]');
+    if (enc && q) {
+      q.min = enc.quality_min; q.max = enc.quality_max;
+      if (Number(q.value) > enc.quality_max) q.value = Math.round(enc.quality_max / 2);
+      q.nextElementSibling.textContent = `${enc.quality_min}–${enc.quality_max} · ${L("menor = mejor calidad y más peso", "lower = better quality, bigger file")}`;
+      q.closest(".pleditrow").querySelector("span").textContent = `${L("Calidad", "Quality")} (${enc.quality_name})`;
+    }
+    if (ten) { ten.disabled = !!(enc && !enc.ten_bit); if (ten.disabled) ten.checked = false; }
+    const sp = box.querySelector('[data-f="speed"]');
+    if (enc && sp && enc.speeds.length) {
+      const nuevo = document.createElement("select");
+      nuevo.dataset.f = "speed";
+      nuevo.innerHTML = enc.speeds.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+      nuevo.value = enc.speeds[Math.floor(enc.speeds.length / 2)];
+      sp.replaceWith(nuevo);
+    }
+  }
+});
+
+$("#presetsnew").addEventListener("click", () => {
+  state.presetCreate = { base: state.preset || "", name: "" };
+  state.presetEdit = null;
+  renderPresetsList();
+});
+
 $("#presetslist").addEventListener("click", async (e) => {
+  const dup = e.target.closest("[data-dup]");
+  if (dup) {
+    state.presetCreate = { base: dup.dataset.dup, name: "" };
+    state.presetEdit = null;
+    await renderPresetsList();
+    $("#presetslist").scrollTop = 0;
+    return;
+  }
+  const pc = e.target.closest("[data-pc]");
+  if (pc) {
+    const box = pc.closest(".pcreate");
+    if (pc.dataset.pc === "cancel") { state.presetCreate = null; renderPresetsList(); return; }
+    const body = { base: box.querySelector('[data-f="base"]').value, fields: creatorFields(box) };
+    const out = box.querySelector(".pctestbox");
+    pc.disabled = true;
+    try {
+      if (pc.dataset.pc === "test") {
+        out.innerHTML = `<div class="pctest">${L("Convirtiendo 5 s con HandBrake…", "Converting 5 s with HandBrake…")}</div>`;
+        const r = await fetch("/api/presets/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const d = await r.json().catch(() => ({}));
+        const lineas = d.ok
+          ? [L("✓ HandBrake acepta el perfil en este servidor.", "✓ HandBrake accepts the profile on this server."),
+             `${L("Vídeo", "Video")}: ${d.video || "?"}`,
+             `${L("Audio", "Audio")} (${L("de", "from")} spa ac3 5.1 + eng aac): ${(d.audio || []).join(", ") || "—"}`,
+             `${L("Subtítulos", "Subtitles")} (${L("de", "from")} spa): ${(d.subs || []).join(", ") || "—"}`]
+          : [`✗ ${d.detail || L("No se pudo probar", "Could not test")}`];
+        out.innerHTML = `<div class="pctest ${d.ok ? "ok" : "bad"}">${esc(lineas.join("\n"))}</div>` +
+          (d.log ? `<details><summary class="dim small">${L("Log de HandBrake", "HandBrake log")}</summary><pre>${esc(d.log)}</pre></details>` : "");
+        return;
+      }
+      const r = await fetch("/api/presets/create", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { out.innerHTML = `<div class="pctest bad">✗ ${esc(d.detail || L("No se pudo crear", "Could not create"))}</div>`; return; }
+      state.presetCreate = null;
+      toast(L(`Perfil creado: ${d.full}`, `Profile created: ${d.full}`), "ok");
+      await loadPresets();
+      await renderPresetsList();
+      fillPendingPresets();
+    } finally {
+      pc.disabled = false;
+    }
+    return;
+  }
   if (e.target.closest("[data-stats-keep]")) {
     state.presetAsk = null;
     renderPresetsList();

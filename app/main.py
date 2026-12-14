@@ -515,6 +515,32 @@ def presets_edit(body: PresetEdit):
     return res
 
 
+class PresetCreate(BaseModel):
+    base: str = ""                 # perfil del que se parte (ruta completa)
+    fields: dict = {}              # campos del formulario; los que falten se heredan
+
+
+@app.get("/api/presets/creator")
+def presets_creator():
+    """Opciones del formulario de creación (codificadores, rangos, velocidades…)."""
+    return jobs.creator_options()
+
+
+@app.post("/api/presets/create")
+def presets_create(body: PresetCreate):
+    """Crea un perfil en «Importados» a partir de otro, cambiando solo lo pedido."""
+    res, err = jobs.create_preset(body.base, body.fields)
+    if err:
+        raise HTTPException(400, err)
+    return res
+
+
+@app.post("/api/presets/test")
+def presets_test(body: PresetCreate):
+    """Convierte 5 s de un vídeo sintético con el perfil, sin guardarlo."""
+    return jobs.test_preset(body.base, body.fields)
+
+
 class PresetStats(BaseModel):
     full: str = ""
 

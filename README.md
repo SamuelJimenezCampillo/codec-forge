@@ -26,6 +26,7 @@ sustitución del original y cálculo de ahorro.
 - [Variables de entorno](#variables-de-entorno)
 - [Conversión a AV1 / H.265 con HandBrake](#conversion-av1-h265)
 - [Importar perfiles de HandBrake](#importar-perfiles-de-handbrake)
+  - [Crear un perfil sin salir de la app](#crear-un-perfil)
   - [Cambiar el CRF y la velocidad de un perfil](#cambiar-el-crf-y-la-velocidad-de-un-perfil)
 - [Verificación de cada conversión](#verificacion-de-cada-conversion)
 - [Sustituir el original (con tu aprobación)](#sustituir-el-original)
@@ -509,6 +510,29 @@ abre el panel y lo importa—.
 - Importar otra vez un perfil con el mismo nombre lo actualiza; los que no
   traen nombre o codificador se omiten y se avisa.
 - **Quitar los importados** borra solo los importados.
+
+### Crear un perfil sin salir de la app <a id="crear-un-perfil"></a>
+
+En **Perfiles → Nuevo perfil…** (o **Duplicar** en cualquier fila) se crea un
+perfil sin pasar por la GUI de HandBrake. Siempre se parte de uno que ya
+funciona y solo se cambia lo del formulario; el resto (filtros, opciones
+avanzadas del codificador, capítulos…) se copia tal cual. Se guarda en
+**Importados**.
+
+- **Vídeo**: codificador (SVT-AV1, x265, x264, NVENC, QSV, VCE, VideoToolbox),
+  10 bits, calidad (con la escala de cada codificador), velocidad, resolución
+  máxima (nunca agranda) y contenedor (MKV/MP4).
+- **Audio**: idiomas, primera pista o todas, códec (copiar, AAC, Opus, AC3,
+  E-AC3), códec de reserva si no se puede copiar, bitrate y mezcla. Usa un único
+  códec para todas las pistas.
+- **Subtítulos**: idiomas, ninguna/primera/todas y si se queman (solo forzados o
+  la primera).
+- No deja guardar un perfil que se quedaría sin audio (sin códec o sin elegir
+  ninguna pista).
+- **Probar** convierte 5 s de un vídeo sintético (audio 5.1 en español, estéreo
+  en inglés y un subtítulo) con HandBrake en este servidor, sin guardar nada, y
+  dice qué pistas salen. Un codificador de tarjeta que este servidor no tenga
+  falla aquí aunque funcione en otra máquina.
 
 ### Cambiar el CRF y la velocidad de un perfil <a id="cambiar-el-crf-y-la-velocidad-de-un-perfil"></a>
 

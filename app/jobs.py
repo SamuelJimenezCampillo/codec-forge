@@ -11,6 +11,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -989,6 +990,304 @@ def edit_preset(full, quality=None, speed=None, name=None):
             # muestras del perfil resultante: si el cambio es en su sitio,
             # son de antes del cambio y las estimaciones mezclarían ajustes
             "samples": count_preset_stats(full_nuevo)}, None
+
+
+# ---------------------------------------------------------------- creador de perfiles
+# Se parte SIEMPRE de un perfil que ya funciona y solo se cambian los campos del
+# formulario: un perfil de HandBrake tiene más de cien claves y escribirlo desde
+# cero es la forma más fácil de acabar con uno que HandBrake rechaza a medias.
+
+# codificadores que ofrece el formulario: (nombre HandBrake, ¿tiene variante de 10 bits?)
+CREATOR_ENCODERS = {
+    "svt_av1": True, "x265": True, "x264": False,
+    "nvenc_av1": True, "nvenc_h265": True,
+    "qsv_av1": True, "qsv_h265": True,
+    "vce_av1": False, "vce_h265": True,
+    "vt_h265": True,
+}
+CREATOR_RESOLUTIONS = {"2160": (3840, 2160), "1080": (1920, 1080), "720": (1280, 720)}
+CREATOR_AUDIO = {"copy", "av_aac", "opus", "ac3", "eac3"}
+CREATOR_FALLBACK = {"av_aac", "opus", "ac3", "eac3"}
+CREATOR_MIXDOWN = {"stereo", "5point1", "none"}
+# lo que se puede copiar sin recodificar; MP4 no admite TrueHD ni DTS
+_COPY_ALL = ["copy:aac", "copy:ac3", "copy:eac3", "copy:truehd", "copy:dts",
+             "copy:dtshd", "copy:mp3", "copy:flac", "copy:opus"]
+_COPY_MP4 = ["copy:aac", "copy:ac3", "copy:eac3", "copy:mp3", "copy:flac", "copy:opus"]
+
+
+def creator_options():
+    """Listas que necesita el formulario (codificadores, rangos, velocidades…)."""
+    encs = []
+    for enc, diez in CREATOR_ENCODERS.items():
+        lo, hi = quality_range(enc)
+        encs.append({"encoder": enc, "ten_bit": diez, "codec": _encoder_codec(enc),
+                     "quality_min": lo, "quality_max": hi, "quality_name": quality_name(enc),
+                     "speeds": speed_choices(enc)})
+    return {"encoders": encs, "resolutions": list(CREATOR_RESOLUTIONS),
+            "audio": sorted(CREATOR_AUDIO), "fallback": sorted(CREATOR_FALLBACK),
+            "mixdown": sorted(CREATOR_MIXDOWN)}
+
+
+def _preset_node(full):
+    """Nodo completo (todas las claves de HandBrake) de un perfil, o None."""
+    data = _read_json(presets_path()) or {}
+    for ruta, nodo in _walk_preset_paths(data.get("PresetList") or []):
+        if ruta == full:
+            return copy.deepcopy(nodo)
+    return None
+
+
+def _langs(raw):
+    vals = raw if isinstance(raw, list) else str(raw or "").replace(";", ",").split(",")
+    out = []
+    for x in vals:
+        x = str(x).strip().lower()
+        if x:
+            x = _LANG_ALIAS.get(x, x)
+            if not re.fullmatch(r"[a-z]{3}|any", x):
+                raise ValueError(_T(f"idioma no válido: {x} (usa códigos de 3 letras: spa, eng…)",
+                                    f"invalid language: {x} (use 3-letter codes: spa, eng…)"))
+            if x not in out:
+                out.append(x)
+    return out
+
+
+def build_preset(base_full, f):
+    """Perfil nuevo = perfil base + los campos del formulario. Devuelve (nodo, error).
+
+    No guarda nada: lo usan crear y probar.
+    """
+    base = _preset_node((base_full or "").strip().strip("/"))
+    if base is None:
+        return None, _T("no existe el perfil base", "base profile not found")
+    f = dict(f or {})
+    p = base
+    try:
+        nombre = str(f.get("name") or "").strip()[:80]
+        if not nombre:
+            raise ValueError(_T("ponle un nombre al perfil", "give the profile a name"))
+        p["PresetName"] = nombre
+        p["PresetDescription"] = _T(f"Creado en Codec Forge a partir de «{base.get('PresetName')}»",
+                                    f"Created in Codec Forge from “{base.get('PresetName')}”")
+        p["Default"] = False
+        p["Type"] = 1                                  # perfil de usuario
+
+        # --- vídeo
+        enc = str(f.get("encoder") or "").strip().lower()
+        if enc:
+            if enc not in CREATOR_ENCODERS:
+                raise ValueError(_T(f"codificador no admitido: {enc}", f"unsupported encoder: {enc}"))
+            if f.get("ten_bit"):
+                if not CREATOR_ENCODERS[enc]:
+                    raise ValueError(_T(f"{enc} no tiene variante de 10 bits", f"{enc} has no 10-bit variant"))
+                enc += "_10bit"
+            if enc_family(enc) != enc_family(base.get("VideoEncoder")):
+                # perfil, nivel, tune y opciones extra son de cada familia: los
+                # del perfil base no valen para otro codificador
+                p.update(VideoProfile="auto", VideoLevel="auto", VideoTune="",
+                         VideoOptionExtra="")
+            p["VideoEncoder"] = enc
+        enc = p.get("VideoEncoder") or ""
+        if f.get("quality") not in (None, ""):
+            q = float(str(f["quality"]).replace(",", "."))
+            lo, hi = quality_range(enc)
+            if not lo <= q <= hi:
+                raise ValueError(_T(f"la calidad de {enc} va de {lo:g} a {hi:g}",
+                                    f"quality for {enc} goes from {lo:g} to {hi:g}"))
+            p["VideoQualityType"] = 2
+            p["VideoQualitySlider"] = round(q, 2)
+        if str(f.get("speed") or "").strip():
+            sp = str(f["speed"]).strip()
+            validas = speed_choices(enc)
+            if validas and sp not in validas:
+                raise ValueError(_T(f"esa velocidad no vale para {enc}", f"that speed is not valid for {enc}"))
+            p["VideoPreset"] = sp
+        elif speed_choices(enc) and str(p.get("VideoPreset")) not in speed_choices(enc):
+            # la velocidad del perfil base es de otra familia: la del medio
+            vs = speed_choices(enc)
+            p["VideoPreset"] = vs[len(vs) // 2]
+
+        # --- tamaño
+        res = str(f.get("resolution") or "").strip()
+        if res:
+            if res not in CREATOR_RESOLUTIONS:
+                raise ValueError(_T("resolución no admitida", "unsupported resolution"))
+            w, h = CREATOR_RESOLUTIONS[res]
+            p.update(PictureWidth=w, PictureHeight=h, PictureUseMaximumSize=True,
+                     PictureAllowUpscaling=False)
+
+        # --- contenedor
+        fmt = str(f.get("format") or "").strip()
+        if fmt:
+            if fmt not in ("av_mkv", "av_mp4"):
+                raise ValueError(_T("contenedor no admitido", "unsupported container"))
+            p["FileFormat"] = fmt
+        mp4 = (p.get("FileFormat") or "av_mkv") == "av_mp4"
+
+        # --- audio
+        if "audio_langs" in f:
+            p["AudioLanguageList"] = _langs(f.get("audio_langs"))
+        if f.get("audio_tracks"):
+            if f["audio_tracks"] not in ("first", "all"):
+                raise ValueError(_T("selección de audio no válida", "invalid audio selection"))
+            p["AudioTrackSelectionBehavior"] = f["audio_tracks"]
+        if f.get("audio_encoder"):
+            a_enc = str(f["audio_encoder"]).strip().lower()
+            if a_enc not in CREATOR_AUDIO:
+                raise ValueError(_T(f"códec de audio no admitido: {a_enc}", f"unsupported audio codec: {a_enc}"))
+            fb = str(f.get("audio_fallback") or "av_aac").strip().lower()
+            if fb not in CREATOR_FALLBACK:
+                # «none» no se ofrece: HandBrake acabaría usando AAC sin decirlo
+                raise ValueError(_T("el códec de reserva tiene que ser uno real (AAC, Opus, AC3…)",
+                                    "the fallback codec must be a real one (AAC, Opus, AC3…)"))
+            mix = str(f.get("audio_mixdown") or "stereo").strip().lower()
+            if mix not in CREATOR_MIXDOWN:
+                raise ValueError(_T("mezcla no válida", "invalid mixdown"))
+            try:
+                br = int(f.get("audio_bitrate") or 0)
+            except (TypeError, ValueError):
+                raise ValueError(_T("el bitrate de audio tiene que ser un número", "audio bitrate must be a number"))
+            if a_enc != "copy" and not 32 <= br <= 1536:
+                raise ValueError(_T("el bitrate de audio va de 32 a 1536 kbps", "audio bitrate goes from 32 to 1536 kbps"))
+            entrada = {"AudioEncoder": a_enc, "AudioMixdown": mix if a_enc != "copy" else "none",
+                       "AudioSamplerate": "auto", "AudioCompressionLevel": -1.0,
+                       "AudioDitherMethod": "auto", "AudioNormalizeMixLevel": False,
+                       "AudioTrackGainSlider": 0.0, "AudioTrackDRCSlider": 0.0}
+            if a_enc != "copy":
+                entrada["AudioBitrate"] = br
+            p["AudioList"] = [entrada]
+            p["AudioEncoderFallback"] = fb
+            p["AudioCopyMask"] = _COPY_MP4 if mp4 else _COPY_ALL
+        elif mp4 and p.get("AudioCopyMask"):
+            p["AudioCopyMask"] = [m for m in p["AudioCopyMask"] if m in _COPY_MP4]
+
+        # --- subtítulos
+        if "sub_langs" in f:
+            p["SubtitleLanguageList"] = _langs(f.get("sub_langs"))
+        if f.get("sub_tracks"):
+            if f["sub_tracks"] not in ("none", "first", "all"):
+                raise ValueError(_T("selección de subtítulos no válida", "invalid subtitle selection"))
+            p["SubtitleTrackSelectionBehavior"] = f["sub_tracks"]
+        if f.get("sub_burn"):
+            if f["sub_burn"] not in ("none", "foreign", "first"):
+                raise ValueError(_T("opción de quemado no válida", "invalid burn-in option"))
+            p["SubtitleBurnBehavior"] = f["sub_burn"]
+    except ValueError as e:
+        return None, str(e)
+
+    err = _check_preset(p)
+    return (None, err) if err else (p, None)
+
+
+def _check_preset(p):
+    """Lo que nunca debe salir de aquí: un perfil que deja la conversión sin audio."""
+    if (p.get("AudioTrackSelectionBehavior") or "first") == "none":
+        return _T("el perfil no elegiría ninguna pista de audio", "the profile would pick no audio track")
+    lista = p.get("AudioList") or []
+    if not lista:
+        return _T("el perfil no tiene ningún códec de audio", "the profile has no audio codec")
+    return None
+
+
+def create_preset(base_full, fields):
+    """Crea el perfil en «Importados». Devuelve ({full, name}, None) o (None, error)."""
+    nodo, err = build_preset(base_full, fields)
+    if err:
+        return None, err
+    importados = {p.get("PresetName"): p for p in imported_nodes()}
+    nombre = nodo["PresetName"]
+    gui_names = {p["name"] for p in load_presets() if not p["imported"]}
+    if nombre in gui_names:
+        return None, _T("ya hay un perfil de HandBrake con ese nombre", "a HandBrake profile already has that name")
+    if nombre in importados and not fields.get("overwrite"):
+        return None, _T("ya hay un perfil importado con ese nombre", "an imported profile already has that name")
+    importados[nombre] = nodo
+    out = {"VersionMajor": 1, "VersionMinor": 0, "VersionMicro": 0,
+           "PresetList": list(importados.values())}
+    tmp = IMPORT_FILE + ".tmp"
+    os.makedirs(os.path.dirname(IMPORT_FILE) or ".", exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    os.replace(tmp, IMPORT_FILE)
+    _merge_cache["key"] = None
+    _presets_cache["mtime"] = None
+    return {"full": f"Importados/{nombre}", "name": nombre}, None
+
+
+def test_preset(base_full, fields, seconds=5):
+    """Convierte unos segundos de un vídeo sintético con el perfil SIN guardarlo.
+
+    Sirve para saber si HandBrake lo acepta en ESTE servidor (un codificador de
+    tarjeta que aquí no existe falla, aunque en otra máquina funcione) y qué
+    pistas salen. Devuelve {ok, detail, audio, subs, log}.
+    """
+    nodo, err = build_preset(base_full, fields)
+    if err:
+        return {"ok": False, "detail": err, "log": ""}
+    tmpdir = tempfile.mkdtemp(prefix="cf-prueba-")
+    try:
+        src = os.path.join(tmpdir, "muestra.mkv")
+        srt = os.path.join(tmpdir, "sub.srt")
+        with open(srt, "w", encoding="utf-8") as fh:
+            fh.write("1\n00:00:00,000 --> 00:00:02,000\nPrueba\n")
+        # vídeo + audio 5.1 en español (AC3) + estéreo en inglés (AAC) + subtítulo:
+        # así se ve qué pistas conserva el perfil
+        gen = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y",
+             "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate=24:duration={seconds}",
+             "-f", "lavfi", "-i", f"sine=f=440:duration={seconds}",
+             "-f", "lavfi", "-i", f"sine=f=660:duration={seconds}",
+             "-i", srt, "-map", "0", "-map", "1", "-map", "2", "-map", "3",
+             "-c:v", "libx264", "-preset", "ultrafast",
+             "-c:a:0", "ac3", "-ac:a:0", "6", "-c:a:1", "aac", "-c:s", "srt",
+             "-metadata:s:a:0", "language=spa", "-metadata:s:a:1", "language=eng",
+             "-metadata:s:s:0", "language=spa", src],
+            capture_output=True, text=True, timeout=60)
+        if gen.returncode != 0:
+            return {"ok": False, "detail": _T("no se pudo generar el vídeo de prueba (¿falta ffmpeg?)",
+                                              "could not generate the test video (is ffmpeg missing?)"),
+                    "log": (gen.stderr or "")[-1500:]}
+        pfile = os.path.join(tmpdir, "perfil.json")
+        # la versión del fichero importa: con una antigua (1.0.0) HandBrake
+        # «actualiza» el perfil y rompe claves modernas (PictureRotate…). Se usa
+        # la del presets.json real, que es la que ve HandBrake al convertir.
+        real = _read_json(presets_path())
+        cabecera = {k: v for k, v in (real.items() if isinstance(real, dict) else [])
+                    if k.startswith("Version")} or {"VersionMajor": 59, "VersionMinor": 0,
+                                                    "VersionMicro": 0}
+        with open(pfile, "w", encoding="utf-8") as fh:
+            json.dump(dict(cabecera, PresetList=[nodo]), fh)
+        ext = ".mp4" if nodo.get("FileFormat") == "av_mp4" else ".mkv"
+        out = os.path.join(tmpdir, "salida" + ext)
+        try:
+            r = subprocess.run([HANDBRAKE, "-i", src, "-o", out, "--preset-import-file", pfile,
+                                "--preset", nodo["PresetName"], "--no-markers"],
+                               capture_output=True, text=True, timeout=300)
+        except FileNotFoundError:
+            return {"ok": False, "detail": _T("HandBrakeCLI no está instalado en este servidor",
+                                              "HandBrakeCLI is not installed on this server"), "log": ""}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "detail": _T("HandBrake tardó demasiado (más de 5 min)",
+                                              "HandBrake took too long (over 5 min)"), "log": ""}
+        log = ((r.stdout or "") + (r.stderr or ""))[-3000:]
+        if r.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
+            return {"ok": False, "log": log, "detail": _T(
+                f"HandBrake no pudo convertir con este perfil (código {r.returncode}). "
+                "Si el codificador es de tarjeta (NVENC, QSV, VCE), puede que este servidor no la tenga.",
+                f"HandBrake could not convert with this profile (code {r.returncode}). "
+                "If the encoder is a GPU one (NVENC, QSV, VCE), this server may not have it.")}
+        data = _probe(out)
+        audio = [f'{(s.get("tags") or {}).get("language", "und")} {s.get("codec_name")}'
+                 for s in data.get("streams", []) if s.get("codec_type") == "audio"]
+        subs = [(s.get("tags") or {}).get("language", "und")
+                for s in data.get("streams", []) if s.get("codec_type") == "subtitle"]
+        v = _vstream(data) or {}
+        ok = bool(audio)
+        return {"ok": ok, "log": log, "audio": audio, "subs": subs,
+                "video": f'{v.get("codec_name")} {v.get("width")}x{v.get("height")}',
+                "detail": "" if ok else _T("la salida no tiene audio", "the output has no audio")}
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def clear_imported():
