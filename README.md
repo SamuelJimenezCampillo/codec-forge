@@ -458,6 +458,8 @@ cola conservan el comando con el que se crearon.
 | `KEEP_ORIGINALS` | `1` | `1` = al sustituir guarda copia en `_Originales` (se puede deshacer); `0` = borra el original |
 | `FILE_UID` / `FILE_GID` | `0` | Dueño de los ficheros generados |
 | `JELLYFIN_URL` / `JELLYFIN_API_KEY` | — | API para pausar si Jellyfin transcodifica |
+| `PLEX_URL` / `PLEX_TOKEN` | — | API para pausar si Plex transcodifica (`X-Plex-Token`) |
+| `PAUSE_NODES` | — | Máquinas que se pausan al transcodificar Jellyfin/Plex, separadas por comas (`local` = este servidor). Vacío = todas |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Avisos de conversiones |
 | `PUBLIC_URL` | — | Base para los enlaces de los avisos |
 
@@ -724,7 +726,13 @@ tres resoluciones** y deja una muestra de cada una.
 
 ## Pausa automática si Jellyfin transcodifica <a id="pausa-automatica-jellyfin"></a>
 
-Dos modos, en este orden:
+Vale también para **Plex**: con `PLEX_URL` + `PLEX_TOKEN` (o en Ajustes →
+Jellyfin / Plex) se consulta `/status/sessions` y se pausa igual que con
+Jellyfin, solo si una sesión transcodifica de verdad (`videoDecision=transcode`;
+con `JELLYFIN_PAUSE_ON_AUDIO=1`, también `audioDecision=transcode`). Direct play
+y direct stream no pausan. Se pueden vigilar los dos servidores a la vez.
+
+Para Jellyfin hay dos modos, en este orden:
 
 1. **API de Jellyfin** (recomendado, requiere `JELLYFIN_URL` + `JELLYFIN_API_KEY` en
    `.env`): consulta `/Sessions` y pausa solo si hay una sesión con
@@ -750,6 +758,13 @@ servidor marca el trabajo como pausado y el agente congela su HandBrake
 el modo «devolver a la cola», el agente cancela y el trabajo vuelve a la cola
 sin perder la plaza. Mientras Jellyfin está transcodificando no se entrega
 trabajo nuevo a ninguna máquina: espera a que termine.
+
+**Pausar solo una máquina.** Si Jellyfin o Plex corren en otro equipo que el
+servidor (por ejemplo, en el mismo PC que uno de los agentes), en Ajustes →
+Jellyfin / Plex → *Máquinas que se pausan* marca solo esa máquina (o usa
+`PAUSE_NODES=nombre-del-agente`). Entonces solo se pausa ella y el resto sigue
+convirtiendo; las demás tampoco dejan de recibir trabajo. Sin ninguna marcada se
+pausan todas, como antes.
 
 **Control manual:** cada trabajo en curso tiene botón **Pausar / Reanudar**. La
 pausa manual usa el mismo mecanismo (`SIGSTOP`), así que tampoco pierde progreso.

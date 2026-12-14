@@ -45,6 +45,41 @@ def jf_pause():
     return bool(cfg.get("jellyfin_pause"))
 
 
+def px_url():
+    return (cfg.get("plex_url") or "").rstrip("/")
+
+
+def px_token():
+    return (cfg.get("plex_token") or "").strip()
+
+
+def media_names():
+    """Servidores multimedia que se vigilan, para los textos ("Jellyfin", "Plex"…)."""
+    nombres = []
+    if jf_url() and jf_key() or not (px_url() and px_token()):
+        nombres.append("Jellyfin")      # sin API de Jellyfin se mira /proc igualmente
+    if px_url() and px_token():
+        nombres.append("Plex")
+    return "/".join(nombres)
+
+
+def pause_nodes():
+    """Máquinas que se pausan cuando Jellyfin/Plex transcodifica. Vacío = todas."""
+    raw = (cfg.get("pause_nodes") or "").replace("\n", ",")
+    return [n.strip() for n in raw.split(",") if n.strip()]
+
+
+def pause_hits(worker):
+    """¿La pausa por transcodificación afecta a esta máquina?
+
+    Por defecto, a todas. Si en Ajustes se eligen máquinas concretas (p. ej. la
+    que comparte equipo con Jellyfin o Plex), solo a esas: el resto sigue
+    convirtiendo aunque alguien esté viendo algo transcodificado.
+    """
+    nodos = pause_nodes()
+    return not nodos or (worker or LOCAL_WORKER) in nodos
+
+
 def jf_pause_audio():
     return bool(cfg.get("jellyfin_pause_audio"))
 
@@ -201,22 +236,85 @@ def jellyfin_sessions():
     return out
 
 
+def plex_sessions():
+    """Sesiones activas de Plex vía API. None si no hay API configurada o falla.
+
+    Mismo formato que jellyfin_sessions(). En Plex hay TranscodeSession también
+    cuando solo se remuxa (direct stream): lo que cuenta es videoDecision /
+    audioDecision == "transcode".
+    """
+    url, token = px_url(), px_token()
+    if not (url and token):
+        return None
+    try:
+        req = urllib.request.Request(f"{url}/status/sessions", headers={
+            "X-Plex-Token": token, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as fh:
+            data = json.loads(fh.read() or b"{}")
+    except Exception:  # noqa: BLE001
+        return None
+    out = []
+    for m in ((data.get("MediaContainer") or {}).get("Metadata") or []):
+        ts = m.get("TranscodeSession") or {}
+        player = m.get("Player") or {}
+        v_tr = (ts.get("videoDecision") or "").lower() == "transcode"
+        a_tr = (ts.get("audioDecision") or "").lower() == "transcode"
+        hw = None
+        if ts.get("transcodeHwEncoding") or ts.get("transcodeHwDecoding"):
+            hw = ts.get("transcodeHwEncoding") or ts.get("transcodeHwDecoding")
+        out.append({
+            "server": "Plex",
+            "user": (m.get("User") or {}).get("title") or "",
+            "device": player.get("title") or player.get("device") or "",
+            "client": player.get("product") or "",
+            "title": m.get("title") or m.get("grandparentTitle") or "",
+            "series": m.get("grandparentTitle") or "",
+            "type": m.get("type") or "",
+            "position": m.get("viewOffset") or 0,
+            "paused": (player.get("state") or "") == "paused",
+            "transcoding": v_tr or a_tr,
+            "video_transcode": v_tr,
+            "audio_transcode": a_tr,
+            "video_codec": ts.get("videoCodec"),
+            "audio_codec": ts.get("audioCodec"),
+            "hw": hw,
+        })
+    return out
+
+
+def _heavy_reason(sessions):
+    """(transcodificando, motivo) de una lista de sesiones de Jellyfin o Plex."""
+    heavy = [s for s in sessions
+             if s["video_transcode"] or (jf_pause_audio() and s["audio_transcode"])]
+    if not heavy:
+        return False, None
+    s = heavy[0]
+    who = s["user"] or s["device"] or "alguien"
+    kind = "vídeo" if s["video_transcode"] else "solo audio"
+    extra = f" ({s['device']})" if s["device"] and s["user"] else ""
+    donde = f"{s['server']}: " if s.get("server") == "Plex" else ""
+    return True, f"{donde}{who} está viendo «{s['title'][:60]}»{extra} · transcode de {kind}"
+
+
 def _evaluate_jellyfin():
-    """Una sola consulta: estado + sesiones activas."""
+    """Una sola consulta: estado + sesiones activas de Jellyfin y, si está, de Plex."""
     sessions = jellyfin_sessions()
     if sessions is None:
         busy, why = jellyfin_transcoding()
-        return {"busy": busy, "why": why, "method": "proc", "sessions": None}
-    heavy = [s for s in sessions
-             if s["video_transcode"] or (jf_pause_audio() and s["audio_transcode"])]
-    why = None
-    if heavy:
-        s = heavy[0]
-        who = s["user"] or s["device"] or "alguien"
-        kind = "vídeo" if s["video_transcode"] else "solo audio"
-        extra = f" ({s['device']})" if s["device"] and s["user"] else ""
-        why = f"{who} está viendo «{s['title'][:60]}»{extra} · transcode de {kind}"
-    return {"busy": bool(heavy), "why": why, "method": "api", "sessions": sessions}
+        st = {"busy": busy, "why": why, "method": "proc", "sessions": None}
+    else:
+        for s in sessions:
+            s.setdefault("server", "Jellyfin")
+        busy, why = _heavy_reason(sessions)
+        st = {"busy": busy, "why": why, "method": "api", "sessions": sessions}
+    plex = plex_sessions()
+    if plex is not None:
+        p_busy, p_why = _heavy_reason(plex)
+        st["sessions"] = (st["sessions"] or []) + plex
+        st["method"] = f'{st["method"]}+plex'
+        if p_busy and not st["busy"]:
+            st["busy"], st["why"] = True, p_why
+    return st
 
 
 def jellyfin_transcode_state():
@@ -1144,10 +1242,10 @@ def _loop(orphans=()):
                 _set(paused=None)
                 time.sleep(2)
                 continue
-            if jf_pause():
+            if jf_pause() and pause_hits(LOCAL_WORKER):
                 busy, why, _m = jellyfin_transcode_state()
                 if busy:
-                    _set(paused=f"Jellyfin transcodificando — {why}")
+                    _set(paused=f"{media_names()} transcodificando — {why}")
                     time.sleep(15)
                     continue
             _set(paused=None)
@@ -1721,7 +1819,7 @@ def _pause_monitor(pid, job_id):
             with _lock:
                 manual = bool(_state.get("manual"))
             auto, why = False, None
-            if jf_pause() and jf_action() == "suspend":
+            if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
                 cache = jellyfin_state(6)
                 auto, why = cache["busy"], cache["why"]
             want = manual or auto
@@ -1734,14 +1832,14 @@ def _pause_monitor(pid, job_id):
                     break
                 _mark_paused()
                 if manual and auto:
-                    motivo = "pausado por ti (Jellyfin también transcodifica)"
+                    motivo = f"pausado por ti ({media_names()} también transcodifica)"
                     banner = "pausa manual"
                 elif manual:
                     motivo = "⏸ pausado por ti"
                     banner = "pausa manual"
                 else:
-                    motivo = f"⏸ pausado: Jellyfin transcodificando — {why}"
-                    banner = f"Jellyfin transcodificando — {why}"
+                    motivo = f"⏸ pausado: {media_names()} transcodificando — {why}"
+                    banner = f"{media_names()} transcodificando — {why}"
                 _set(suspended=True, paused=banner)
                 _update(conn, job_id, message=motivo[:250])
                 if not manual:
@@ -1815,7 +1913,7 @@ def resume(job_id):
                 job["status"] == "running":
             # igual que en local: si Jellyfin sigue transcodificando, no se
             # reanuda (el agente volvería a congelarse en el siguiente reporte)
-            if jf_pause() and jf_action() == "suspend":
+            if jf_pause() and jf_action() == "suspend" and pause_hits(job["worker"]):
                 cache = jellyfin_state(2)
                 if cache["busy"]:
                     conn.close()
@@ -1830,7 +1928,7 @@ def resume(job_id):
         if _state.get("job_id") != job_id or not _state.get("pid"):
             return False, _T("ese trabajo no está en ejecución", "that job is not running")
         pid = _state["pid"]
-    if jf_pause() and jf_action() == "suspend":
+    if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
         cache = jellyfin_state(2)
         if cache["busy"]:
             return False, f'no se puede reanudar: {cache["why"]}'
@@ -1874,23 +1972,28 @@ def _jellyfin_auto(conn, busy, why=None, action="suspend", now=None):
         " paused_sec, pause_since, cancel_requested, requeue_after_jf"
         " FROM jobs WHERE status = 'running'"
         " AND worker IS NOT NULL AND worker != ?", (LOCAL_WORKER,))]
+    servidor = media_names()
     for job in rows:
         nombre = _tg((job.get("name") or "")[:80])
         quien = _tg(job.get("worker") or "")
-        if busy and action == "requeue":
+        # solo las máquinas elegidas en Ajustes (vacío = todas); las demás se
+        # tratan como si no hubiera transcodificación y, si estaban pausadas
+        # por ella, se reanudan
+        afecta = busy and pause_hits(job.get("worker"))
+        if afecta and action == "requeue":
             if job.get("cancel_requested") or job.get("requeue_after_jf"):
                 continue
             _update(conn, job["id"], cancel_requested=1, requeue_after_jf=1,
                     pause_requested=0, pause_auto=0,
                     paused_sec=_sum_paused(job, ahora), pause_since=None,
-                    message="reencolado: Jellyfin empezó a transcodificar")
+                    message=f"reencolado: {servidor} empezó a transcodificar")
             # el aviso lo manda _close_job al devolverlo a la cola
-        elif busy:
+        elif afecta:
             if job.get("pause_requested"):
                 continue        # ya pausado (por el usuario o por Jellyfin)
             _update(conn, job["id"], pause_requested=1, pause_auto=1,
                     pause_since=job.get("pause_since") or ahora,
-                    message=f"⏸ pausado: Jellyfin transcodificando — {why}")
+                    message=f"⏸ pausado: {servidor} transcodificando — {why}")
             avisos.append(_T(
                 f"⏸ <b>Conversión pausada</b>\n<i>{nombre}</i> en <b>{quien}</b>\n{_tg(why or '')}\nSe reanuda sola al terminar.",
                 f"⏸ <b>Conversion paused</b>\n<i>{nombre}</i> on <b>{quien}</b>\n{_tg(why or '')}\nIt resumes by itself when done."))
@@ -2051,7 +2154,8 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
         if os.path.exists(_cancel_flag(job_id)):
             return None
 
-        if jf_action() == "requeue" and time.time() - last_jf_check > 60:
+        if jf_action() == "requeue" and pause_hits(LOCAL_WORKER) and \
+                time.time() - last_jf_check > 60:
             last_jf_check = time.time()
             busy, _why, _m = jellyfin_transcode_state()
             if busy:
@@ -2163,10 +2267,10 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 started=None, out_path=None, pid=None,
                 cancel_requested=0, requeue_after_jf=0, pause_requested=0,
                 pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0,
-                message="reencolado: Jellyfin empezó a transcodificar")
-        notify(_T(f"⏸ <b>Conversión pausada</b>\nJellyfin está transcodificando, así que "
+                message=f"reencolado: {media_names()} empezó a transcodificar")
+        notify(_T(f"⏸ <b>Conversión pausada</b>\n{media_names()} está transcodificando, así que "
                   f"<i>{_tg(job['name'][:80])}</i> vuelve a la cola.",
-                  f"⏸ <b>Conversion re-queued</b>\nJellyfin is transcoding, so "
+                  f"⏸ <b>Conversion re-queued</b>\n{media_names()} is transcoding, so "
                   f"<i>{_tg(job['name'][:80])}</i> goes back to the queue."))
     elif canceled:
         _update(conn, job["id"], status="canceled", finished=fin, paused_sec=pausado,
@@ -2191,7 +2295,7 @@ def _recover_pause_text(job, suspended):
     """Cómo se describe una pausa recuperada al reiniciar la app (None si no lo está)."""
     if not suspended:
         return None
-    return "pausa manual" if job.get("pause_manual") else "pausado por Jellyfin"
+    return "pausa manual" if job.get("pause_manual") else f"pausado por {media_names()}"
 
 
 def _watch(job_id, job, pid, out_path, note=""):
@@ -2227,7 +2331,7 @@ def _watch(job_id, job, pid, out_path, note=""):
     if suspended:
         _update(conn, job_id, message=("⏸ pausado por ti (recuperado tras reinicio)"
                                        if manual else
-                                       "⏸ pausado por Jellyfin (recuperado tras reinicio)"))
+                                       f"⏸ pausado por {media_names()} (recuperado tras reinicio)"))
     if pid:
         threading.Thread(target=_pause_monitor, args=(pid, job_id),
                          daemon=True, name="pause-monitor").start()
@@ -3037,13 +3141,16 @@ def status():
             "suspended": bool(_state.get("suspended")),
             "pause_manual": bool(_state.get("manual")),
             "jellyfin_api": bool(jf_url() and jf_key()),
+            "plex_api": bool(px_url() and px_token()),
+            "media_names": media_names(),
+            "pause_nodes": pause_nodes(),
             "keep_originals": keep_originals(),
             # solo si hay bot Y chat: nunca el token, que no salga al navegador
             "notify": bool(TG_TOKEN and TG_CHAT),
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
-    if jf_pause() or jf_url():
+    if jf_pause() or jf_url() or px_url():
         cache = jellyfin_state()
         st["jellyfin_transcoding"] = cache["busy"]
         st["jellyfin_why"] = cache["why"]
@@ -3690,7 +3797,7 @@ def claim(worker_name):
     """Entrega a una máquina el siguiente trabajo suyo (atómico)."""
     # con Jellyfin transcodificando no se arranca nada nuevo en ninguna máquina:
     # el agente vuelve a preguntar en la siguiente vuelta
-    if jf_pause():
+    if jf_pause() and pause_hits(worker_name):
         cache = jellyfin_state(8)
         if cache["busy"]:
             return None

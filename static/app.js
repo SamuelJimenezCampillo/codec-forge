@@ -562,13 +562,13 @@ const MSGS = [
   [/^arrancando HandBrakeCLI$/i, () => "starting HandBrakeCLI"],
   [/^cancelado por el usuario$/i, () => "cancelled by the user"],
   [/^cancelado antes de empezar$/i, () => "cancelled before starting"],
-  [/^reencolado: Jellyfin empezó a transcodificar$/i, () => "re-queued: Jellyfin started transcoding"],
+  [/^reencolado: (Jellyfin|Plex|Jellyfin\/Plex) empezó a transcodificar$/i, (m, s) => `re-queued: ${s} started transcoding`],
   [/^reenganchado tras reiniciar la app$/i, () => "re-attached after restarting the app"],
   [/^interrumpido: el proceso de HandBrake ya no existe$/i, () => "interrupted: the HandBrake process no longer exists"],
   [/^sustituyendo el original…$/i, () => "replacing the original…"],
   [/^sustitución deshecha$/i, () => "replacement undone"],
   [/^▶ reanudado$/i, () => "▶ resumed"],
-  [/^⏸ pausado: Jellyfin transcodificando — (.+)$/i, (m, w) => `⏸ paused: Jellyfin transcoding — ${w}`],
+  [/^⏸ pausado: (Jellyfin|Plex|Jellyfin\/Plex) transcodificando — (.+)$/i, (m, s, w) => `⏸ paused: ${s} transcoding — ${w}`],
   [/^⏸ pausado por ti$/i, () => "⏸ paused by you"],
   [/^⏸ pausado por ti \(recuperado tras reinicio\)$/i, () => "⏸ paused by you (restored after restart)"],
   [/^⏸ pausa pedida a (.+)$/i, (m, w) => `⏸ pause requested on ${w}`],
@@ -715,7 +715,7 @@ function renderJobs() {
   const sessions = sys.sessions || [];
   let banner = "";
   if (sys.paused) banner = `<div class="pausebar">⏸ En pausa — ${esc(sys.paused)}${sys.pause_manual ? "" : ". Se reanuda sola."}</div>`;
-  else if (sys.jellyfin_transcoding) banner = `<div class="pausebar">⏸ Jellyfin está transcodificando…</div>`;
+  else if (sys.jellyfin_transcoding) banner = `<div class="pausebar">⏸ ${esc(sys.media_names || "Jellyfin")} ${L("está transcodificando…", "is transcoding…")}</div>`;
 
   let watch = "";
   if (sessions.length) {
@@ -726,13 +726,13 @@ function renderJobs() {
       const hw = s.hw ? ` · ${esc(s.hw)}` : "";
       return `<div class="watchrow">
         <span class="wdot ${cls}"></span>
-        <span class="wname"><b>${esc(s.user || s.device)}</b> · ${esc(s.title)}${s.series && s.series !== s.title ? ` <small class="dim">(${esc(s.series)})</small>` : ""}</span>
+        <span class="wname">${s.server === "Plex" ? `<small class="tag">Plex</small> ` : ""}<b>${esc(s.user || s.device)}</b> · ${esc(s.title)}${s.series && s.series !== s.title ? ` <small class="dim">(${esc(s.series)})</small>` : ""}</span>
         <span class="tag ${cls}">${tag}</span>
         <small class="dim">${esc(s.device)}${hw}</small>
       </div>`;
     }).join("");
     watch = `<div class="watchbox">
-      <div class="watchead">Jellyfin ahora <small class="dim">· vía ${esc(sys.jellyfin_method || "api")}</small></div>
+      <div class="watchead">${esc(sys.media_names || "Jellyfin")} ${L("ahora", "now")} <small class="dim">· ${L("vía", "via")} ${esc(sys.jellyfin_method || "api")}</small></div>
       ${rowsHtml}</div>`;
   }
 
@@ -1187,8 +1187,8 @@ async function pollJobs() {
     clearTimeout(pollJobs._t);
     if (running || state.jobs.some((j) => j.status === "queued") || rep) {
       pollJobs._t = setTimeout(pollJobs, rep ? 800 : 2000);
-    } else if (state.view === "queue" && state.system && state.system.jellyfin_api) {
-      pollJobs._t = setTimeout(pollJobs, 15000);  // refresca "Jellyfin ahora"
+    } else if (state.view === "queue" && state.system && (state.system.jellyfin_api || state.system.plex_api)) {
+      pollJobs._t = setTimeout(pollJobs, 15000);  // refresca las sesiones de Jellyfin/Plex
     }
   } catch (e) { /* red caída: reintenta */ }
 }
@@ -1792,7 +1792,7 @@ function renderSettings() {
       </div>
     </div>
     <div class="setgroup">
-      <div class="settitle">${L("Jellyfin", "Jellyfin")}</div>
+      <div class="settitle">${L("Jellyfin / Plex", "Jellyfin / Plex")}</div>
       <div class="setrow">
         <label for="setjfurl">${L("URL del servidor", "Server URL")}</label>
         <div><input id="setjfurl" type="text" placeholder="http://192.168.1.10:8096" value="${esc(st.jellyfin_url || "")}"></div>
@@ -1804,7 +1804,18 @@ function renderSettings() {
           <div class="dim small">${L("La clave no se envía al navegador. Déjalo vacío para no cambiarla.", "The key is never sent to the browser. Leave empty to keep it.")}</div>
         </div>
       </div>
-      ${check("setjfpause", st.jellyfin_pause, L("Pausar si Jellyfin transcodifica", "Pause when Jellyfin transcodes"))}
+      <div class="setrow">
+        <label for="setpxurl">${L("URL de Plex", "Plex URL")}</label>
+        <div><input id="setpxurl" type="text" placeholder="http://192.168.1.10:32400" value="${esc(st.plex_url || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setpxtoken">${L("Token de Plex", "Plex token")}</label>
+        <div>
+          <input id="setpxtoken" type="text" autocomplete="off" placeholder="${st.plex_token_set ? L("(guardado — escribe para cambiarlo)", "(saved — type to change)") : L("opcional", "optional")}">
+          <div class="dim small">${L("X-Plex-Token. No se envía al navegador. Déjalo vacío para no cambiarlo.", "X-Plex-Token. Never sent to the browser. Leave empty to keep it.")}</div>
+        </div>
+      </div>
+      ${check("setjfpause", st.jellyfin_pause, L("Pausar si Jellyfin o Plex transcodifican", "Pause when Jellyfin or Plex transcode"))}
       ${check("setjfaudio", st.jellyfin_pause_audio, L("Pausar también si solo transcodifica audio", "Also pause for audio-only transcoding"))}
       <div class="setrow">
         <label for="setjfaction">${L("Al pausar", "When pausing")}</label>
@@ -1812,6 +1823,18 @@ function renderSettings() {
           <option value="suspend" ${st.jellyfin_action !== "requeue" ? "selected" : ""}>${L("Congelar HandBrake (conserva el progreso)", "Freeze HandBrake (keeps progress)")}</option>
           <option value="requeue" ${st.jellyfin_action === "requeue" ? "selected" : ""}>${L("Devolver el trabajo a la cola", "Put the job back in the queue")}</option>
         </select>
+      </div>
+      <div class="setrow">
+        <label>${L("Máquinas que se pausan", "Machines to pause")}</label>
+        <div id="setpausenodes">
+          ${(() => {
+            const elegidas = String(st.pause_nodes || "").split(",").map((x) => x.trim()).filter(Boolean);
+            const lista = [...new Set(["local", ...(state.workers || []).map((w) => w.name), ...elegidas])];
+            return lista.map((m) => `<label class="pnode"><input type="checkbox" data-pausenode="${esc(m)}"${elegidas.includes(m) ? " checked" : ""}> ${esc(m === "local" ? L("este servidor", "this server") : m)}</label>`).join(" ");
+          })()}
+          <div class="dim small">${L("Marca la máquina que comparte equipo con Jellyfin o Plex: solo esa se pausa y el resto sigue convirtiendo. Sin ninguna marcada se pausan todas.",
+                                     "Tick the machine that shares hardware with Jellyfin or Plex: only that one pauses and the rest keep converting. With none ticked, all of them pause.")}</div>
+        </div>
       </div>
     </div>
     <div class="setgroup">
@@ -2101,6 +2124,9 @@ $("#settingssave").addEventListener("click", async () => {
     jellyfin_pause: $("#setjfpause").checked,
     jellyfin_pause_audio: $("#setjfaudio").checked,
     jellyfin_action: $("#setjfaction").value,
+    plex_url: $("#setpxurl").value,
+    pause_nodes: [...document.querySelectorAll("#setpausenodes [data-pausenode]")]
+      .filter((el) => el.checked).map((el) => el.dataset.pausenode).join(","),
     scan_interval_hours: Number($("#setscan").value || 0),
     scan_workers: Number($("#setworkers").value || 6),
     scan_on_start: $("#setonstart").checked,
@@ -2122,6 +2148,8 @@ $("#settingssave").addEventListener("click", async () => {
   values.worker_watts = wattsOff.join("\n");
   const key = $("#setjfkey").value.trim();
   if (key) values.jellyfin_key = key;
+  const pxtoken = $("#setpxtoken").value.trim();
+  if (pxtoken) values.plex_token = pxtoken;
   const pw = $("#setauthpass").value;
   if (pw) values.auth_pass = pw;
   const r = await fetch("/api/settings", {

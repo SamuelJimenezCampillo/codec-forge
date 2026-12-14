@@ -50,6 +50,12 @@ DEFAULTS = {
     "jellyfin_pause": os.environ.get("JELLYFIN_PAUSE", "1") == "1",
     "jellyfin_pause_audio": os.environ.get("JELLYFIN_PAUSE_ON_AUDIO", "0") == "1",
     "jellyfin_action": os.environ.get("JELLYFIN_STOP_ON_PLAYBACK", "suspend"),
+    # Plex: misma pausa que Jellyfin (usa las mismas casillas de arriba)
+    "plex_url": os.environ.get("PLEX_URL", ""),
+    "plex_token": os.environ.get("PLEX_TOKEN", ""),
+    # máquinas que se pausan al transcodificar Jellyfin/Plex, separadas por
+    # comas ("local" = este servidor). Vacío = todas
+    "pause_nodes": os.environ.get("PAUSE_NODES", ""),
     # consumo eléctrico: precio de la luz y vatios por máquina
     "price_kwh": 0.0,                  # €/kWh; 0 = sin configurar (no se enseña coste)
     "worker_watts": "",                # una línea por máquina: "local=45"

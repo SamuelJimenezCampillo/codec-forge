@@ -407,3 +407,5 @@ body.browsing #folders .folder{cursor:progress}
 .bpct.bad{color:var(--bad,#c94f4f)}
 /* los avisos de error son frases largas: se parten en vez de salirse */
 .berr{white-space:normal;overflow-wrap:anywhere;line-height:1.35}
+/* Ajustes → máquinas que se pausan con Jellyfin/Plex */
+#setpausenodes .pnode{display:inline-flex;align-items:center;gap:4px;margin:0 12px 4px 0;cursor:pointer}

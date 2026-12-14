@@ -1,5 +1,6 @@
 """Cola, cierre de trabajos y sustitución del original (con ficheros de verdad,
 pero en directorios temporales: nunca toca la biblioteca)."""
+import json
 import os
 import shutil
 import sqlite3
@@ -607,6 +608,74 @@ class TestCosteElectrico(Base):
         self.assertIsNone(row["cost"])               # ni empezó
 
 
+class TestPlex(Base):
+    """Plex se vigila igual que Jellyfin: solo cuenta la transcodificación real."""
+
+    SESIONES = {"MediaContainer": {"size": 3, "Metadata": [
+        {"title": "Dune", "type": "movie", "viewOffset": 1000,
+         "User": {"title": "ana"}, "Player": {"title": "Salón", "product": "Plex for LG", "state": "playing"},
+         "TranscodeSession": {"videoDecision": "transcode", "audioDecision": "copy",
+                              "videoCodec": "h264", "audioCodec": "eac3",
+                              "transcodeHwEncoding": "vaapi"}},
+        {"title": "Ep. 1", "grandparentTitle": "Serie", "type": "episode",
+         "User": {"title": "luis"}, "Player": {"title": "Móvil", "state": "paused"},
+         "TranscodeSession": {"videoDecision": "copy", "audioDecision": "transcode"}},
+        {"title": "Directo", "type": "movie", "User": {"title": "eva"},
+         "Player": {"title": "TV", "state": "playing"}},
+    ]}}
+
+    def respuesta(self, data):
+        import io
+        cuerpo = io.BytesIO(json.dumps(data).encode())
+        cuerpo.__enter__ = lambda *a: cuerpo
+        cuerpo.__exit__ = lambda *a: False
+        return mock.patch("urllib.request.urlopen", return_value=cuerpo)
+
+    def test_sin_configurar_no_consulta(self):
+        self.assertIsNone(jobs.plex_sessions())
+        self.assertEqual(jobs.media_names(), "Jellyfin")
+
+    def test_lee_las_sesiones(self):
+        settings.update({"plex_url": "http://plex:32400/", "plex_token": "t"})
+        with self.respuesta(self.SESIONES) as m:
+            ses = jobs.plex_sessions()
+        req = m.call_args[0][0]
+        self.assertEqual(req.full_url, "http://plex:32400/status/sessions")
+        self.assertEqual(req.get_header("X-plex-token"), "t")
+        self.assertEqual([s["user"] for s in ses], ["ana", "luis", "eva"])
+        self.assertTrue(ses[0]["video_transcode"])
+        self.assertEqual(ses[0]["hw"], "vaapi")
+        self.assertFalse(ses[1]["video_transcode"])
+        self.assertTrue(ses[1]["audio_transcode"])
+        self.assertTrue(ses[1]["paused"])
+        self.assertFalse(ses[2]["transcoding"])          # direct play
+        self.assertEqual(jobs.media_names(), "Plex")     # sin API de Jellyfin
+
+    def test_una_transcodificacion_de_plex_pausa(self):
+        settings.update({"plex_url": "http://plex:32400", "plex_token": "t"})
+        with self.respuesta(self.SESIONES), \
+             mock.patch.object(jobs, "jellyfin_transcoding", return_value=(False, None)):
+            st = jobs._evaluate_jellyfin()
+        self.assertTrue(st["busy"])
+        self.assertIn("Plex: ana", st["why"])
+        self.assertEqual(st["method"], "proc+plex")
+        self.assertEqual(len(st["sessions"]), 3)
+
+    def test_solo_audio_o_directo_no_pausa(self):
+        settings.update({"plex_url": "http://plex:32400", "plex_token": "t",
+                         "jellyfin_pause_audio": False})
+        data = {"MediaContainer": {"Metadata": self.SESIONES["MediaContainer"]["Metadata"][1:]}}
+        with self.respuesta(data), \
+             mock.patch.object(jobs, "jellyfin_transcoding", return_value=(False, None)):
+            st = jobs._evaluate_jellyfin()
+        self.assertFalse(st["busy"])
+
+    def test_si_plex_falla_no_rompe_nada(self):
+        settings.update({"plex_url": "http://plex:32400", "plex_token": "t"})
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("caído")):
+            self.assertIsNone(jobs.plex_sessions())
+
+
 class TestPausaJellyfinRemota(Base):
     """Los encodes de otras máquinas se pausan sin tocar el agente."""
 
@@ -677,6 +746,41 @@ class TestPausaJellyfinRemota(Base):
              mock.patch.object(jobs, "_build_cmd",
                                return_value=(["true"], "/tmp/salida.mkv", "")):
             self.assertIsNotNone(jobs.claim("pcsamuel"))
+
+    def test_solo_se_pausan_las_maquinas_elegidas(self):
+        otro = self.add_job("otro.mkv", status="running", worker="nas",
+                            started=time.time() - 600)
+        settings.update({"pause_nodes": "nas"})
+        avisos = jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("nas", avisos[0])
+        self.assertEqual(self.job(otro)["pause_requested"], 1)
+        self.assertFalse(self.job(self.remoto)["pause_requested"])   # sigue convirtiendo
+
+    def test_quitar_una_maquina_de_la_lista_la_reanuda(self):
+        jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        self.assertEqual(self.job(self.remoto)["pause_requested"], 1)
+        settings.update({"pause_nodes": "nas"})
+        jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        self.assertEqual(self.job(self.remoto)["pause_requested"], 0)
+
+    def test_claim_entrega_a_las_maquinas_no_elegidas(self):
+        self.add_job("esperando.mkv", status="queued", worker="pcsamuel")
+        settings.update({"pause_nodes": "nas, local"})
+        self.assertTrue(jobs.pause_hits("local"))
+        self.assertTrue(jobs.pause_hits("nas"))
+        self.assertFalse(jobs.pause_hits("pcsamuel"))
+        with mock.patch.object(jobs, "jf_pause", return_value=True), \
+             mock.patch.object(jobs, "jellyfin_state",
+                               return_value={"busy": True, "why": "x"}), \
+             mock.patch.object(jobs, "_build_cmd",
+                               return_value=(["true"], "/tmp/salida.mkv", "")):
+            self.assertIsNotNone(jobs.claim("pcsamuel"))
+
+    def test_sin_lista_se_pausan_todas(self):
+        self.assertEqual(jobs.pause_nodes(), [])
+        self.assertTrue(jobs.pause_hits("cualquiera"))
+        self.assertTrue(jobs.pause_hits(None))         # None = este servidor
 
     def test_los_segundos_en_pausa_se_suman(self):
         self.assertEqual(jobs._sum_paused({"paused_sec": 30, "pause_since": None}), 30)

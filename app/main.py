@@ -418,6 +418,8 @@ def settings_get():
     data = settings.get_all()
     data["jellyfin_key"] = ""          # los secretos no salen al navegador
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    data["plex_token"] = ""
+    data["plex_token_set"] = bool(settings.get("plex_token"))
     data["auth_pass"] = ""
     data["auth_pass_set"] = bool(settings.get("auth_pass"))
     data["auth_secret"] = ""
@@ -430,11 +432,12 @@ def settings_get():
 def settings_put(body: SettingsIn):
     values = dict(body.values or {})
     # vacío = no cambiar; "__clear__" = borrar la clave
-    key = values.pop("jellyfin_key", None)
-    if key == "__clear__":
-        values["jellyfin_key"] = ""
-    elif key:
-        values["jellyfin_key"] = key
+    for secreto in ("jellyfin_key", "plex_token"):
+        key = values.pop(secreto, None)
+        if key == "__clear__":
+            values[secreto] = ""
+        elif key:
+            values[secreto] = key
     values.pop("auth_secret", None)                 # lo gestiona el servidor
     pw = values.pop("auth_pass", None)
     user = values.get("auth_user")
@@ -448,6 +451,8 @@ def settings_put(body: SettingsIn):
     data = settings.update(values)
     data["jellyfin_key"] = ""
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    data["plex_token"] = ""
+    data["plex_token_set"] = bool(settings.get("plex_token"))
     data["auth_pass"] = ""
     data["auth_pass_set"] = bool(settings.get("auth_pass"))
     data["auth_secret"] = ""
@@ -840,10 +845,12 @@ def benchmark_status():
 
 @app.get("/api/jellyfin")
 def jellyfin_info():
-    sessions = jobs.jellyfin_sessions()
-    busy, why, method = jobs.jellyfin_transcode_state()
+    # una sola evaluación: sesiones de Jellyfin y, si está configurado, de Plex
+    st = jobs._evaluate_jellyfin()
+    sessions, busy, why, method = st["sessions"], st["busy"], st["why"], st["method"]
     return {
         "configured": bool(jobs.jf_url() and jobs.jf_key()),
+        "plex_configured": bool(jobs.px_url() and jobs.px_token()),
         "url": jobs.jf_url() or None,
         "method": method,
         "sessions": sessions,
