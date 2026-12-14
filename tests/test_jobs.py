@@ -2240,5 +2240,98 @@ class TestPararElContenedor(Base):
         self.assertEqual(self.job(jid)["interrupted"], 0)
 
 
+class TestVisionadoAlSustituir(Base):
+    """Al sustituir con cambio de extensión Jellyfin ve un ítem nuevo (otro id)
+    y se pierde el visto de cada usuario: se apunta antes y se devuelve después."""
+
+    def setUp(self):
+        super().setUp()
+        settings.update({"jellyfin_url": "http://jf", "jellyfin_key": "k"})
+        self.items = [{"Id": "old00000", "Path": "/Videos/Peliculas/Otra.avi"}]
+        self.usuarios = [{"Id": "u1"}, {"Id": "u2"}, {"Id": "u3"}]
+        self.uds = {
+            ("u1", "old00000"): {"Played": True, "PlayCount": 2, "PlaybackPositionTicks": 0,
+                                 "IsFavorite": False, "LastPlayedDate": "2026-01-02T03:04:05Z"},
+            ("u2", "old00000"): {"Played": False, "PlayCount": 0, "PlaybackPositionTicks": 50000000,
+                                 "IsFavorite": True, "LastPlayedDate": None},
+            ("u3", "old00000"): {"Played": False, "PlayCount": 0, "PlaybackPositionTicks": 0,
+                                 "IsFavorite": False, "LastPlayedDate": None},
+        }
+        self.posts = []
+
+    def api(self, method, path, body=None, timeout=15):
+        if path.startswith("/Items?"):
+            return {"Items": self.items}
+        if path == "/Users":
+            return self.usuarios
+        if path.startswith("/Users/"):
+            uid, iid = path.split("/")[2], path.split("/")[4]
+            return {"UserData": self.uds.get((uid, iid), {})}
+        if method == "POST" and path.startswith("/UserItems/"):
+            iid = path.split("/")[2]
+            uid = path.split("userId=")[1]
+            self.posts.append((uid, iid, body))
+            self.uds[(uid, iid)] = dict(self.uds.get((uid, iid), {}), **body)
+            return {"Played": True}
+        return {}
+
+    def test_apunta_solo_los_que_tienen_datos(self):
+        with mock.patch.object(jobs, "_jf_api", self.api):
+            snap = jobs.jellyfin_watch_snapshot("Peliculas/Otra.avi")
+        self.assertEqual(snap["item"], "old00000")
+        self.assertEqual(sorted(snap["users"]), ["u1", "u2"])
+        self.assertTrue(snap["users"]["u1"]["Played"])
+        self.assertEqual(snap["users"]["u2"]["PlaybackPositionTicks"], 50000000)
+
+    def test_devuelve_lo_visto_al_item_nuevo(self):
+        with mock.patch.object(jobs, "_jf_api", self.api):
+            snap = jobs.jellyfin_watch_snapshot("Peliculas/Otra.avi")
+            self.items = [{"Id": "new11111", "Path": "/Videos/Peliculas/Otra.mkv"}]
+            r = jobs.jellyfin_restore_watch(snap, "Peliculas/Otra.mkv", wait=5)
+        self.assertEqual((r["ok"], r["applied"], r["failed"]), (True, 2, []))
+        self.assertEqual(sorted(u for u, _i, _b in self.posts), ["u1", "u2"])
+        self.assertEqual(self.uds[("u1", "new11111")]["Played"], True)
+        self.assertEqual(self.uds[("u1", "new11111")]["LastPlayedDate"], "2026-01-02T03:04:05Z")
+        self.assertEqual(self.uds[("u2", "new11111")]["PlaybackPositionTicks"], 50000000)
+        self.assertTrue(self.uds[("u2", "new11111")]["IsFavorite"])
+
+    def test_no_pisa_lo_que_el_item_nuevo_ya_tiene(self):
+        with mock.patch.object(jobs, "_jf_api", self.api):
+            snap = jobs.jellyfin_watch_snapshot("Peliculas/Otra.avi")
+            self.items = [{"Id": "new11111", "Path": "/Videos/Peliculas/Otra.mkv"}]
+            self.uds[("u1", "new11111")] = {"Played": True, "PlayCount": 1}
+            jobs.jellyfin_restore_watch(snap, "Peliculas/Otra.mkv", wait=5)
+        self.assertEqual([u for u, _i, _b in self.posts], ["u2"])
+
+    def test_misma_ruta_conserva_y_no_escribe(self):
+        with mock.patch.object(jobs, "_jf_api", self.api):
+            snap = jobs.jellyfin_watch_snapshot("Peliculas/Otra.avi")
+            r = jobs.jellyfin_restore_watch(snap, "Peliculas/Otra.avi", wait=1)
+        self.assertEqual(r["applied"], 0)
+        self.assertEqual(self.posts, [])
+
+    def test_sustituir_cambiando_de_extension_apunta_antes_y_devuelve(self):
+        self.write(os.path.join(LIB, "Peliculas", "Otra.avi"), b"A" * 2048)
+        out = self.write(os.path.join(OUT, "Peliculas", "Otra.mkv"), b"B" * 1024)
+        jid = self.add_job("Otra.avi", status="done", out_path=out, verify_ok=1, size=2048)
+        self.items = [{"Id": "old00000", "Path": "/Videos/Peliculas/Otra.avi"}]
+        visto = []
+        with mock.patch.object(jobs, "_jf_api", self.api), \
+             mock.patch.object(jobs, "jellyfin_restore_watch",
+                               lambda s, r: visto.append((s["item"], r))):
+            ids, errors = jobs.replace_many([jid])
+            self.assertTrue(ids, errors)
+            for _ in range(600):
+                if jobs._state.get("replacing") is None:
+                    break
+                time.sleep(0.05)
+            for _ in range(40):
+                if visto:
+                    break
+                time.sleep(0.05)
+        self.assertIsNone(jobs._state.get("replacing"))
+        self.assertEqual(visto, [("old00000", "Peliculas/Otra.mkv")])
+
+
 if __name__ == "__main__":
     unittest.main()

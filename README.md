@@ -650,6 +650,17 @@ Plex monta la biblioteca en otra ruta (p. ej. `/data/media` en vez de
 `/media`), indícala en *Biblioteca vista por Jellyfin/Plex*. Se puede
 desactivar con la casilla o con `MEDIA_REFRESH=0`.
 
+**El «visto» de Jellyfin se conserva.** Si al sustituir cambia la extensión del
+fichero (p. ej. `.avi` o `.mp4` → `.mkv`), Jellyfin ve un ítem nuevo (otro id) y
+pierde lo que cada usuario tenía visto o a medias. Antes de mover nada, Codec
+Forge apunta el estado de todos los usuarios en el ítem antiguo (`Played`,
+`PlayCount`, posición de reproducción y favorito) y, cuando Jellyfin indexa la
+ruta nueva, se lo devuelve a cada uno por la API (`POST
+/UserItems/{id}/UserData`). Con la misma ruta Jellyfin conserva el ítem y no hay
+nada que hacer; se comprueba igualmente y solo se reescribe lo que se haya
+quedado vacío. Va en segundo plano: no frena la sustitución. No pasa nada si un
+usuario no tenía datos o si Jellyfin ya los había reenganchado por TMDb/IMDb.
+
 ### Sustituir varios a la vez <a id="sustituir-varios-a-la-vez"></a>
 
 En la cola, cada tarjeta tiene una casilla. Al marcar una o varias aparece la
@@ -1115,7 +1126,7 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **289 pruebas**.
+chat ajeno). Ahora mismo son **294 pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación
 `tests` en verde (no se puede mergear con pruebas fallando).

@@ -353,6 +353,135 @@ def jellyfin_refresh(rels):
     return True, ", ".join(dirs)
 
 
+# ------------------------------------------------- visionado al sustituir
+# Al sustituir un original, si el fichero cambia de ruta (p. ej. .avi/.mp4 →
+# .mkv, que es lo que sale de HandBrake) Jellyfin borra el ítem viejo y crea
+# uno nuevo: otro id, y el estado de visto/en curso de cada usuario se pierde
+# (o solo vuelve si Jellyfin logra reengancharlo por TMDb/IMDb). Aquí se apunta
+# antes lo que tenía cada usuario y se devuelve al ítem nuevo después.
+# Con la misma ruta el id no cambia y Jellyfin conserva los datos; se comprueba
+# igualmente y solo se reescribe lo que se haya quedado vacío.
+def _jf_api(method, path, body=None, timeout=15):
+    """Llamada a la API de Jellyfin con la clave guardada. None si falla."""
+    url, key = jf_url(), jf_key()
+    if not (url and key):
+        return None
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        url + path, method=method, data=data,
+        headers={"Authorization": f'MediaBrowser Token="{key}"',
+                 "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as fh:
+            raw = fh.read()
+        return json.loads(raw) if raw else {}
+    except Exception as e:  # noqa: BLE001
+        print(f"[jellyfin] {method} {path}: {type(e).__name__}: {e}", flush=True)
+        return None
+
+
+def _jf_items():
+    """Películas y episodios con su Path, o [] si falla la API."""
+    q = urllib.parse.urlencode({
+        "Recursive": "true", "IncludeItemTypes": "Movie,Episode,Video",
+        "Fields": "Path", "EnableImages": "false", "Limit": "20000"})
+    return (_jf_api("GET", "/Items?" + q) or {}).get("Items") or []
+
+
+def _jf_item_for(rel):
+    """Ítem de Jellyfin que corresponde a `rel` (ruta relativa a la biblioteca):
+    se cruza por el final del Path, así no hace falta configurar la ruta que
+    Jellyfin ve (puede ser /Videos y aquí /media)."""
+    sufijo = "/" + rel.lstrip("/")
+    return next((x for x in _jf_items() if (x.get("Path") or "").endswith(sufijo)), None)
+
+
+def jellyfin_watch_snapshot(rel):
+    """Lo que tenía visto / a medias cada usuario en el ítem de `rel`, antes de
+    sustituirlo. None si no hay Jellyfin, no se encuentra el ítem o nadie tiene
+    datos (así no se toca nada)."""
+    if not (jf_url() and jf_key()):
+        return None
+    it = _jf_item_for(rel)
+    if not it:
+        return None
+    datos = {}
+    for us in _jf_api("GET", "/Users") or []:
+        d = _jf_api("GET", f"/Users/{us['Id']}/Items/{it['Id']}")
+        ud = (d or {}).get("UserData") or {}
+        if ud.get("Played") or ud.get("PlaybackPositionTicks") or \
+                ud.get("PlayCount") or ud.get("IsFavorite"):
+            datos[us["Id"]] = {k: ud.get(k) for k in (
+                "Played", "PlayCount", "PlaybackPositionTicks",
+                "IsFavorite", "LastPlayedDate")}
+    if not datos:
+        return None
+    return {"item": it["Id"], "path": it.get("Path"), "users": datos}
+
+
+def _jf_refresh_dir(dirpath):
+    """Fuerza el escaneo de la carpeta en Jellyfin (si el vigilante no lo ve)."""
+    dirpath = (dirpath or "").rstrip("/")
+    if not dirpath:
+        return False
+    q = urllib.parse.urlencode({
+        "Recursive": "true", "IncludeItemTypes": "CollectionFolder,Folder,Series,Season",
+        "Fields": "Path", "EnableImages": "false", "Limit": "20000"})
+    for it in (_jf_api("GET", "/Items?" + q) or {}).get("Items") or []:
+        if (it.get("Path") or "").rstrip("/") == dirpath:
+            qs = urllib.parse.urlencode({
+                "Recursive": "true", "MetadataRefreshMode": "Default",
+                "ImageRefreshMode": "Default", "ReplaceAllImages": "false",
+                "ReplaceAllMetadata": "false"})
+            _jf_api("POST", f"/Items/{it['Id']}/Refresh?{qs}")
+            return True
+    return False
+
+
+def jellyfin_restore_watch(snap, rel_new, wait=60.0):
+    """Devuelve a cada usuario lo que tenía visto / en curso en el ítem antiguo.
+
+    Espera a que Jellyfin indexe la ruta nueva (refrescando la carpeta si no lo
+    hace solo), y para cada usuario que tuviera datos le deja en el ítem nuevo
+    los mismos valores. Si el ítem ya los conserva (misma ruta, o Jellyfin los
+    reenganchó), no se toca nada. Se llama en segundo plano."""
+    if not snap or not (jf_url() and jf_key()):
+        return None
+    fin = time.time() + wait
+    nuevo, refrescado = None, False
+    while True:
+        nuevo = _jf_item_for(rel_new)
+        if nuevo:
+            break
+        if time.time() >= fin:
+            break
+        if not refrescado:
+            refrescado = True
+            _jf_refresh_dir(os.path.dirname(snap.get("path") or ""))
+        time.sleep(2)
+    if not nuevo:
+        print(f"[jellyfin] visión: no aparece el ítem de {rel_new}", flush=True)
+        return {"ok": False, "error": "no item", "applied": 0, "failed": []}
+    aplicados, fallidos = [], []
+    for uid, ud in snap["users"].items():
+        d = _jf_api("GET", f"/Users/{uid}/Items/{nuevo['Id']}")
+        cur = (d or {}).get("UserData") or {}
+        if cur.get("Played") or cur.get("PlaybackPositionTicks") or (cur.get("PlayCount") or 0) > 0:
+            continue                       # ya lo tiene: no se pisa
+        body = {k: ud.get(k) for k in ("Played", "PlayCount",
+                                       "PlaybackPositionTicks", "IsFavorite")}
+        if ud.get("LastPlayedDate"):
+            body["LastPlayedDate"] = ud["LastPlayedDate"]
+        r = _jf_api("POST", f"/UserItems/{nuevo['Id']}/UserData?" +
+                    urllib.parse.urlencode({"userId": uid}), body)
+        (aplicados if r is not None else fallidos).append(uid)
+    print(f"[jellyfin] visión: {os.path.basename(rel_new)} — ítem {snap['item'][:8]} → "
+          f"{nuevo['Id'][:8]}, devueltos {len(aplicados)} usuario(s), fallos {len(fallidos)}",
+          flush=True)
+    return {"ok": not fallidos, "applied": len(aplicados), "failed": fallidos,
+            "old": snap["item"], "new": nuevo["Id"]}
+
+
 def plex_refresh(rels):
     """Pide a Plex un escaneo parcial de esas carpetas en su sección. (ok, detalle)."""
     url, token = px_url(), px_token()
@@ -4673,6 +4802,16 @@ def _replace_one(item, notify_item=True):
     out = job["out_path"]
     same_ext = os.path.splitext(job["path"])[1].lower() == os.path.splitext(out)[1].lower()
     dest = src_rw if same_ext else os.path.splitext(src_rw)[0] + os.path.splitext(out)[1]
+    rel = job["path"][len(LIBRARY_ROOT) + 1:] if job.get("path", "").startswith(LIBRARY_ROOT + "/") else ""
+    rel_new = rel if dest == src_rw else os.path.splitext(rel)[0] + os.path.splitext(out)[1]
+    # antes de mover nada: qué tenía visto cada usuario en el ítem de Jellyfin
+    # (si el fichero cambia de extensión, Jellyfin lo verá como uno nuevo)
+    watch = None
+    try:
+        if rel and jf_url() and jf_key():
+            watch = jellyfin_watch_snapshot(rel)
+    except Exception as e:  # noqa: BLE001
+        print(f"[jellyfin] visión: no pude apuntar el estado de {job.get('name')}: {e}", flush=True)
 
     conn = db.connect()
     _update(conn, job["id"], message="sustituyendo el original…")
@@ -4740,6 +4879,10 @@ def _replace_one(item, notify_item=True):
     conn.close()
     dur = max(0.001, time.time() - t_start)
     print(f"[replace] job {job['id']} ok en {dur:.1f}s ({total / dur / 1e6:.0f} MB/s)", flush=True)
+    if watch and rel_new:
+        # en segundo plano: esperar a que Jellyfin indexe y devolver el visionado
+        threading.Thread(target=jellyfin_restore_watch, args=(watch, rel_new),
+                         daemon=True, name="jellyfin-watch").start()
     if notify_item:
         if backup:
             notify_event("replace", _T(f"🔁 <b>Original sustituido</b>\n<i>{_tg(job['name'][:80])}</i>\n"
