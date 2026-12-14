@@ -711,6 +711,18 @@ class TestPrevisualizarPistas(Base):
         r = self.prever(self.perfil(audio_langs=["jpn"]))
         self.assertEqual([a["lang"] for a in r["audio_out"]], ["eng", "spa"])
 
+    def test_deu_y_ger_son_el_mismo_idioma(self):
+        aleman = [{"n": 1, "lang": "eng", "channels": 2, "codec": "aac", "br": 128},
+                  {"n": 2, "lang": "ger", "channels": 2, "codec": "aac", "br": 128}]
+        settings.update({"audio_langs": "deu", "audio_prefer_lightest": False})
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=self.perfil()), \
+             mock.patch.object(jobs, "_audio_tracks", return_value=aleman), \
+             mock.patch.object(jobs, "_sub_tracks", return_value=[]):
+            r = jobs.preview_tracks(os.path.join(LIB, "Peliculas", "a.mkv"), "X")
+            args, _ = jobs._audio_plan(os.path.join(LIB, "Peliculas", "a.mkv"), "X")
+        self.assertEqual([a["lang"] for a in r["audio_out"]], ["ger"])
+        self.assertEqual(args, ["--audio-lang-list", "ger"])
+
     def test_regla_de_handbrake_sin_coincidencia(self):
         self.assertEqual(jobs._hb_select(self.AUDIO, ["jpn"], "first", True), self.AUDIO[:1])
         self.assertEqual(jobs._hb_select(self.SUBS, ["jpn"], "all", False), [])

@@ -1810,7 +1810,7 @@ function renderSettings() {
         <div>
           <input id="setaudio" type="text" value="${esc(st.audio_langs || "")}" placeholder="spa,eng">
           <div class="dim small">${L("Códigos ISO 639-2 separados por comas, en orden de preferencia. Vacío = los del perfil de HandBrake.", "Comma-separated ISO 639-2 codes, in order of preference. Empty = use the HandBrake profile's list.")}</div>
-          <div class="dim small">spa · eng · deu · fra · ita · por · nld · jpn · kor · zho · rus · ara · hin · swe · pol</div>
+          <div class="dim small">spa · eng · ger · fre · ita · por · dut · jpn · kor · chi · rus · ara · hin · swe · pol ${L("(también valen deu, fra, zho… y es, en, de…)", "(deu, fra, zho… and es, en, de… also work)")}</div>
         </div>
       </div>
       <div class="setrow">

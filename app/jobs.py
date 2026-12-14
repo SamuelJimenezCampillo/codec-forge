@@ -1747,7 +1747,7 @@ def _audio_plan(path, preset_full):
     if not tracks:
         return [], ""
     pcfg = _preset_audio_cfg(preset_full)
-    wanted = cfg.audio_langs() or (pcfg.get("audio_langs") or [])
+    wanted = [_LANG_ALIAS.get(x, x) for x in (cfg.audio_langs() or (pcfg.get("audio_langs") or []))]
     if not wanted:
         return [], ""          # sin idiomas configurados: no se toca el audio
 
@@ -2024,6 +2024,13 @@ _LANG_ALIAS = {
     "pt": "por", "ru": "rus", "ko": "kor", "zh": "chi", "ca": "cat", "pl": "pol",
     "nl": "dut", "sv": "swe", "no": "nor", "nb": "nob", "da": "dan", "fi": "fin",
     "ar": "ara", "hi": "hin", "tr": "tur", "he": "heb", "el": "gre", "cs": "cze",
+    # ISO 639-2/T → /B: «deu» y «ger» son el mismo alemán, pero HandBrake y las
+    # etiquetas de MKV usan la forma B. Un MP4 trae la T: sin esto, «deu» en
+    # Ajustes no casaba nunca con una pista «ger» (ni al revés).
+    "deu": "ger", "fra": "fre", "zho": "chi", "nld": "dut", "ces": "cze", "ell": "gre",
+    "fas": "per", "ron": "rum", "slk": "slo", "sqi": "alb", "hye": "arm", "eus": "baq",
+    "mya": "bur", "kat": "geo", "isl": "ice", "mkd": "mac", "msa": "may", "cym": "wel",
+    "bod": "tib",
 }
 
 
