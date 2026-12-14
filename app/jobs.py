@@ -1510,24 +1510,54 @@ def verify_output(src, out, preset_full):
     return checks
 
 
-def compute_ssim(src, out, seconds=60):
-    """Compara los primeros N segundos original vs salida. 1.0 = idéntico."""
-    d = _probe(src)
-    v = _vstream(d)
-    if not v:
-        raise RuntimeError("el original no tiene pista de vídeo")
-    w, h = v["width"], v["height"]
-    lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format=yuv420p[a];"
-             f"[1:v]scale={w}:{h}:flags=bicubic,format=yuv420p[b];[a][b]ssim")
+def _ssim_ventana(src, out, w, h, fmt, inicio, duracion):
+    """SSIM de un tramo concreto, con los dos ficheros buscados igual."""
+    lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
+             f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b];[a][b]ssim")
+    busca = ["-ss", f"{inicio:.3f}", "-t", f"{duracion:.3f}"]
     r = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-nostats", "-t", str(seconds), "-i", src,
-         "-t", str(seconds), "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
+        ["ffmpeg", "-hide_banner", "-nostats", *busca, "-i", src,
+         *busca, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
         capture_output=True, text=True, timeout=3600,
     )
     m = re.findall(r"All:([\d.]+)", r.stderr or "")
     if not m:
         raise RuntimeError("SSIM no disponible: " + (r.stderr or "")[-160:])
     return float(m[-1])
+
+
+def compute_ssim(src, out, seconds=60, ventanas=5):
+    """SSIM entre el original y la salida: media de tramos repartidos.
+
+    Medir solo los primeros `seconds` daba falsos positivos: el arranque de una
+    película (logos, rótulos, fundidos) suele ser el trozo peor y no representa
+    el resto. Se reparten `ventanas` tramos por toda la duración, que suman
+    `seconds` en total, y se devuelve su media. Si el vídeo dura menos, se
+    compara entero. El formato conserva la profundidad del original: bajar un
+    10-bit a 8-bit para medir penaliza el número sin motivo.
+    """
+    d = _probe(src)
+    v = _vstream(d)
+    if not v:
+        raise RuntimeError("el original no tiene pista de vídeo")
+    w, h = v["width"], v["height"]
+    fmt = "yuv420p10le" if "10" in str(v.get("pix_fmt") or "") else "yuv420p"
+    try:
+        total = float((d.get("format") or {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        total = 0.0
+    n = max(1, int(ventanas))
+    if total <= 0 or total <= seconds:
+        tramos = [(0.0, total if total > 0 else float(seconds))]
+    else:
+        trozo = seconds / n
+        tramos = []
+        for i in range(n):
+            centro = total * (i + 0.5) / n
+            ini = min(max(0.0, centro - trozo / 2), total - trozo)
+            tramos.append((ini, trozo))
+    valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur) for ini, dur in tramos]
+    return sum(valores) / len(valores)
 
 
 def _ssim_available(job):
