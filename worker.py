@@ -512,8 +512,12 @@ def stop(signum=None, frame=None):
     for proc in list(PROCS.values()):
         if proc.poll() is None:
             _hard_kill(proc.pid)
+    # un solo plazo para todos los hilos (no 4 s por cada uno: con varios
+    # trabajos a la vez se pasaría de los 10 s que da Docker y el aviso al
+    # servidor se perdería por un SIGKILL)
+    limite = time.time() + 4
     for t in [t for t in threading.enumerate() if t.name.startswith("job-")]:
-        t.join(4)          # cada hilo avisa al servidor y termina
+        t.join(max(0.0, limite - time.time()))   # cada hilo avisa y termina
     sys.exit(0)
 
 
