@@ -3893,6 +3893,8 @@ def bulk_action(action, ids, worker=None):
         raise ValueError(_T("acción desconocida", "unknown action"))
     if action in ("top", "bottom"):
         return move_to_edge([int(i) for i in ids], action)
+    if action == "undo" and len(ids) > 1:
+        return undo_many(ids)
     hechos, errores = [], []
     for jid in [int(i) for i in ids]:
         try:
@@ -4157,6 +4159,20 @@ def _bench_plan(pedidos):
     return plan
 
 
+def cancel_benchmark(worker):
+    """Cancela la prueba de velocidad de esa máquina (lo que esté en cola o
+    convirtiendo). El aviso decía «cancélala» y no había con qué."""
+    worker = worker or LOCAL_WORKER
+    conn = db.connect()
+    try:
+        ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM jobs WHERE kind = 'bench' AND status IN ('queued', 'running')"
+            " AND COALESCE(worker, ?) = ?", (LOCAL_WORKER, worker))]
+    finally:
+        conn.close()
+    return [i for i in ids if cancel(i)]
+
+
 def _bench_run(worker, preset, pedidos):
     """Descarga los clips (avisando), crea los trabajos y devuelve sus ids."""
     plan = _bench_plan(pedidos)
@@ -4188,14 +4204,20 @@ def _bench_run(worker, preset, pedidos):
         # solo los de esa máquina: otra prueba en otro equipo sigue viva
         conn.execute("DELETE FROM jobs WHERE kind = 'bench' AND COALESCE(worker, ?) = ?",
                      (LOCAL_WORKER, worker))
+        # por delante de lo que haya en cola: son unos segundos, y detrás de
+        # 1500 conversiones la prueba no llegaba en días
+        frente = conn.execute("SELECT MIN(COALESCE(priority, id)) FROM jobs"
+                              " WHERE status = 'queued'").fetchone()[0] or 0
+        frente -= 10 * (len(prepared) + 1)
         for codec, etiqueta, path, size, dur in prepared:
             nombre = f"Prueba de velocidad {etiqueta} ({BENCH_CODEC_NAMES[codec]})"
+            frente += 10
             cur = conn.execute(
                 "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full, status,"
-                " created, worker, kind, progress) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " created, worker, kind, progress, priority) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (path, f".benchmark/prueba-{codec}-{etiqueta}", nombre,
                  size, dur, hoja, preset, "queued",
-                 time.time(), worker, "bench", 0.0))
+                 time.time(), worker, "bench", 0.0, frente))
             ids.append(cur.lastrowid)
         conn.commit()
     finally:
@@ -4489,6 +4511,10 @@ def _removable(conn, jid):
     if row["status"] in ("queued", "running"):
         return None, {"id": jid, "name": row["name"],
                       "error": _T("está en cola o convirtiendo", "queued or encoding")}
+    if _in_batch(jid):
+        return None, {"id": jid, "name": row["name"],
+                      "error": _T("está en la sustitución en curso: espera a que termine o párala",
+                                  "it is part of the running replacement: wait for it or stop it")}
     return dict(row), None
 
 
@@ -5152,18 +5178,108 @@ def replace_many(ids):
     return batch["ids"], errors
 
 
+def stop_replace():
+    """Pide parar el lote en curso (sustituir o deshacer) al acabar el fichero
+    que tiene entre manos. Devuelve si había lote."""
+    with _lock:
+        cur = _state.get("replacing")
+        if isinstance(cur, dict):
+            cur["stop"] = True
+            return True
+    return False
+
+
+def _in_batch(job_id):
+    """¿Ese trabajo está en el lote en curso y aún no le ha tocado?"""
+    with _lock:
+        cur = _state.get("replacing")
+        if not isinstance(cur, dict):
+            return False
+        ids = list(cur.get("ids") or [])
+        return job_id in ids and ids.index(job_id) + 1 >= int(cur.get("index") or 0)
+
+
+def undo_many(ids):
+    """Deshace varias sustituciones en segundo plano, de una en una, con la
+    misma barra y el mismo candado que sustituir: dentro de la petición, 50
+    ficheros entre montajes eran muchos minutos sin progreso, y un segundo
+    toque lanzaba otra pasada sobre los mismos ficheros."""
+    ids = [int(i) for i in ids]
+    conn = db.connect()
+    try:
+        filas = {r["id"]: dict(r) for r in conn.execute(
+            "SELECT id, name, replaced FROM jobs WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)}
+    finally:
+        conn.close()
+    buenos = [i for i in ids if filas.get(i, {}).get("replaced")]
+    errores = [{"id": i, "error": _T("ese trabajo no está sustituido", "that job is not replaced")}
+               for i in ids if i not in buenos]
+    if not buenos:
+        return [], errores
+    batch = {"mode": "undo", "ids": buenos, "total": len(buenos), "index": 0, "done": 0,
+             "ok": 0, "failed": 0, "pct": 0.0, "current": None, "current_name": None,
+             "copied": 0, "bytes": 0, "errors": []}
+    with _lock:
+        if _state.get("replacing"):
+            return [], [{"id": i, "error": _T("ya hay una sustitución en curso",
+                                              "a replacement is already running")} for i in ids]
+        _state["replacing"] = batch
+    threading.Thread(target=_do_undo_batch, args=(buenos, filas), daemon=True,
+                     name="undo").start()
+    return buenos, errores
+
+
+def _do_undo_batch(ids, filas):
+    try:
+        for n, jid in enumerate(ids, start=1):
+            with _lock:
+                cur = _state.get("replacing")
+                if isinstance(cur, dict) and cur.get("stop"):
+                    break
+                if isinstance(cur, dict):
+                    cur.update(index=n, current=jid, current_name=filas[jid]["name"],
+                               pct=100.0 * (n - 1) / len(ids))
+            try:
+                ok, err = undo_replace(jid)
+            except Exception as e:  # noqa: BLE001
+                ok, err = False, f"{type(e).__name__}: {e}"
+            with _lock:
+                cur = _state.get("replacing")
+                if isinstance(cur, dict):
+                    cur["done"] = n
+                    cur["pct"] = 100.0 * n / len(ids)
+                    cur["ok" if ok else "failed"] = cur.get("ok" if ok else "failed", 0) + 1
+                    if not ok:
+                        cur.setdefault("errors", []).append(
+                            {"id": jid, "name": filas[jid]["name"], "error": err})
+            if not ok:
+                conn = db.connect()
+                try:
+                    _update(conn, jid, message=f"no se pudo deshacer: {err}"[:200])
+                finally:
+                    conn.close()
+    finally:
+        _set(replacing=None)
+
+
 def _do_replace_batch(items):
     notify_each = len(items) == 1
-    ok_n = fail_n = 0
+    ok_n = fail_n = sin_hacer = 0
     cambiados = []                 # rutas relativas sustituidas: se avisa a Jellyfin/Plex
     try:
         for n, item in enumerate(items, start=1):
             job = item["job"]
             with _lock:
                 cur = _state.get("replacing")
-                if isinstance(cur, dict):
+                parar = isinstance(cur, dict) and cur.get("stop")
+                if isinstance(cur, dict) and not parar:
                     cur.update(index=n, current=job["id"], current_name=job["name"],
                                pct=0.0, copied=0)
+            if parar:
+                # «Parar»: el que estaba a medias se terminó entero; los demás
+                # se quedan como estaban, sin tocar
+                sin_hacer = len(items) - (n - 1)
+                break
             try:
                 ok, err = _replace_one(item, notify_item=notify_each)
             except Exception as e:  # noqa: BLE001
@@ -5191,9 +5307,11 @@ def _do_replace_batch(items):
                 cambiados.append(job.get("rel") or job["path"][len(LIBRARY_ROOT) + 1:])
         if not notify_each:
             notify_event("replace", _T(f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
-                                       + (f", {fail_n} con error" if fail_n else ""),
+                                       + (f", {fail_n} con error" if fail_n else "")
+                                       + (f"\nParado: {sin_hacer} sin sustituir" if sin_hacer else ""),
                                        f"🔁 <b>Bulk replacements</b>\n{ok_n} done"
-                                       + (f", {fail_n} failed" if fail_n else "")))
+                                       + (f", {fail_n} failed" if fail_n else "")
+                                       + (f"\nStopped: {sin_hacer} not replaced" if sin_hacer else "")))
     finally:
         _set(replacing=None)
         try:

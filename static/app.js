@@ -1519,10 +1519,26 @@ function renderReplaceBar(rep) {
   const speed = rep.speed ? ` · ${fmtSize(rep.speed)}/s` : "";
   const eta = rep.eta ? L(` · quedan ${fmtDur(rep.eta)}`, ` · ${fmtDur(rep.eta)} left`) : "";
   const pctTxt = pct.toFixed(1).replace(".", ",");
-  $("#replacebar-text").textContent =
-    L(`Sustituyendo original${total > 1 ? `es (${idx} de ${total})` : ""}${name}`, `Replacing original${total > 1 ? `s (${idx} of ${total})` : ""}${name}`) + ` · ${pctTxt} %${bytes}${speed}${eta}`;
+  const deshacer = rep.mode === "undo";
+  const que = deshacer
+    ? L(`Deshaciendo sustitucion${total > 1 ? `es (${idx} de ${total})` : ""}${name}`, `Undoing replacement${total > 1 ? `s (${idx} of ${total})` : ""}${name}`)
+    : L(`Sustituyendo original${total > 1 ? `es (${idx} de ${total})` : ""}${name}`, `Replacing original${total > 1 ? `s (${idx} of ${total})` : ""}${name}`);
+  $("#replacebar-text").textContent = rep.stop
+    ? que + L(" · parando al acabar este fichero…", " · stopping after this file…")
+    : que + ` · ${pctTxt} %${bytes}${speed}${eta}`;
+  // parar solo tiene sentido si queda algo detrás del fichero en curso
+  const stop = $("#replacestop");
+  stop.hidden = total <= 1 || idx >= total || !!rep.stop;
+  stop.textContent = L("Parar", "Stop");
   updateQueueBars();
 }
+
+$("#replacestop").addEventListener("click", async () => {
+  if (!confirm(L("¿Parar? El fichero que está a medias se termina; los que faltan se quedan como están.",
+                 "Stop? The file in progress is finished; the remaining ones are left as they are."))) return;
+  await fetch("/api/jobs/replace/stop", { method: "POST" });
+  await pollJobs();
+});
 
 function renderJobSelBar(rep) {
   const bar = $("#jobselbar");
@@ -1839,10 +1855,12 @@ async function pollJobs() {
     if (state.view !== "queue") renderQueueBadge();
     else if (!usando) renderJobs();
     rep = state.system.replace || null;
+    if (rep) pollJobs._repMode = rep.mode || "replace";
     running = jobCount("running") > 0;
     if (prevRunning && !running) load(false, true);  // refresca la biblioteca al terminar
     if (hadRep && !rep) {
-      toast(L("Sustitución terminada", "Replacement finished"), "ok");
+      toast(pollJobs._repMode === "undo" ? L("Sustituciones deshechas", "Replacements undone")
+                                         : L("Sustitución terminada", "Replacement finished"), "ok");
       load(false, true);
     }
   } catch (e) {
@@ -2887,7 +2905,8 @@ async function benchTick(worker, presetNombre) {
     const hechos = items.filter((x) => ["done", "error", "canceled"].includes(x.status)).length;
     const cabecera = `<div class="dim small bhead">${L("Prueba en", "Test on")} <b>${esc(nombre)}</b>`
       + (presetNombre ? ` · ${esc(presetNombre)}` : "")
-      + (hechos === items.length ? L(" · terminada", " · finished") : "") + "</div>";
+      + (hechos === items.length ? L(" · terminada", " · finished")
+         : ` <button class="btn tiny ghost" data-benchcancel="${esc(worker)}">${L("Cancelar prueba", "Cancel test")}</button>`) + "</div>";
     caja.innerHTML = cabecera + filas;
     if (hechos < items.length) {
       benchTimer = setTimeout(paso, 2000);
@@ -3583,4 +3602,18 @@ document.addEventListener("click", async (e) => {
   state.settings = d.settings || state.settings;
   renderSettings();
   toast(L("Quitado", "Removed"), "ok");
+});
+
+/* ---------- cancelar la prueba de velocidad ---------- */
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("[data-benchcancel]");
+  if (!b) return;
+  b.disabled = true;
+  const r = await fetch("/api/benchmark/cancel", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ worker: b.dataset.benchcancel }),
+  });
+  const d = await r.json().catch(() => ({}));
+  toast(r.ok ? L(`Prueba cancelada (${(d.canceled || []).length})`, `Test cancelled (${(d.canceled || []).length})`)
+             : L("No se pudo cancelar la prueba", "Could not cancel the test"), r.ok ? "ok" : "bad");
 });

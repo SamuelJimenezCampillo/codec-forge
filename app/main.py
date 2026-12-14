@@ -1009,6 +1009,21 @@ def benchmark(req: BenchIn):
     return {"started": True, "job_ids": ids}
 
 
+class BenchCancel(BaseModel):
+    worker: str = ""
+
+
+@app.post("/api/benchmark/cancel")
+def benchmark_cancel(req: BenchCancel):
+    return {"canceled": jobs.cancel_benchmark(req.worker)}
+
+
+@app.post("/api/jobs/replace/stop")
+def job_replace_stop():
+    """Para el lote de sustitución (o de deshacer) al terminar el fichero en curso."""
+    return {"ok": jobs.stop_replace()}
+
+
 @app.get("/api/benchmark/status")
 def benchmark_status():
     return {"items": jobs.bench_status(), "preparing": jobs.bench_preparing()}

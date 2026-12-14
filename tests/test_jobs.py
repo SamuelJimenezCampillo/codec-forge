@@ -2865,5 +2865,84 @@ class TestColaCoherente(Base):
         self.assertIn("sin perfil", err)
 
 
+class TestLotes(Base):
+    """Lotes de sustituir y deshacer: se pueden parar y no se pisan."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(jobs._set, replacing=None)
+
+    def test_parar_un_lote_deja_el_resto_sin_tocar(self):
+        ids = [self.add_job(f"l{i}.mkv", status="done", verify_ok=1) for i in range(4)]
+        items = [{"job": self.job(i), "backup": None, "src_rw": "/x"} for i in ids]
+        hechos = []
+
+        def uno(item, notify_item=True):
+            hechos.append(item["job"]["id"])
+            if len(hechos) == 2:
+                self.assertTrue(jobs.stop_replace())          # «Parar» durante el segundo
+            return True, None
+        jobs._set(replacing={"ids": ids, "total": 4, "index": 0})
+        avisos = []
+        with mock.patch.object(jobs, "_replace_one", side_effect=uno), \
+             mock.patch.object(jobs.scanner, "scan", lambda **k: None), \
+             mock.patch.object(jobs, "_media_refresh_async"), \
+             mock.patch.object(jobs, "notify_event", lambda k, t, *a: avisos.append(t)):
+            jobs._do_replace_batch(items)
+        self.assertEqual(hechos, ids[:2])                     # el segundo se termina; el resto, no
+        self.assertIn("2 sin sustituir", avisos[-1])
+        self.assertIsNone(jobs.status()["replace"])
+
+    def test_no_se_quita_de_la_cola_lo_que_espera_turno_en_el_lote(self):
+        ids = [self.add_job(f"l{i}.mkv", status="done", verify_ok=1) for i in range(3)]
+        jobs._set(replacing={"ids": ids, "total": 3, "index": 2})
+        borrados, omitidos, _f = jobs.delete_many(ids, keep_output=True)
+        self.assertEqual(borrados, [ids[0]])                  # el que ya pasó, sí
+        self.assertEqual(sorted(o["id"] for o in omitidos), ids[1:])
+        self.assertIn("sustitución en curso", omitidos[0]["error"])
+
+    def test_deshacer_varios_va_en_segundo_plano_y_no_se_lanza_dos_veces(self):
+        ids = [self.add_job(f"u{i}.mkv", status="done", verify_ok=1, replaced=1) for i in range(3)]
+        suelto = self.add_job("no.mkv", status="done", verify_ok=1)
+        llamados, paso = [], threading.Event()
+
+        def deshacer(jid):
+            llamados.append(jid)
+            paso.wait(5)
+            return True, None
+        with mock.patch.object(jobs, "undo_replace", side_effect=deshacer):
+            hechos, errores = jobs.bulk_action("undo", ids + [suelto])
+            self.assertEqual(hechos, ids)
+            self.assertEqual([e["id"] for e in errores], [suelto])
+            self.assertEqual(jobs.status()["replace"]["mode"], "undo")
+            otra, err2 = jobs.bulk_action("undo", ids)        # segundo toque
+            self.assertEqual(otra, [])
+            self.assertIn("en curso", err2[0]["error"])
+            paso.set()
+            limite = time.time() + 5
+            while jobs.status()["replace"] and time.time() < limite:
+                time.sleep(0.02)
+        self.assertEqual(llamados, ids)                       # una sola pasada
+
+    def test_la_prueba_de_velocidad_va_delante_y_se_puede_cancelar(self):
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.execute("DELETE FROM workers")       # sin codificadores declarados por otra prueba
+        self.conn.commit()
+        cola = [self.add_job(f"q{i}.mkv", worker="nas", priority=10 * (i + 1)) for i in range(3)]
+        clip = self.write(os.path.join(OUT, ".benchmark", "c.mp4"), b"x")
+        self.addCleanup(shutil.rmtree, os.path.join(OUT, ".benchmark"), True)
+        with mock.patch.object(jobs, "_bench_plan", return_value=[("h264", "720p", "http://x/c.mp4")]), \
+             mock.patch.object(jobs, "ensure_bench_clip", return_value=clip), \
+             mock.patch.object(jobs, "_probe_duration", return_value=10.0), \
+             mock.patch.object(jobs, "_prep"):
+            ids = jobs._bench_run("nas", PRESET, ["h264"])
+        prio = self.job(ids[0])["priority"]
+        self.assertLess(prio, 10)                             # antes que toda la cola
+        self.assertEqual(jobs._first_doable(self.conn, "nas")["id"], ids[0])
+        self.assertEqual(jobs.cancel_benchmark("nas"), ids)
+        self.assertEqual(self.job(ids[0])["status"], "canceled")
+        self.assertEqual([self.job(i)["status"] for i in cola], ["queued"] * 3)
+
+
 if __name__ == "__main__":
     unittest.main()
