@@ -81,7 +81,9 @@ def _restante(job):
 
 def status_text(listado=None, estado=None):
     """Mensaje HTML de /status a partir de jobs.list_jobs() y jobs.status()."""
-    lista = jobs.list_jobs() if listado is None else listado
+    # en marcha y en cola, todos (la lista general se corta en 200)
+    lista = (jobs.list_jobs(5000, "running") + jobs.list_jobs(5000, "queued")
+             if listado is None else listado)
     st = jobs.status() if estado is None else (estado or {})
     en_marcha = [j for j in lista if j.get("status") == "running"]
     en_espera = [j for j in lista if j.get("status") == "queued"]
@@ -186,7 +188,7 @@ _SEL = {"ids": set(), "page": 1}
 def _candidatos():
     """Trabajos terminados, verificados y sin sustituir (los de la web)."""
     try:
-        lista = jobs.list_jobs(limit=500)
+        lista = jobs.list_jobs(5000, "done")
     except Exception:  # noqa: BLE001
         return []
     return [j for j in lista

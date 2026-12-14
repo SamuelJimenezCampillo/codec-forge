@@ -3445,6 +3445,10 @@ def get_job(job_id):
 JOB_FILTERS = {
     "": "1",
     "running": "status = 'running'",
+    # pausados: a mano (pause_manual) o la pausa pedida a un agente; en este
+    # servidor, la pausa a mano también queda en la fila
+    "paused": "status = 'running' AND (COALESCE(pause_requested, 0) = 1"
+              " OR COALESCE(pause_manual, 0) = 1)",
     "queued": "status = 'queued'",
     "done": "status = 'done'",
     "review": "status = 'done' AND COALESCE(verify_ok, 0) != 1",
@@ -3464,6 +3468,109 @@ def job_counts():
         return {k: int(row[k or "all"] or 0) for k in JOB_FILTERS}
     finally:
         conn.close()
+
+
+def job_briefs(filt=None, ids=None):
+    """Resumen de trabajos para la selección de la cola: lo justo para saber
+    qué acciones admite cada uno, sin cargar las tarjetas (con «Seleccionar
+    todo» pueden ser miles). Por filtro (todos los suyos) o por ids."""
+    conn = db.connect()
+    try:
+        if ids is not None:
+            ids = [int(i) for i in ids][:20000]
+            if not ids:
+                return []
+            marks = ",".join("?" * len(ids))
+            cond, params = f"id IN ({marks})", ids
+        else:
+            cond, params = JOB_FILTERS.get(filt or "", "1"), []
+        rows = conn.execute(
+            "SELECT id, name, status, worker, verify_ok, replaced, out_path, ssim,"
+            " ssim_requested, pause_requested FROM jobs"
+            f" WHERE COALESCE(kind,'') != 'bench' AND ({cond}) ORDER BY id", params).fetchall()
+    finally:
+        conn.close()
+    with _lock:
+        local_paused = _state.get("job_id") if _state.get("suspended") else None
+    out = []
+    for r in rows:
+        w = r["worker"] or LOCAL_WORKER
+        out.append({
+            "id": r["id"], "name": r["name"], "status": r["status"], "worker": w,
+            "verify_ok": r["verify_ok"], "replaced": bool(r["replaced"]),
+            "out_path": bool(r["out_path"]), "ssim": r["ssim"] is not None,
+            "ssim_requested": bool(r["ssim_requested"]),
+            # pausado como lo pinta la tarjeta: en local, el proceso congelado;
+            # en un agente, la petición de pausa
+            "paused": r["status"] == "running" and (
+                r["id"] == local_paused if w == LOCAL_WORKER else bool(r["pause_requested"])),
+        })
+    return out
+
+
+BULK_ACTIONS = ("cancel", "retry", "pause", "resume", "ssim", "undo", "worker", "top", "bottom")
+
+
+def move_to_edge(ids, edge):
+    """Lleva esos trabajos en cola al principio o al final de la cola de su
+    máquina, en el orden en que estaban (las flechas ↑↓ de la tarjeta, en
+    bloque). Devuelve (movidos, [{id, error}])."""
+    conn = db.connect()
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, status, COALESCE(priority, id) AS p FROM jobs WHERE id IN (%s)"
+            % ",".join("?" * len(ids)), ids)] if ids else []
+        mover = sorted((r for r in rows if r["status"] == "queued"), key=lambda r: (r["p"], r["id"]))
+        errores = [{"id": r["id"], "error": _T("solo se mueve lo que está en cola",
+                                              "only queued jobs can be moved")}
+                   for r in rows if r["status"] != "queued"]
+        lim = conn.execute("SELECT MIN(COALESCE(priority, id)), MAX(COALESCE(priority, id))"
+                           " FROM jobs WHERE status = 'queued'").fetchone()
+        lo, hi = (lim[0] or 0), (lim[1] or 0)
+        n = len(mover)
+        for k, r in enumerate(mover):
+            p = (lo - 10 * (n - k)) if edge == "top" else (hi + 10 * (k + 1))
+            conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (p, r["id"]))
+        conn.commit()
+        return [r["id"] for r in mover], errores
+    finally:
+        conn.close()
+
+
+def bulk_action(action, ids, worker=None):
+    """Lo mismo que el botón de cada tarjeta, para muchos a la vez. Cada uno
+    se comprueba como si fuera solo: los que no admiten la acción se saltan
+    con su motivo. Devuelve (hechos, [{id, error}])."""
+    if action not in BULK_ACTIONS:
+        raise ValueError(_T("acción desconocida", "unknown action"))
+    if action in ("top", "bottom"):
+        return move_to_edge([int(i) for i in ids], action)
+    hechos, errores = [], []
+    for jid in [int(i) for i in ids]:
+        try:
+            if action == "cancel":
+                ok, err = cancel(jid), _T("no está en cola ni convirtiendo",
+                                          "it is neither queued nor running")
+            elif action == "retry":
+                ok, err = retry(jid), _T("solo se reintenta lo fallido, cancelado o a revisar",
+                                         "only failed, canceled or to-check jobs can be retried")
+            elif action == "pause":
+                ok, err = pause(jid)
+            elif action == "resume":
+                ok, err = resume(jid)
+            elif action == "ssim":
+                ok, err = request_ssim(jid)
+            elif action == "undo":
+                ok, err = undo_replace(jid)
+            else:
+                ok, err = set_job_worker(jid, worker or "")
+        except Exception as e:  # noqa: BLE001
+            ok, err = False, f"{type(e).__name__}: {e}"[:200]
+        if ok:
+            hechos.append(jid)
+        else:
+            errores.append({"id": jid, "error": err or _T("no se pudo", "could not")})
+    return hechos, errores
 
 
 def list_jobs(limit=200, filt=""):
@@ -3937,13 +4044,39 @@ def cancel(job_id):
     return False
 
 
+def can_retry(job):
+    """Fallido, cancelado o terminado «a revisar» (la verificación no salió
+    bien: duración cortada, sin audio…) y sin sustituir."""
+    st = job.get("status")
+    if st in ("error", "canceled"):
+        return True
+    return st == "done" and job.get("verify_ok") != 1 and not job.get("replaced")
+
+
 def retry(job_id):
     conn = db.connect()
+    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if not row or not can_retry(dict(row)):
+        conn.close()
+        return False
+    job = dict(row)
+    if job["status"] == "done":
+        # la conversión que salió mal se borra: si no, la nueva saldría como
+        # «(1)» al lado de la mala (solo dentro de la carpeta de salida)
+        mala = output_file(job)
+        if mala:
+            try:
+                os.remove(mala)
+            except OSError:
+                pass
     # interrupted a 0: el tope de cortes seguidos es para este intento, no para
     # la vida entera del trabajo (si no, un reintento tras 2 cortes caía al 3.º)
     _update(conn, job_id, status="queued", progress=0.0, message=None, log=None,
             started=None, finished=None, eta=None, fps=None, out_path=None,
-            interrupted=0)
+            out_size=None, verify=None, verify_ok=None, ssim=None, ssim_at=None,
+            ssim_requested=0, tg_msg_id=None, cancel_requested=0, pause_requested=0,
+            pause_manual=0, pause_auto=0, pause_since=None, paused_sec=0,
+            requeue_after_jf=0, interrupted=0)
     conn.close()
     start_worker()
     return True
@@ -4169,11 +4302,19 @@ def hold_queue(mode="drain"):
 
 
 def release_queue():
-    """Quita la pausa general y reanuda lo que ella congeló."""
+    """Quita la pausa general y reanuda lo que está en pausa: lo que congeló
+    ella y también lo pausado a mano (es lo que se espera de «Reanudar cola»).
+    Lo pausado por Jellyfin/Plex no se toca: se reanuda solo al terminar."""
     data = queue_hold() or {}
     _save_hold(None)
     reanudados, fallidos = 0, []
-    for jid in data.get("frozen") or []:
+    conn = db.connect()
+    try:
+        a_mano = [r["id"] for r in conn.execute(
+            "SELECT id FROM jobs WHERE status = 'running' AND COALESCE(pause_manual, 0) = 1")]
+    finally:
+        conn.close()
+    for jid in list(dict.fromkeys(list(data.get("frozen") or []) + a_mano)):
         # lo que terminó, se canceló o falló mientras estaba congelado no es un
         # fallo al reanudar: simplemente ya no está en marcha
         conn = db.connect()

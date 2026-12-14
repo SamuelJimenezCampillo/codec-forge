@@ -26,6 +26,9 @@ const state = {
   logOpen: new Set(),
   checksOpen: new Set(),
   jobSel: new Set(),
+  // resumen de cada trabajo seleccionado (estado, si tiene salida…), esté
+  // cargado en la lista o no: con «Seleccionar todo» pueden ser miles
+  jobInfo: new Map(),
   jobFilter: localStorage.getItem("jobFilter") || "",   // filtro de la cola por estado
   // la cola se pide por páginas: se carga más al llegar al final (scroll infinito)
   jobLimit: 200,
@@ -820,6 +823,70 @@ function hasOutput(j) {
   return !!(j && j.out_path && !j.replaced);
 }
 
+// resumen de un trabajo cargado, con la misma forma que manda /api/jobs/selection
+function jobBrief(j, sys) {
+  const w = j.worker || "local";
+  return {
+    id: j.id, name: j.name, status: j.status, worker: w, verify_ok: j.verify_ok,
+    replaced: !!j.replaced, out_path: !!j.out_path, ssim: j.ssim != null,
+    ssim_requested: !!j.ssim_requested,
+    paused: j.status === "running" && (w === "local"
+      ? !!(sys && sys.suspended && String(sys.job_id) === String(j.id))
+      : !!j.pause_requested),
+  };
+}
+
+// qué acciones admite cada uno: las mismas reglas que los botones de la tarjeta
+const JOB_CAN = {
+  cancel: (j) => j.status === "running" || j.status === "queued",
+  pause: (j) => j.status === "running" && !j.paused,
+  resume: (j) => j.status === "running" && j.paused,
+  // también los terminados «a revisar» (duración cortada, sin audio…)
+  retry: (j) => j.status === "error" || j.status === "canceled"
+    || (j.status === "done" && j.verify_ok !== 1 && !j.replaced),
+  replace: (j) => j.status === "done" && j.verify_ok === 1 && !j.replaced,
+  undo: (j) => j.status === "done" && j.verify_ok === 1 && j.replaced
+    && !!(state.system && state.system.keep_originals),
+  ssim: (j) => j.status === "done" && !j.ssim && !j.ssim_requested && j.out_path,
+  worker: (j) => j.status === "queued",
+  top: (j) => j.status === "queued",
+  bottom: (j) => j.status === "queued",
+  dequeue: (j) => j.status !== "running" && j.status !== "queued",
+  delout: (j) => j.status !== "running" && j.status !== "queued" && hasOutput(j),
+};
+
+function selectedBriefs() {
+  return [...state.jobSel].map((id) => state.jobInfo.get(id)).filter(Boolean);
+}
+
+async function fetchBriefs(body) {
+  const r = await fetch("/api/jobs/selection", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(r.status);
+  return (await r.json()).jobs || [];
+}
+
+// antes de actuar se pide el estado actual de lo seleccionado: lo que no está
+// cargado puede haber cambiado (terminado, empezado…) desde que se marcó
+async function refreshSelection() {
+  if (!state.jobSel.size) return;
+  const ids = [...state.jobSel];
+  const fresh = await fetchBriefs({ ids });
+  const vivos = new Set(fresh.map((b) => b.id));
+  fresh.forEach((b) => state.jobInfo.set(b.id, b));
+  ids.forEach((id) => { if (!vivos.has(id)) { state.jobSel.delete(id); state.jobInfo.delete(id); } });
+}
+
+function syncJobSelectAll() {
+  const f = jobFilterDef();
+  const marcados = selectedBriefs().filter(f.test).length;
+  const total = state.jobTotal || visibleJobs().length;
+  const all = $("#jobselectall");
+  all.checked = total > 0 && marcados >= total;
+  all.indeterminate = marcados > 0 && !all.checked;
+}
+
 function dequeueConfirmText(jobs) {
   const partes = [];
   if (jobs.length === 1) {
@@ -940,6 +1007,9 @@ $("#holdbox").addEventListener("click", async (e) => {
 const JOB_FILTERS = [
   { key: "", dot: "#4f9cf9", es: "Todos", en: "All", test: () => true },
   { key: "running", dot: "#4f9cf9", es: "Convirtiendo", en: "Converting", test: (j) => j.status === "running" },
+  // pausados (a mano o la pausa pedida a un agente): para reanudarlos de golpe
+  { key: "paused", dot: "#d29922", es: "Pausados", en: "Paused",
+    test: (j) => j.status === "running" && ("paused" in j ? j.paused : !!(j.pause_requested || j.pause_manual)) },
   { key: "queued", dot: "#8a94a6", es: "En cola", en: "Queued", test: (j) => j.status === "queued" },
   { key: "done", dot: "#3fb950", es: "Terminados", en: "Done", test: (j) => j.status === "done" },
   // terminados cuya verificación no salió bien del todo (el «⚠ revisar»)
@@ -1043,14 +1113,20 @@ function renderJobs() {
 
   // limpia selecciones de trabajos que ya no están en la lista (o que el
   // filtro ha dejado fuera de la vista)
-  const alive = new Set(jobs.map((j) => j.id));
-  [...state.jobSel].forEach((id) => { if (!alive.has(id)) state.jobSel.delete(id); });
+  // los cargados refrescan su resumen; la selección pierde lo que el filtro
+  // deja fuera (no lo que simplemente no está cargado)
+  state.jobs.forEach((j) => state.jobInfo.set(j.id, jobBrief(j, state.system)));
+  const fsel = jobFilterDef();
+  [...state.jobSel].forEach((id) => {
+    const b = state.jobInfo.get(id);
+    if (b && !fsel.test(b)) state.jobSel.delete(id);
+  });
 
   const sys = state.system || {};
   const rep = sys.replace || null;
   renderReplaceBar(rep);
   renderJobSelBar(rep);
-  $("#jobselectall").checked = jobs.length > 0 && jobs.every((j) => state.jobSel.has(j.id));
+  syncJobSelectAll();
 
   const sessions = sys.sessions || [];
   let banner = "";
@@ -1163,7 +1239,7 @@ function renderJobs() {
       (j.status === "running" && !pausedNow)
         ? `<button class="btn tiny ghost" data-act="pause" data-id="${j.id}">${L("Pausar", "Pause")}</button>`
         : "",
-      (j.status === "error" || j.status === "canceled") ? `<button class="btn tiny ghost" data-act="retry" data-id="${j.id}">${L("Reintentar", "Retry")}</button>` : "",
+      JOB_CAN.retry(j) ? `<button class="btn tiny ghost" data-act="retry" data-id="${j.id}">${L("Reintentar", "Retry")}</button>` : "",
       (j.status === "done" && j.verify_ok === 1)
         ? (j.replaced
           ? (sys.keep_originals
@@ -1347,7 +1423,15 @@ function renderJobs() {
         return;
       }
       if (act === "cancel") await fetch(`/api/jobs/${id}/cancel`, { method: "POST" });
-      if (act === "retry") await fetch(`/api/jobs/${id}/retry`, { method: "POST" });
+      if (act === "retry") {
+        const job = state.jobs.find((x) => String(x.id) === String(id));
+        if (job && job.status === "done" && !confirm(L(
+          "¿Reintentar? Se borra la conversión que salió mal y se vuelve a convertir.",
+          "Retry? The bad conversion is deleted and converted again."))) return;
+        const r = await fetch(`/api/jobs/${id}/retry`, { method: "POST" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.ok === false) toast(L("No se puede reintentar", "Cannot retry"), "bad");
+      }
       await pollJobs();
     });
   });
@@ -1356,8 +1440,7 @@ function renderJobs() {
       const id = Number(cb.dataset.id);
       if (cb.checked) state.jobSel.add(id); else state.jobSel.delete(id);
       renderJobSelBar(rep);
-      const vis = visibleJobs();
-      $("#jobselectall").checked = vis.length > 0 && vis.every((j) => state.jobSel.has(j.id));
+      syncJobSelectAll();
     });
   });
 }
@@ -1387,7 +1470,7 @@ function renderReplaceBar(rep) {
 
 function renderJobSelBar(rep) {
   const bar = $("#jobselbar");
-  const jobs = state.jobs.filter((j) => state.jobSel.has(j.id));
+  const jobs = selectedBriefs();
   if (!jobs.length) {
     bar.hidden = true;
     $("#jobselcount").textContent = L("0 seleccionados", "0 selected");
@@ -1395,29 +1478,118 @@ function renderJobSelBar(rep) {
     return;
   }
   bar.hidden = false;
-  const canRep = jobs.filter((j) => j.status === "done" && j.verify_ok === 1 && !j.replaced);
-  const canDel = jobs.filter((j) => j.status !== "queued" && j.status !== "running");
-  const canDelOut = canDel.filter(hasOutput);
-  $("#jobselcount").textContent = L(
-    `${jobs.length} seleccionado${jobs.length === 1 ? "" : "s"} · ${canRep.length} para sustituir · ${canDel.length} para quitar`,
-    `${jobs.length} selected · ${canRep.length} to replace · ${canDel.length} to remove`);
-  const br = $("#bulkreplace");
-  br.disabled = !canRep.length || !!rep;
-  br.textContent = canRep.length > 1 ? L(`Sustituir ${canRep.length} originales`, `Replace ${canRep.length} originals`) : L("Sustituir original", "Replace original");
-  const bd = $("#bulkdel");
-  bd.disabled = !canDel.length || !!rep;
-  bd.textContent = canDel.length > 1 ? L(`Quitar ${canDel.length} de la cola`, `Remove ${canDel.length} from queue`) : L("Quitar de la cola", "Remove from queue");
-  const bo = $("#bulkdelout");
-  bo.disabled = !canDelOut.length || !!rep;
-  bo.textContent = canDelOut.length > 1 ? L(`Borrar ${canDelOut.length} convertidos`, `Delete ${canDelOut.length} conversions`) : L("Borrar convertido", "Delete conversion");
+  $("#jobselcount").textContent = L(`${jobs.length} seleccionado${jobs.length === 1 ? "" : "s"}`,
+                                    `${jobs.length} selected`);
+  $("#bulkclear").textContent = L("Limpiar selección", "Clear selection");
+  const n = {};
+  Object.keys(JOB_CAN).forEach((k) => { n[k] = jobs.filter(JOB_CAN[k]).length; });
+  // cada botón dice a cuántos afecta; los que no admite ninguno no se ven
+  const boton = (id, k, una, varias, bloquea) => {
+    const b = $(id);
+    b.hidden = !n[k];
+    b.disabled = !n[k] || !!bloquea;
+    b.textContent = n[k] > 1 ? varias(n[k]) : una;
+  };
+  boton("#bulkreplace", "replace", L("Sustituir original", "Replace original"),
+        (c) => L(`Sustituir ${c} originales`, `Replace ${c} originals`), rep);
+  boton("#bulkresume", "resume", L("Reanudar", "Resume"), (c) => L(`Reanudar ${c}`, `Resume ${c}`));
+  boton("#bulkpause", "pause", L("Pausar", "Pause"), (c) => L(`Pausar ${c}`, `Pause ${c}`));
+  boton("#bulkretry", "retry", L("Reintentar", "Retry"), (c) => L(`Reintentar ${c}`, `Retry ${c}`));
+  boton("#bulkssim", "ssim", L("Analizar calidad", "Check quality"),
+        (c) => L(`Analizar calidad de ${c}`, `Check quality of ${c}`));
+  boton("#bulkundo", "undo", L("Deshacer sustitución", "Undo replace"),
+        (c) => L(`Deshacer ${c} sustituciones`, `Undo ${c} replacements`), rep);
+  boton("#bulktop", "top", L("Al principio de la cola", "To the front"),
+        (c) => L(`${c} al principio de la cola`, `${c} to the front`));
+  boton("#bulkbottom", "bottom", L("Al final de la cola", "To the back"),
+        (c) => L(`${c} al final de la cola`, `${c} to the back`));
+  boton("#bulkcancel", "cancel", L("Cancelar", "Cancel"), (c) => L(`Cancelar ${c}`, `Cancel ${c}`));
+  boton("#bulkdel", "dequeue", L("Quitar de la cola", "Remove from queue"),
+        (c) => L(`Quitar ${c} de la cola`, `Remove ${c} from queue`), rep);
+  boton("#bulkdelout", "delout", L("Borrar convertido", "Delete conversion"),
+        (c) => L(`Borrar ${c} convertidos`, `Delete ${c} conversions`), rep);
+  // cambiar de máquina, para lo que aún está en cola
+  $("#bulkmove").hidden = !n.worker;
+  const sel = $("#bulkworker");
+  if (n.worker && !sel.matches(":focus")) {
+    const prev = sel.value;
+    sel.innerHTML = (state.workers.length ? state.workers : [{ name: "local" }]).map((w) =>
+      `<option value="${esc(w.name)}">${esc(w.name === "local" ? L("este servidor", "this server") : w.name)}</option>`).join("");
+    if (prev) sel.value = prev;
+    $("#bulkworkergo").textContent = n.worker > 1
+      ? L(`Mover ${n.worker} a esa máquina`, `Move ${n.worker} to that machine`)
+      : L("Mover a esa máquina", "Move to that machine");
+  }
   updateQueueBars();
 }
 
-$("#jobselectall").addEventListener("change", (e) => {
-  if (e.target.checked) visibleJobs().forEach((j) => state.jobSel.add(j.id));
-  else state.jobSel.clear();
+$("#jobselectall").addEventListener("change", async (e) => {
+  const all = e.target;
+  if (!all.checked) { state.jobSel.clear(); renderJobs(); return; }
+  visibleJobs().forEach((j) => state.jobSel.add(j.id));
+  // la lista va por páginas: si hay más de los cargados, se piden todos los
+  // del filtro (resumidos) para que las acciones lleguen a todos
+  if (state.jobTotal > state.jobs.length) {
+    all.disabled = true;
+    try {
+      const briefs = await fetchBriefs({ filter: state.jobFilter });
+      briefs.forEach((b) => { state.jobInfo.set(b.id, b); state.jobSel.add(b.id); });
+    } catch (err) {
+      toast(L("No se pudo obtener la lista completa", "Could not get the full list"), "bad");
+    } finally {
+      all.disabled = false;
+    }
+  }
   renderJobs();
 });
+
+// acción en bloque: se refresca lo seleccionado, se filtra lo que la admite,
+// se confirma si hace falta y la hace el servidor uno a uno
+async function runBulk(action, can, confirmText, extra) {
+  try {
+    await refreshSelection();
+  } catch (e) { /* se actúa con lo que se sabe; el servidor comprueba cada uno */ }
+  const jobs = selectedBriefs().filter(can);
+  if (!jobs.length) { renderJobs(); return; }
+  const aviso = confirmText ? confirmText(jobs) : null;   // null = no hace falta preguntar
+  if (aviso && !confirm(aviso)) return;
+  const r = await fetch("/api/jobs/bulk", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ids: jobs.map((j) => j.id), ...(extra || {}) }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(d.detail || L("No se pudo", "Could not"), "bad"); return; }
+  const hechos = (d.done || []).length, errs = d.errors || [];
+  let msg = L(`${hechos} hecho(s)`, `${hechos} done`);
+  if (errs.length) msg += L(` · ${errs.length} no: ${errs[0].error}`, ` · ${errs.length} not: ${errs[0].error}`);
+  toast(msg, errs.length && !hechos ? "bad" : "ok");
+  state.jobSel.clear();
+  await pollJobs();
+}
+
+$("#bulkcancel").addEventListener("click", () => runBulk("cancel", JOB_CAN.cancel, (jobs) => {
+  const corriendo = jobs.filter((j) => j.status === "running").length;
+  return L(`¿Cancelar ${jobs.length} trabajo(s)?`, `Cancel ${jobs.length} job(s)?`)
+    + (corriendo ? "\n\n" + L(`${corriendo} se están convirtiendo: se cortan y se pierde lo que llevaban.`,
+                                `${corriendo} are converting: they stop and lose their progress.`) : "");
+}));
+$("#bulkpause").addEventListener("click", () => runBulk("pause", JOB_CAN.pause));
+$("#bulkresume").addEventListener("click", () => runBulk("resume", JOB_CAN.resume));
+$("#bulkretry").addEventListener("click", () => runBulk("retry", JOB_CAN.retry, (jobs) => {
+  const malos = jobs.filter((j) => j.status === "done").length;
+  return malos
+    ? L(`¿Reintentar ${jobs.length}? De ${malos} que salieron «a revisar» se borra la conversión que salió mal y se vuelve a convertir.`,
+        `Retry ${jobs.length}? For ${malos} marked “to check”, the bad conversion is deleted and converted again.`)
+    : null;
+}));
+$("#bulkssim").addEventListener("click", () => runBulk("ssim", JOB_CAN.ssim));
+$("#bulkundo").addEventListener("click", () => runBulk("undo", JOB_CAN.undo, (jobs) =>
+  L(`¿Deshacer ${jobs.length} sustitución(es)? Vuelve el original a su sitio y la conversión a la carpeta de salida.`,
+    `Undo ${jobs.length} replacement(s)? The original goes back in place and the conversion back to the output folder.`)));
+$("#bulktop").addEventListener("click", () => runBulk("top", JOB_CAN.top));
+$("#bulkbottom").addEventListener("click", () => runBulk("bottom", JOB_CAN.bottom));
+$("#bulkworkergo").addEventListener("click", () =>
+  runBulk("worker", JOB_CAN.worker, null, { worker: $("#bulkworker").value }));
 
 $("#bulkclear").addEventListener("click", () => {
   state.jobSel.clear();
@@ -1425,9 +1597,8 @@ $("#bulkclear").addEventListener("click", () => {
 });
 
 $("#bulkreplace").addEventListener("click", async () => {
-  const ids = state.jobs
-    .filter((j) => state.jobSel.has(j.id) && j.status === "done" && j.verify_ok === 1 && !j.replaced)
-    .map((j) => j.id);
+  try { await refreshSelection(); } catch (e) { /* lo comprueba el servidor */ }
+  const ids = selectedBriefs().filter(JOB_CAN.replace).map((j) => j.id);
   if (!ids.length) return;
   const b = $("#bulkreplace");
   b.disabled = true;
@@ -1473,8 +1644,8 @@ $("#bulkreplace").addEventListener("click", async () => {
 });
 
 $("#bulkdel").addEventListener("click", async () => {
-  const jobs = state.jobs.filter((j) =>
-    state.jobSel.has(j.id) && j.status !== "queued" && j.status !== "running");
+  try { await refreshSelection(); } catch (e) { /* lo comprueba el servidor */ }
+  const jobs = selectedBriefs().filter(JOB_CAN.dequeue);
   if (!jobs.length) return;
   if (!confirm(dequeueConfirmText(jobs))) return;
   const r = await fetch("/api/jobs/bulk-delete", {
@@ -1491,8 +1662,8 @@ $("#bulkdel").addEventListener("click", async () => {
 });
 
 $("#bulkdelout").addEventListener("click", async () => {
-  const jobs = state.jobs.filter((j) =>
-    state.jobSel.has(j.id) && j.status !== "queued" && j.status !== "running" && hasOutput(j));
+  try { await refreshSelection(); } catch (e) { /* lo comprueba el servidor */ }
+  const jobs = selectedBriefs().filter(JOB_CAN.delout);
   if (!jobs.length) return;
   const pv = await removePreview(jobs.map((j) => j.id));
   if (!confirm(removeConfirmText(jobs, pv))) return;
@@ -1528,6 +1699,13 @@ async function pollJobs() {
     state.system = d.system || {};
     state.jobCounts = d.counts || null;
     state.jobTotal = d.total ?? state.jobs.length;
+    // lo seleccionado que no está cargado también cambia (termina, empieza…)
+    const cargados = new Set(state.jobs.map((j) => j.id));
+    if ([...state.jobSel].some((id) => !cargados.has(id))
+        && (!pollJobs._sel || Date.now() - pollJobs._sel > 5000)) {
+      pollJobs._sel = Date.now();
+      try { await refreshSelection(); } catch (e) { /* en la siguiente vuelta */ }
+    }
     // no se repinta mientras hay un desplegable (máquina, perfil) o un campo
     // en uso: el repintado cada 2 s se llevaba por delante la selección a
     // medio hacer y el cambio se perdía

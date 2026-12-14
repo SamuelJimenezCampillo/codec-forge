@@ -106,7 +106,21 @@
   <div class="queuebars" id="queuebars" hidden>
     <div class="jobselbar" id="jobselbar" hidden>
       <span id="jobselcount">0 seleccionados</span>
+      <!-- las mismas acciones que cada tarjeta; solo se ven las que admite
+           algún seleccionado -->
       <button class="btn tiny" id="bulkreplace">Sustituir originales</button>
+      <button class="btn tiny" id="bulkresume" hidden>Reanudar</button>
+      <button class="btn tiny ghost" id="bulkpause" hidden>Pausar</button>
+      <button class="btn tiny ghost" id="bulkretry" hidden>Reintentar</button>
+      <button class="btn tiny ghost" id="bulkssim" hidden>Analizar calidad</button>
+      <button class="btn tiny ghost" id="bulkundo" hidden>Deshacer sustitución</button>
+      <button class="btn tiny ghost" id="bulktop" hidden>Al principio</button>
+      <button class="btn tiny ghost" id="bulkbottom" hidden>Al final</button>
+      <span class="bulkmove" id="bulkmove" hidden>
+        <select id="bulkworker"></select>
+        <button class="btn tiny ghost" id="bulkworkergo">Cambiar de máquina</button>
+      </span>
+      <button class="btn tiny ghost" id="bulkcancel" hidden>Cancelar</button>
       <button class="btn tiny ghost" id="bulkdel">Quitar de la cola</button>
       <button class="btn tiny ghost danger" id="bulkdelout">Borrar convertido</button>
       <button class="btn tiny ghost" id="bulkclear">Limpiar selección</button>

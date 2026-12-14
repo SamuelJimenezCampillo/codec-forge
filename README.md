@@ -500,8 +500,9 @@ lo que está convirtiendo:
 
 La pausa se guarda en la base de datos: tras actualizar y reiniciar, nada
 arranca hasta pulsar **Reanudar cola**. Encolar sigue funcionando mientras
-tanto. Al reanudar solo se descongela lo que congeló la pausa (lo que habías
-pausado tú a mano sigue pausado).
+tanto. Al reanudar se reanuda todo lo que está en pausa, lo que congeló ella y
+lo que pausaste a mano; lo pausado por Jellyfin/Plex sigue esperando a que
+terminen de transcodificar.
 
 - Perfiles: se leen de `presets.json` de la GUI de HandBrake (todos los built-in
   + los tuyos, "Mis perfiles" primero). Se ejecutan con el mismo `HandBrakeCLI
@@ -653,7 +654,15 @@ desactivar con la casilla o con `MEDIA_REFRESH=0`.
 ### Sustituir varios a la vez <a id="sustituir-varios-a-la-vez"></a>
 
 En la cola, cada tarjeta tiene una casilla. Al marcar una o varias aparece la
-barra de selección con **Sustituir N originales** y **Quitar N de la cola**.
+barra de selección con las mismas acciones que cada tarjeta, para todos los
+marcados a la vez: sustituir, quitar de la cola, borrar la conversión,
+reintentar (también los «a revisar»: se borra la conversión mala y se vuelve a
+convertir), pausar, reanudar, cancelar, analizar calidad, deshacer la
+sustitución, llevar al principio o al final de la cola y cambiar de máquina.
+Cada botón dice a cuántos afecta y solo aparecen los que admite alguno de los
+marcados. Con un filtro puesto (por ejemplo «Pausados» o «Con error»),
+**Seleccionar todo** marca todos los de ese filtro, también los que aún no se
+han cargado en la lista.
 Arriba de la lista hay un **Seleccionar todo** alineado con esas casillas, que
 marca o desmarca todas de una vez (solo las que deja ver el filtro: con «Con
 error» puesto, se quitan de golpe todas las fallidas sin tocar el resto).

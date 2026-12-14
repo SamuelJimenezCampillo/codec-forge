@@ -157,7 +157,7 @@ class TestStatus(Base):
         enviados = []
         with mock.patch.object(bot.jobs, "notify", lambda t: enviados.append(t)), \
              mock.patch.object(bot.jobs, "TG_CHAT", "111"), \
-             mock.patch.object(bot.jobs, "list_jobs", lambda: []):
+             mock.patch.object(bot.jobs, "list_jobs", lambda *a, **k: []):
             bot._atiende({"message": {"chat": {"id": 111}, "text": "/status"}})
             bot._atiende({"message": {"chat": {"id": 111}, "text": "/status@codec_bot"}})
             bot._atiende({"message": {"chat": {"id": 111}, "text": "/start"}})

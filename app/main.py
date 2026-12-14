@@ -768,6 +768,39 @@ def job_bulk_replace(body: BulkIds):
     return {"started": started, "errors": errors}
 
 
+class SelectionIn(BaseModel):
+    filter: str | None = None
+    ids: list[int] | None = None
+
+
+@app.post("/api/jobs/selection")
+def job_selection(body: SelectionIn):
+    """Resumen de todos los trabajos de un filtro (o de unos ids): para que
+    «Seleccionar todo» marque todos, no solo los cargados, y la barra sepa qué
+    acciones admite cada uno."""
+    filt = body.filter if body.filter in jobs.JOB_FILTERS else ""
+    return {"jobs": jobs.job_briefs(filt, body.ids)}
+
+
+class BulkAction(BaseModel):
+    action: str
+    ids: list[int]
+    worker: str | None = None
+
+
+@app.post("/api/jobs/bulk")
+def job_bulk(body: BulkAction):
+    """Cancelar, reintentar, pausar, reanudar, analizar calidad, deshacer la
+    sustitución o cambiar de máquina, para muchos a la vez."""
+    if not body.ids:
+        raise HTTPException(400, jobs._T("sin trabajos seleccionados", "no jobs selected"))
+    try:
+        hechos, errores = jobs.bulk_action(body.action, body.ids, body.worker)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"done": hechos, "errors": errores}
+
+
 @app.post("/api/jobs/bulk-delete")
 def job_bulk_delete(body: BulkIds):
     if not body.ids:

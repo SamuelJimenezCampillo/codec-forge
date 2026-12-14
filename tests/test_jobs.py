@@ -2054,7 +2054,7 @@ class TestColaPorPaginas(Base):
         d = TestClient(app).get("/api/jobs").json()
         self.assertEqual(len(d["jobs"]), 200)
         self.assertEqual(d["counts"], {"": 482, "running": 1, "queued": 450, "done": 30,
-                                       "review": 5, "error": 1, "canceled": 0})
+                                       "review": 5, "error": 1, "canceled": 0, "paused": 0})
         self.assertEqual(d["total"], 482)
         self.assertEqual(d["jobs"][0]["status"], "running")      # el orden de siempre
 
@@ -2098,18 +2098,22 @@ class TestPausaGeneral(Base):
              mock.patch.object(jobs, "start_worker"):
             self.assertIsNotNone(jobs.claim("nas"))
 
-    def test_congelar_y_reanudar_solo_lo_que_ella_paro(self):
+    def test_congelar_y_reanudar_todo_lo_pausado(self):
         a = self.add_job("a.mkv", status="running", worker="nas", started=time.time())
         b = self.add_job("b.mkv", status="running", worker="pc", started=time.time())
         tuyo = self.add_job("c.mkv", status="running", worker="pc", started=time.time(),
                             pause_requested=1, pause_manual=1)          # pausado antes, a mano
+        jellyfin = self.add_job("d.mkv", status="running", worker="pc", started=time.time(),
+                                pause_requested=1, pause_auto=1)            # lo pausó Jellyfin
         hold = jobs.hold_queue("freeze")
         self.assertEqual(sorted(hold["frozen"]), [a, b])
         self.assertEqual([self.job(j)["pause_requested"] for j in (a, b)], [1, 1])
         with mock.patch.object(jobs, "start_worker"):
             r = jobs.release_queue()
-        self.assertEqual(r, {"resumed": 2, "failed": []})
-        self.assertEqual([self.job(j)["pause_requested"] for j in (a, b, tuyo)], [0, 0, 1])
+        # «Reanudar cola» reanuda también lo pausado a mano; lo de Jellyfin
+        # sigue esperando a que termine
+        self.assertEqual(r, {"resumed": 3, "failed": []})
+        self.assertEqual([self.job(j)["pause_requested"] for j in (a, b, tuyo, jellyfin)], [0, 0, 0, 1])
         self.assertIsNone(jobs.queue_hold())
 
     def test_se_guarda_en_la_base(self):
@@ -2238,6 +2242,130 @@ class TestPararElContenedor(Base):
         with mock.patch.object(jobs, "start_worker"):
             self.assertTrue(jobs.retry(jid))
         self.assertEqual(self.job(jid)["interrupted"], 0)
+
+
+class TestAccionesEnBloque(Base):
+    """La barra de selección hace lo mismo que el botón de cada tarjeta, para
+    todos los seleccionados aunque no estén cargados en la lista."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+
+    def test_seleccion_de_todo_un_filtro_aunque_pase_de_200(self):
+        for i in range(250):
+            self.add_job(f"d{i}.mkv", status="done", verify_ok=1, out_path=f"/output/d{i}.mkv")
+        self.add_job("e.mkv", status="error")
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        d = c.post("/api/jobs/selection", json={"filter": "done"}).json()["jobs"]
+        self.assertEqual(len(d), 250)
+        self.assertEqual(set(d[0]), {"id", "name", "status", "worker", "verify_ok", "replaced",
+                                     "out_path", "ssim", "ssim_requested", "paused"})
+        self.assertTrue(all(b["status"] == "done" and b["out_path"] for b in d))
+        uno = c.post("/api/jobs/selection", json={"ids": [d[0]["id"], 999999]}).json()["jobs"]
+        self.assertEqual([b["id"] for b in uno], [d[0]["id"]])       # los que ya no existen, fuera
+
+    def test_reintentar_solo_lo_fallido_o_cancelado(self):
+        e = self.add_job("e.mkv", status="error", message="x")
+        c = self.add_job("c.mkv", status="canceled")
+        d = self.add_job("d.mkv", status="done", verify_ok=1)
+        with mock.patch.object(jobs, "start_worker"):
+            hechos, errores = jobs.bulk_action("retry", [e, c, d])
+        self.assertEqual(sorted(hechos), [e, c])
+        self.assertEqual([x["id"] for x in errores], [d])
+        self.assertEqual([self.job(j)["status"] for j in (e, c, d)], ["queued", "queued", "done"])
+        self.assertFalse(jobs.retry(d))                  # la ruta suelta también lo comprueba
+
+    def test_cancelar_pausar_y_reanudar_en_agentes(self):
+        q = self.add_job("q.mkv", worker="nas")
+        r1 = self.add_job("r1.mkv", status="running", worker="nas", started=time.time())
+        r2 = self.add_job("r2.mkv", status="running", worker="nas", started=time.time())
+        hechos, _ = jobs.bulk_action("pause", [r1, r2, q])
+        self.assertEqual(sorted(hechos), [r1, r2])
+        self.assertEqual([self.job(j)["pause_requested"] for j in (r1, r2)], [1, 1])
+        hechos, _ = jobs.bulk_action("resume", [r1, r2])
+        self.assertEqual([self.job(j)["pause_requested"] for j in (r1, r2)], [0, 0])
+        hechos, errores = jobs.bulk_action("cancel", [q, r1])
+        self.assertEqual(sorted(hechos), [q, r1])
+        self.assertEqual(self.job(q)["status"], "canceled")
+        self.assertEqual(self.job(r1)["cancel_requested"], 1)
+
+    def test_cambiar_de_maquina_solo_lo_que_esta_en_cola(self):
+        jobs.touch_worker("nas", encoders=["svt_av1"])
+        q = self.add_job("q.mkv", worker="local")
+        r = self.add_job("r.mkv", status="running")
+        hechos, errores = jobs.bulk_action("worker", [q, r], worker="nas")
+        self.assertEqual(hechos, [q])
+        self.assertEqual(self.job(q)["worker"], "nas")
+        self.assertEqual(errores[0]["id"], r)
+
+    def test_accion_desconocida_y_api(self):
+        with self.assertRaises(ValueError):
+            jobs.bulk_action("borrar_todo", [1])
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        self.assertEqual(c.post("/api/jobs/bulk", json={"action": "x", "ids": [1]}).status_code, 400)
+        self.assertEqual(c.post("/api/jobs/bulk", json={"action": "retry", "ids": []}).status_code, 400)
+        e = self.add_job("e.mkv", status="error")
+        with mock.patch.object(jobs, "start_worker"):
+            d = c.post("/api/jobs/bulk", json={"action": "retry", "ids": [e]}).json()
+        self.assertEqual(d, {"done": [e], "errors": []})
+
+    def test_filtro_de_pausados(self):
+        a = self.add_job("a.mkv", status="running", worker="nas", pause_requested=1)
+        b = self.add_job("b.mkv", status="running", pause_manual=1)      # este servidor, a mano
+        self.add_job("c.mkv", status="running", worker="nas")
+        self.assertEqual(jobs.job_counts()["paused"], 2)
+        self.assertEqual(sorted(j["id"] for j in jobs.list_jobs(50, "paused")), [a, b])
+
+    def test_reanudar_cola_reanuda_tambien_lo_pausado_a_mano(self):
+        self.addCleanup(jobs._save_hold, None)
+        a_mano = self.add_job("a.mkv", status="running", worker="nas", started=time.time())
+        jobs.pause(a_mano)
+        jobs.hold_queue("drain")
+        with mock.patch.object(jobs, "start_worker"):
+            r = jobs.release_queue()
+        self.assertEqual(r["resumed"], 1)
+        self.assertEqual(self.job(a_mano)["pause_requested"], 0)
+
+    def test_reintentar_un_a_revisar_borra_la_conversion_mala(self):
+        out = os.path.join(OUT, "Peliculas", "mala.mkv")
+        self.write(out, b"cortada")
+        self.addCleanup(lambda: os.path.exists(out) and os.remove(out))
+        mal = self.add_job("mala.mkv", status="done", verify_ok=0, out_path=out, ssim=0.9,
+                           verify='[{"key":"duration","ok":false}]')
+        bien = self.add_job("bien.mkv", status="done", verify_ok=1, out_path=out)
+        sust = self.add_job("s.mkv", status="done", verify_ok=0, replaced=1)
+        with mock.patch.object(jobs, "start_worker"):
+            hechos, errores = jobs.bulk_action("retry", [mal, bien, sust])
+        self.assertEqual(hechos, [mal])
+        self.assertEqual(sorted(e["id"] for e in errores), [bien, sust])
+        j = self.job(mal)
+        self.assertEqual((j["status"], j["out_path"], j["verify_ok"], j["ssim"]), ("queued", None, None, None))
+        self.assertFalse(os.path.exists(out))
+
+    def test_al_principio_y_al_final(self):
+        ids = [self.add_job(f"q{i}.mkv") for i in range(5)]
+        hecho = self.add_job("h.mkv", status="done")
+        movidos, errores = jobs.bulk_action("top", [ids[3], ids[4], hecho])
+        self.assertEqual(movidos, [ids[3], ids[4]])
+        self.assertEqual([e["id"] for e in errores], [hecho])
+        orden = [j["id"] for j in jobs.list_jobs(50, "queued")]
+        self.assertEqual(orden, [ids[3], ids[4], ids[0], ids[1], ids[2]])
+        jobs.bulk_action("bottom", [ids[3]])
+        orden = [j["id"] for j in jobs.list_jobs(50, "queued")]
+        self.assertEqual(orden, [ids[4], ids[0], ids[1], ids[2], ids[3]])
+
+    def test_el_bot_cuenta_toda_la_cola(self):
+        from app import bot
+        for i in range(260):
+            self.add_job(f"q{i}.mkv", worker="nadie")
+        txt = bot.status_text(estado={})
+        self.assertIn("260", txt)
 
 
 if __name__ == "__main__":
