@@ -3054,7 +3054,7 @@ def _requeue_interrupted(conn, job, why, count=False):
     veces = int(job.get("interrupted") or 0) + (1 if count else 0)
     if count and veces >= INTERRUPT_MAX:
         _update(conn, job["id"], status="error", finished=time.time(), pid=None,
-                interrupted=veces,
+                out_path=None, interrupted=veces,
                 message=_T(f"se interrumpió {veces} veces seguidas ({why}): revísalo",
                            f"interrupted {veces} times in a row ({why}): check it"))
         return False
@@ -3939,8 +3939,11 @@ def cancel(job_id):
 
 def retry(job_id):
     conn = db.connect()
+    # interrupted a 0: el tope de cortes seguidos es para este intento, no para
+    # la vida entera del trabajo (si no, un reintento tras 2 cortes caía al 3.º)
     _update(conn, job_id, status="queued", progress=0.0, message=None, log=None,
-            started=None, finished=None, eta=None, fps=None, out_path=None)
+            started=None, finished=None, eta=None, fps=None, out_path=None,
+            interrupted=0)
     conn.close()
     start_worker()
     return True
@@ -4169,13 +4172,24 @@ def release_queue():
     """Quita la pausa general y reanuda lo que ella congeló."""
     data = queue_hold() or {}
     _save_hold(None)
-    fallidos = []
+    reanudados, fallidos = 0, []
     for jid in data.get("frozen") or []:
+        # lo que terminó, se canceló o falló mientras estaba congelado no es un
+        # fallo al reanudar: simplemente ya no está en marcha
+        conn = db.connect()
+        try:
+            row = conn.execute("SELECT status FROM jobs WHERE id = ?", (jid,)).fetchone()
+        finally:
+            conn.close()
+        if not row or row["status"] != "running":
+            continue
         ok, err = resume(jid)
-        if not ok:
+        if ok:
+            reanudados += 1
+        else:
             fallidos.append(jid)
     start_worker()
-    return {"resumed": len(data.get("frozen") or []) - len(fallidos), "failed": fallidos}
+    return {"resumed": reanudados, "failed": fallidos}
 
 
 def status():

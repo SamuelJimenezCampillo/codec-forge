@@ -960,6 +960,7 @@ function visibleJobs() {
 }
 
 const JOB_PAGE = 200;
+const JOB_LIMIT_MAX = 5000;   // el mismo tope que /api/jobs en el servidor
 
 function jobsUrl() {
   return "/api/jobs?" + new URLSearchParams({ filter: state.jobFilter, limit: state.jobLimit });
@@ -1004,6 +1005,12 @@ function renderJobsMore(shown) {
   const total = state.jobTotal || shown;
   el.hidden = !shown || shown >= total;
   if (el.hidden) return;
+  if (state.jobLimit >= JOB_LIMIT_MAX) {
+    // el servidor no da más de 5000: decirlo y parar, no prometer más
+    el.textContent = L(`Mostrando los primeros ${shown} de ${total}; afina el filtro para ver el resto.`,
+                       `Showing the first ${shown} of ${total}; narrow the filter to see the rest.`);
+    return;
+  }
   el.textContent = L(`Mostrando ${shown} de ${total} · cargando más al bajar…`,
                      `Showing ${shown} of ${total} · scroll for more…`);
 }
@@ -1012,8 +1019,9 @@ const jobsMoreObs = new IntersectionObserver((entries) => {
   if (!entries.some((e) => e.isIntersecting)) return;
   if (pollJobs._more || state.view !== "queue") return;
   if (state.jobs.length >= state.jobTotal || state.jobs.length < state.jobLimit) return;
+  if (state.jobLimit >= JOB_LIMIT_MAX) return;   // ya se pidió todo lo que da el servidor
   pollJobs._more = true;
-  state.jobLimit += JOB_PAGE;
+  state.jobLimit = Math.min(JOB_LIMIT_MAX, state.jobLimit + JOB_PAGE);
   pollJobs().finally(() => { pollJobs._more = false; });
 }, { rootMargin: "600px" });
 jobsMoreObs.observe($("#jobsmore"));

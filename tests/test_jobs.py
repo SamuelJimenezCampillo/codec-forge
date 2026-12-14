@@ -2121,6 +2121,18 @@ class TestPausaGeneral(Base):
         finally:
             conn.close()
 
+    def test_reanudar_no_cuenta_como_fallo_lo_que_ya_no_corre(self):
+        corriendo = self.add_job("a.mkv", status="running", worker="nas", started=time.time())
+        terminado = self.add_job("b.mkv", status="running", worker="nas", started=time.time())
+        hold = jobs.hold_queue("freeze")
+        self.assertEqual(sorted(hold["frozen"]), [corriendo, terminado])
+        self.conn.execute("UPDATE jobs SET status='done' WHERE id=?", (terminado,))
+        self.conn.commit()
+        with mock.patch.object(jobs, "start_worker"):
+            r = jobs.release_queue()
+        self.assertEqual(r, {"resumed": 1, "failed": []})
+        self.assertEqual(self.job(corriendo)["pause_requested"], 0)
+
     def test_modo_raro(self):
         with self.assertRaises(ValueError):
             jobs.hold_queue("tirar")
@@ -2220,6 +2232,12 @@ class TestPararElContenedor(Base):
         self.assertEqual(self.job(jid)["status"], "queued")
         self.assertIn("nas se paró", self.job(jid)["message"])
         self.assertFalse(os.path.exists(out))
+
+    def test_reintentar_reinicia_la_cuenta_de_cortes(self):
+        jid = self.add_job("e.mkv", status="error", interrupted=2)
+        with mock.patch.object(jobs, "start_worker"):
+            self.assertTrue(jobs.retry(jid))
+        self.assertEqual(self.job(jid)["interrupted"], 0)
 
 
 if __name__ == "__main__":
