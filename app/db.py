@@ -124,6 +124,7 @@ MIGRATIONS = [
     ("workers", "encoders", "TEXT"),
     ("jobs", "interrupted", "INTEGER"),
     ("jobs", "backup_path", "TEXT"),
+    ("jobs", "finish_rc", "INTEGER"),
 ]
 
 

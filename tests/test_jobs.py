@@ -2631,8 +2631,8 @@ class TestAgentesRobustos(Base):
                                    cierres.append(job["id"]),
                                    jobs._update(conn, job["id"], status="done"))), \
              mock.patch.object(jobs, "_wait_for_output"):
-            self.assertEqual(jobs.worker_finish(jid, 0), (True, None))
-            self.assertEqual(jobs.worker_finish(jid, 0), (True, None))    # el agente reintenta
+            self.assertEqual(jobs.worker_finish(jid, 0, wait=True), (True, None))
+            self.assertEqual(jobs.worker_finish(jid, 0, wait=True), (True, None))    # el agente reintenta
         self.assertEqual(cierres, [jid])
 
     def test_tope_de_huecos_segun_la_version_del_agente(self):
@@ -3070,6 +3070,71 @@ class TestVariasLocalesALaVez(Base):
             settings.update({"worker_slots": "local=3"})
             self.addCleanup(settings.update, {"worker_slots": ""})
             self.assertFalse(jobs._local_busy_for_ssim())
+
+
+class TestCierreEnSegundoPlano(Base):
+    """El agente entrega y se le contesta ya; verificar va aparte y, si la app
+    se reinicia a mitad, se retoma."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.execute("DELETE FROM workers")
+        self.conn.commit()
+        self.addCleanup(jobs._closing.clear)
+
+    def test_la_entrega_no_espera_a_la_verificacion(self):
+        jid = self.add_job("a.mkv", status="running", worker="nas", started=time.time() - 700)
+        soltar, cerrados = threading.Event(), []
+
+        def cerrar(conn, job, rc, *a, **k):
+            soltar.wait(5)                              # una verificación lenta
+            cerrados.append((job["id"], rc))
+            jobs._update(conn, job["id"], status="done")
+        with mock.patch.object(jobs, "_close_job", side_effect=cerrar), \
+             mock.patch.object(jobs, "_wait_for_output"):
+            t0 = time.time()
+            self.assertEqual(jobs.worker_finish(jid, 0, "linea 1\nlinea 2"), (True, None))
+            self.assertLess(time.time() - t0, 1.0)      # contesta enseguida
+            j = self.job(jid)
+            self.assertEqual((j["status"], j["finish_rc"], j["progress"]), ("running", 0, 100.0))
+            self.assertIn("comprobando", j["message"])
+            # mientras se cierra, el latido del agente (que ya no lo lleva) no lo da por perdido
+            jobs.touch_worker("nas", version="6", job_ids=[])
+            jobs._reap_stale(now=jobs._BOOT + 99999)
+            self.assertEqual(self.job(jid)["status"], "running")
+            self.assertEqual(jobs.worker_finish(jid, 0), (True, None))    # entrega repetida
+            soltar.set()
+            limite = time.time() + 5
+            while jid in jobs._closing and time.time() < limite:
+                time.sleep(0.02)
+        self.assertEqual(cerrados, [(jid, 0)])          # una sola vez
+        j = self.job(jid)
+        self.assertEqual((j["status"], j["finish_rc"]), ("done", None))
+
+    def test_al_arrancar_se_retoma_lo_entregado_sin_cerrar(self):
+        entregado = self.add_job("a.mkv", status="running", worker="nas", finish_rc=0, log="x")
+        normal = self.add_job("b.mkv", status="running", worker="nas")
+        cerrados = []
+        with mock.patch.object(jobs, "_close_job",
+                               side_effect=lambda conn, job, rc, *a, **k: (
+                                   cerrados.append(job["id"]),
+                                   jobs._update(conn, job["id"], status="done"))), \
+             mock.patch.object(jobs, "_wait_for_output"):
+            self.assertEqual(jobs._resume_closings(), [entregado])
+            limite = time.time() + 5
+            while jobs._closing and time.time() < limite:
+                time.sleep(0.02)
+        self.assertEqual(cerrados, [entregado])
+        self.assertEqual(self.job(normal)["status"], "running")
+
+    def test_un_error_del_agente_se_cierra_como_error(self):
+        jid = self.add_job("a.mkv", status="running", worker="nas")
+        with mock.patch.object(jobs, "notify_event"), mock.patch.object(jobs, "_queue_run_note"):
+            jobs.worker_finish(jid, 3, "fallo de HandBrake", wait=True)
+        j = self.job(jid)
+        self.assertEqual((j["status"], j["finish_rc"]), ("error", None))
+        self.assertIn("código 3", j["message"])
 
 
 if __name__ == "__main__":

@@ -2066,6 +2066,7 @@ def start_worker():
     if _state.get("thread"):
         return
     orphans = _recover()
+    _resume_closings()
     t = threading.Thread(target=_loop, args=(orphans,), daemon=True,
                          name="handbrake-worker")
     _state["thread"] = t
@@ -3462,7 +3463,7 @@ def _requeue_interrupted(conn, job, why, count=False):
     _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
             started=None, claimed_at=None, out_path=None, pid=None,
             cancel_requested=0, requeue_after_jf=0, pause_requested=0,
-            pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0,
+            pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0, finish_rc=None,
             interrupted=veces, message=_T(f"reencolado: {why}", f"re-queued: {why}"))
     return True
 
@@ -4539,7 +4540,7 @@ def retry(job_id):
             out_size=None, verify=None, verify_ok=None, ssim=None, ssim_at=None,
             ssim_requested=0, tg_msg_id=None, cancel_requested=0, pause_requested=0,
             pause_manual=0, pause_auto=0, pause_since=None, paused_sec=0,
-            requeue_after_jf=0, interrupted=0)
+            requeue_after_jf=0, interrupted=0, finish_rc=None)
     conn.close()
     start_worker()
     return True
@@ -5709,7 +5710,8 @@ def touch_worker(name, host="", version="", job_id=None, reports_jobs=False, enc
         vivos = set()
     if vivos is not None:
         rows = [dict(r) for r in conn.execute(
-            "SELECT * FROM jobs WHERE status='running' AND worker = ?", (name,))]
+            "SELECT * FROM jobs WHERE status='running' AND worker = ?"
+            " AND finish_rc IS NULL", (name,))]
         for r in rows:
             if r["id"] in vivos or r["id"] in _closing:
                 continue
@@ -5820,6 +5822,7 @@ def claim(worker_name):
                               claimed_at=time.time(), progress=0.0, out_path=out_path,
                               cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0,
                               pause_auto=0, pause_manual=0, pause_since=None, pid=None,
+                              finish_rc=None,
                               message=f"en marcha en {worker_name}"):
                 return None
         return {"job_id": job["id"], "name": job["name"], "cmd": cmd,
@@ -5999,50 +6002,128 @@ _closing = set()
 _closing_lock = threading.Lock()
 
 
-def worker_finish(job_id, rc, log_text="", requeue=False):
+def worker_finish(job_id, rc, log_text="", requeue=False, wait=False):
+    """El agente entrega el resultado de un trabajo.
+
+    Se contesta enseguida y el cierre (esperar a ver la salida por NFS,
+    verificarla) va en un hilo: dentro de la petición podían ser minutos, el
+    agente se quedaba esperando con el hueco ocupado y, si se cansaba, el
+    trabajo acababa marcado como perdido aunque estuviera bien. Lo entregado
+    se apunta en la fila (finish_rc) para retomarlo si la app se reinicia a
+    mitad. `wait=True` lo cierra antes de volver (pruebas).
+    """
     with _closing_lock:
         if job_id in _closing:
             return True, None            # ya se está cerrando: entregado
         _closing.add(job_id)
+    suelta = True
     try:
-        return _worker_finish(job_id, rc, log_text, requeue)
+        conn = db.connect()
+        try:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if not row:
+                return False, _T("no existe ese trabajo", "no such job")
+            job = dict(row)
+            if job.get("status") != "running":
+                # entrega repetida (el agente no vio la respuesta de la primera) o
+                # un trabajo que ya se reencoló o canceló: nada que cerrar
+                return True, None
+            if requeue:
+                # el agente se está parando (docker stop, actualización): lo ha
+                # cortado y vuelve a la cola para hacerse entero
+                _requeue_interrupted(conn, job, _T(f"{job.get('worker')} se paró",
+                                                   f"{job.get('worker')} was stopped"))
+                conn.commit()
+                return True, None
+            logs = [ln for ln in (log_text or "").splitlines() if ln.strip()][-25:]
+            campos = {"finish_rc": int(rc) if rc is not None else -1, "log": "\n".join(logs)}
+            if rc == 0 and not job.get("cancel_requested"):
+                campos.update(progress=100.0, eta=0,
+                              message="comprobando la conversión…")
+            _update(conn, job_id, **campos)
+        finally:
+            conn.close()
+        # el instante de cierre es AHORA (el agente acaba de terminar); esperar a
+        # ver la salida por NFS puede tardar minutos y eso hinchaba los segundos
+        fin = time.time()
+        if wait:
+            _finish_close(job_id, fin)
+        else:
+            suelta = False               # lo suelta el hilo al acabar
+            threading.Thread(target=_finish_close, args=(job_id, fin), daemon=True,
+                             name="cierre-%s" % job_id).start()
+        return True, None
     finally:
+        if suelta:
+            with _closing_lock:
+                _closing.discard(job_id)
+
+
+def _finish_close(job_id, fin=None):
+    """Cierra un trabajo ya entregado por su agente (ver worker_finish)."""
+    try:
+        conn = db.connect()
+        try:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if not row or row["status"] != "running" or row["finish_rc"] is None:
+                return
+            job = dict(row)
+            rc = job["finish_rc"]
+            logs = [ln for ln in (job.get("log") or "").splitlines() if ln.strip()]
+            canceled = bool(job.get("cancel_requested"))
+            if not canceled and rc == 0:
+                _wait_for_output(job.get("out_path"))
+            # tiempo en pausa: el agente no lo cuenta, lo acumula el servidor
+            # (_close_job cierra la conexión que recibe)
+            _close_job(conn, job, rc, job.get("out_path"), "", logs, canceled,
+                       bool(job.get("requeue_after_jf")), _sum_paused(job),
+                       finished=fin or time.time())
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception as e:  # noqa: BLE001
+        try:
+            conn = db.connect()
+            _update_if(conn, job_id, "running", status="error", finished=time.time(),
+                       message=f"no se pudo cerrar: {type(e).__name__}: {e}"[:250])
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        try:
+            conn = db.connect()
+            _update(conn, job_id, finish_rc=None)
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
         with _closing_lock:
             _closing.discard(job_id)
 
 
-def _worker_finish(job_id, rc, log_text, requeue):
-    conn = db.connect()
-    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
-    if not row:
-        conn.close()
-        return False, _T("no existe ese trabajo", "no such job")
-    job = dict(row)
-    if job.get("status") != "running":
-        # entrega repetida (el agente no vio la respuesta de la primera) o un
-        # trabajo que ya se reencoló o canceló: nada que cerrar
-        conn.close()
-        return True, None
-    if requeue and job.get("status") == "running":
-        # el agente se está parando (docker stop, actualización): lo ha cortado
-        # y vuelve a la cola para hacerse entero
-        _requeue_interrupted(conn, job, _T(f"{job.get('worker')} se paró",
-                                           f"{job.get('worker')} was stopped"))
-        conn.commit()
-        conn.close()
-        return True, None
-    logs = [ln for ln in (log_text or "").splitlines() if ln.strip()][-25:]
-    canceled = bool(job.get("cancel_requested"))
-    # el instante de cierre es AHORA (el agente acaba de terminar); esperar a
-    # ver la salida por NFS puede tardar minutos y eso hinchaba los segundos
-    fin = time.time()
-    if not canceled and rc == 0:
-        _wait_for_output(job.get("out_path"))
-    # tiempo en pausa: el agente no lo cuenta, lo acumula el servidor
-    _close_job(conn, job, rc, job.get("out_path"), "", logs, canceled,
-               bool(job.get("requeue_after_jf")), _sum_paused(job), finished=fin)
-    conn.close()
-    return True, None
+def _resume_closings():
+    """Al arrancar: lo que un agente entregó y no se llegó a cerrar (la app se
+    reinició mientras se verificaba) se cierra ahora. Sin esto quedaba como
+    «convirtiendo» sin nadie que lo llevara y acababa reencolado y convertido
+    otra vez."""
+    try:
+        conn = db.connect()
+        try:
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM jobs WHERE status = 'running' AND finish_rc IS NOT NULL")]
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return []
+    for jid in ids:
+        with _closing_lock:
+            if jid in _closing:
+                continue
+            _closing.add(jid)
+        threading.Thread(target=_finish_close, args=(jid,), daemon=True,
+                         name="cierre-%s" % jid).start()
+    return ids
 
 
 _BOOT = time.time()
@@ -6065,7 +6146,8 @@ def _reap_stale(max_age=180, now=None):
         rows = [dict(r) for r in conn.execute(
             "SELECT j.*, w.last_seen AS w_seen FROM jobs j"
             " LEFT JOIN workers w ON w.name = j.worker"
-            " WHERE j.status='running' AND j.worker IS NOT NULL AND j.worker != ?",
+            " WHERE j.status='running' AND j.worker IS NOT NULL AND j.worker != ?"
+            " AND j.finish_rc IS NULL",
             (LOCAL_WORKER,))]
         for job in rows:
             if now - (job.get("w_seen") or 0) > max_age:
