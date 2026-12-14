@@ -1057,7 +1057,9 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
 chat ajeno). Ahora mismo son **259 pruebas**.
-En cada push, GitHub Actions las ejecuta y publica la cobertura.
+En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
+`main` está protegida: solo se entra por pull request y con la comprobación
+`tests` en verde (no se puede mergear con pruebas fallando).
 
 ## Licencia <a id="licencia"></a>
 
