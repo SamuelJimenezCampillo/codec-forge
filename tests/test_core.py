@@ -121,6 +121,34 @@ class TestEscaneo(Base):
         self.assertTrue(any(p.endswith("a.mkv") for p in rutas))
         self.assertFalse(any("_Originales" in p for p in rutas))
 
+    def _arbol(self, carpetas):
+        import shutil
+        import tempfile
+        base = tempfile.mkdtemp(prefix="scan-")
+        self.addCleanup(shutil.rmtree, base, True)
+        for c in carpetas:
+            os.makedirs(os.path.join(base, c), exist_ok=True)
+            open(os.path.join(base, c, "v.mkv"), "wb").close()
+        with mock.patch.object(scanner, "ROOT", base):
+            return {os.path.relpath(os.path.dirname(p), base) for p in scanner._walk()}
+
+    def test_no_escanea_instantaneas_ni_papeleras_de_los_nas(self):
+        # un #snapshot de Synology es la biblioteca repetida por cada copia
+        vistas = self._arbol([
+            "Peliculas", "Peliculas/#snapshot/GMT+01-2026.12.01",
+            "#snapshot/GMT+01-2026.12.01/Peliculas", "@Recently-Snapshot/x",
+            ".zfs/snapshot/auto", ".snapshots/1/snapshot", "~snapshot/hourly.0",
+            "#recycle", "@eaDir", "$RECYCLE.BIN"])
+        self.assertEqual(vistas, {"Peliculas"})
+
+    def test_carpetas_propias_por_nombre_o_por_ruta(self):
+        settings.update({"scan_skip": "extras, Series/Viejas/ ;"})
+        vistas = self._arbol(["Peliculas", "Peliculas/A/Extras", "Series/Viejas/T1",
+                              "Series/Nuevas", "Otra/Series/Viejas"])
+        # el nombre sin importar mayúsculas ni nivel; la ruta, solo desde la raíz
+        self.assertEqual(vistas, {"Peliculas", "Series/Nuevas", "Otra/Series/Viejas"})
+        self.assertEqual(settings.scan_skip(), ["extras", "Series/Viejas"])
+
 
 class TestAvisosPorTipo(Base):
     def test_el_aviso_de_maquina_respeta_su_casilla(self):

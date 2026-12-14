@@ -26,6 +26,7 @@ const state = {
   logOpen: new Set(),
   checksOpen: new Set(),
   jobSel: new Set(),
+  jobFilter: localStorage.getItem("jobFilter") || "",   // filtro de la cola por estado
   view: "lib",
   jobs: [],
   system: {},
@@ -61,7 +62,7 @@ const I18N = {
     "pending.machine": "Máquina:",
     "pending.machine.title": "Dónde se ejecutará: la velocidad estimada depende de la máquina",
     "pending.enqueueAll": "Encolar todo",
-    "queue.title": "Cola de conversión", "queue.subtitle": "Los trabajos se ejecutan de uno en uno.",
+    "queue.title": "Cola de conversión", "queue.subtitle": "Cada máquina convierte de uno en uno, salvo los agentes con más «conversiones a la vez» en Ajustes.",
     "queue.selectall": "Seleccionar todo", "queue.selectall.title": "Marcar o desmarcar todos los trabajos de la lista",
     "queue.empty": "No hay conversiones en la cola.",
     "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
@@ -95,7 +96,7 @@ const I18N = {
     "pending.machine": "Machine:",
     "pending.machine.title": "Where it will run: the estimated speed depends on the machine",
     "pending.enqueueAll": "Enqueue all",
-    "queue.title": "Conversion queue", "queue.subtitle": "Jobs run one at a time.",
+    "queue.title": "Conversion queue", "queue.subtitle": "Each machine converts one job at a time, unless an agent has more «jobs at once» in Settings.",
     "queue.selectall": "Select all", "queue.selectall.title": "Check or uncheck every job in the list",
     "queue.empty": "The queue is empty.",
     "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
@@ -542,7 +543,9 @@ async function loadWorkers() {
   sel.innerHTML = state.workers.map((w) => {
     const st = w.online ? "" : L(" (sin conexión)", " (offline)");
     const cur = "";   // el % vive en la cola y en el tooltip; aquí solo estorba
-    const title = w.current
+    const title = (w.running || 0) > 1
+      ? L(`Convirtiendo ${w.running} de ${w.slots} a la vez`, `Converting ${w.running} of ${w.slots} at once`)
+      : w.current
       ? L(`Convirtiendo ${w.current.name} (${Math.round(w.current.progress || 0)} %)`,
           `Converting ${w.current.name} (${Math.round(w.current.progress || 0)} %)`)
       : (w.online ? L("Sin trabajo ahora mismo", "Idle right now") : L("Sin conexión", "Offline"));
@@ -859,17 +862,68 @@ function removeConfirmText(jobs, pv) {
   return partes.join("\n\n");
 }
 
+/* ---------- filtros de la cola, como los chips de códec de Biblioteca ---------- */
+const JOB_FILTERS = [
+  { key: "", dot: "#4f9cf9", es: "Todos", en: "All", test: () => true },
+  { key: "running", dot: "#4f9cf9", es: "Convirtiendo", en: "Converting", test: (j) => j.status === "running" },
+  { key: "queued", dot: "#8a94a6", es: "En cola", en: "Queued", test: (j) => j.status === "queued" },
+  { key: "done", dot: "#3fb950", es: "Terminados", en: "Done", test: (j) => j.status === "done" },
+  // terminados cuya verificación no salió bien del todo (el «⚠ revisar»)
+  { key: "review", dot: "#d29922", es: "A revisar", en: "To check", test: (j) => j.status === "done" && j.verify_ok !== 1 },
+  { key: "error", dot: "#f85149", es: "Con error", en: "Failed", test: (j) => j.status === "error" },
+  { key: "canceled", dot: "#6e7681", es: "Cancelados", en: "Canceled", test: (j) => j.status === "canceled" },
+];
+
+function jobFilterDef() {
+  return JOB_FILTERS.find((f) => f.key === state.jobFilter) || JOB_FILTERS[0];
+}
+
+// trabajos que se ven con el filtro puesto (la selección y «seleccionar
+// todo» van solo sobre estos, para no tocar nada que no esté a la vista)
+function visibleJobs() {
+  const f = jobFilterDef();
+  return state.jobs.filter(f.test);
+}
+
+function renderJobChips() {
+  const el = $("#jobchips");
+  el.hidden = state.jobs.length === 0;
+  if (el.hidden) return;
+  const cur = jobFilterDef().key;
+  el.innerHTML = JOB_FILTERS.map((f) => {
+    const n = state.jobs.filter(f.test).length;
+    // los vacíos no estorban, salvo el que está puesto (para poder quitarlo)
+    if (f.key && !n && f.key !== cur) return "";
+    return `<div class="chip ${f.key ? "" : "chip-all"} ${f.key === cur ? "on" : ""}" data-jf="${f.key}">
+      <span class="dot" style="background:${f.dot}"></span>${L(f.es, f.en)} <b>${n}</b></div>`;
+  }).join("");
+}
+
+$("#jobchips").addEventListener("click", (e) => {
+  const c = e.target.closest(".chip");
+  if (!c) return;
+  // pulsar el que ya está puesto lo quita (como en Biblioteca)
+  state.jobFilter = c.dataset.jf && c.dataset.jf !== state.jobFilter ? c.dataset.jf : "";
+  localStorage.setItem("jobFilter", state.jobFilter);
+  renderJobs();
+});
+
 function renderJobs() {
   syncQueueSticky();
   const box = $("#jobs");
-  const jobs = state.jobs;
+  const jobs = visibleJobs();
+  renderJobChips();
   $("#jobsempty").hidden = jobs.length > 0;
+  $("#jobsempty").textContent = state.jobs.length && !jobs.length
+    ? L("Ningún trabajo con este filtro.", "No jobs match this filter.")
+    : t("queue.empty");
   $("#joball").hidden = jobs.length === 0;
-  const act = jobs.filter((j) => j.status === "running" || j.status === "queued").length;
+  const act = state.jobs.filter((j) => j.status === "running" || j.status === "queued").length;
   $("#queuecount").textContent = act;
   $("#queuecount").classList.toggle("hot", act > 0);
 
-  // limpia selecciones de trabajos que ya no están en la lista
+  // limpia selecciones de trabajos que ya no están en la lista (o que el
+  // filtro ha dejado fuera de la vista)
   const alive = new Set(jobs.map((j) => j.id));
   [...state.jobSel].forEach((id) => { if (!alive.has(id)) state.jobSel.delete(id); });
 
@@ -1171,7 +1225,8 @@ function renderJobs() {
       const id = Number(cb.dataset.id);
       if (cb.checked) state.jobSel.add(id); else state.jobSel.delete(id);
       renderJobSelBar(rep);
-      $("#jobselectall").checked = state.jobs.length > 0 && state.jobs.every((j) => state.jobSel.has(j.id));
+      const vis = visibleJobs();
+      $("#jobselectall").checked = vis.length > 0 && vis.every((j) => state.jobSel.has(j.id));
     });
   });
 }
@@ -1228,7 +1283,7 @@ function renderJobSelBar(rep) {
 }
 
 $("#jobselectall").addEventListener("change", (e) => {
-  if (e.target.checked) state.jobs.forEach((j) => state.jobSel.add(j.id));
+  if (e.target.checked) visibleJobs().forEach((j) => state.jobSel.add(j.id));
   else state.jobSel.clear();
   renderJobs();
 });
@@ -1973,6 +2028,30 @@ function renderSettings() {
         <select id="setpreset">${opts}</select>
       </div>
       ${check("setkeep", st.keep_originals, L("Guardar copia del original al sustituir", "Keep a backup of the original when replacing"))}
+      <div class="setrow">
+        <label>${L("Conversiones a la vez", "Jobs at once")}</label>
+        <div id="setslots">
+          ${(() => {
+            const guardados = {};
+            String(st.worker_slots || "").split("\n").forEach((ln) => {
+              const i = ln.indexOf("=");
+              if (i > 0) guardados[ln.slice(0, i).trim()] = ln.slice(i + 1).trim();
+            });
+            const agentes = [...new Set([...(state.workers || []).map((w) => w.name).filter((n) => n !== "local"),
+                                         ...Object.keys(guardados)])];
+            return `<div class="wrow">
+              <span class="wlabel">${L("este servidor", "this server")}</span>
+              <input type="number" value="1" disabled>
+            </div>` + agentes.map((m) => `<div class="wrow">
+              <span class="wlabel">${esc(m)}</span>
+              <input data-slots="${esc(m)}" type="number" min="1" max="8" step="1" value="${esc(guardados[m] ?? "1")}">
+            </div>`).join("");
+          })()}
+          <div class="dim small">${L(
+            "Cuántos trabajos convierte cada agente en paralelo. Con una GPU (QSV, NVENC) o muchos núcleos suele compensar 2: cada uno va algo más lento, pero salen más por hora. Este servidor hace uno cada vez; para más en esa máquina, arranca también un agente en ella y elígelo al encolar.",
+            "How many jobs each agent converts in parallel. With a GPU (QSV, NVENC) or many cores 2 usually pays off: each one is a bit slower, but more finish per hour. This server does one at a time; for more on that machine, also run an agent on it and pick it when queueing.")}</div>
+        </div>
+      </div>
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Calidad", "Quality")}</div>
@@ -2053,6 +2132,15 @@ function renderSettings() {
       <div class="setrow">
         <label for="setworkers">${L("Hilos de ffprobe al escanear", "ffprobe workers when scanning")}</label>
         <div><input id="setworkers" type="number" min="1" max="16" value="${Number(st.scan_workers ?? 6)}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setscanskip">${L("Carpetas que no se escanean", "Folders not scanned")}</label>
+        <div>
+          <input id="setscanskip" type="text" placeholder="Extras, Series/Viejas" value="${esc(st.scan_skip || "")}">
+          <div class="dim small">${L(
+            "Separadas por comas. Un nombre se salta esté donde esté; una ruta con «/» (desde la biblioteca), solo esa. Las instantáneas y papeleras del NAS (#snapshot, @Recently-Snapshot, .zfs, .snapshots, #recycle…) ya se saltan siempre. Se aplica en el siguiente escaneo.",
+            "Comma separated. A name is skipped wherever it is; a path with «/» (from the library root), only that one. NAS snapshots and recycle bins (#snapshot, @Recently-Snapshot, .zfs, .snapshots, #recycle…) are always skipped. Applies on the next scan.")}</div>
+        </div>
       </div>
       ${check("setonstart", st.scan_on_start, L("Escanear al arrancar", "Scan on startup"))}
     </div>
@@ -2358,6 +2446,7 @@ $("#settingssave").addEventListener("click", async () => {
       .filter((el) => el.checked).map((el) => el.dataset.pausenode).join(","),
     scan_interval_hours: Number($("#setscan").value || 0),
     scan_workers: Number($("#setworkers").value || 6),
+    scan_skip: $("#setscanskip").value,
     scan_on_start: $("#setonstart").checked,
     notify_done: $("#setndone").checked,
     notify_error: $("#setnerror").checked,
@@ -2375,6 +2464,9 @@ $("#settingssave").addEventListener("click", async () => {
     if (v > 0) wattsOff.push(`${el.dataset.watts}=${v}`);
   });
   values.worker_watts = wattsOff.join("\n");
+  values.worker_slots = [...document.querySelectorAll("#setslots [data-slots]")]
+    .map((el) => [el.dataset.slots, Math.round(Number(el.value) || 1)])
+    .filter(([, n]) => n > 1).map(([m, n]) => `${m}=${Math.min(8, n)}`).join("\n");
   const key = $("#setjfkey").value.trim();
   if (key) values.jellyfin_key = key;
   const tgtoken = $("#settgtoken").value.trim();

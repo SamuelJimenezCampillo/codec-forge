@@ -22,9 +22,19 @@ VIDEO_EXT = {
 # propondría volver a convertir las copias de seguridad
 ORIGINALS_NAME = os.environ.get("ORIGINALS_DIR", "_Originales")
 
-SKIP_DIRS = {"@eadir", "#recycle", "@tmp", "@recycle", ".trash-1000", ".trash",
-             ".git", "lost+found", "system volume information",
-             ORIGINALS_NAME.lower()}
+# carpetas que no son biblioteca. Las que empiezan por punto ya se saltan
+# (.zfs de TrueNAS/ZFS y Unraid, .snapshots de btrfs/snapper, .snapshot de
+# NetApp, .Recycle.Bin de Unraid…). Las instantáneas son lo peligroso: son la
+# biblioteca entera repetida por cada copia (en un Synology, petabytes).
+SKIP_DIRS = {
+    "@eadir", "#recycle", "@tmp", "@recycle", ".trash-1000", ".trash",
+    ".git", "lost+found", "system volume information", "$recycle.bin",
+    "#snapshot",              # Synology (Btrfs, con «carpeta de instantáneas visible»)
+    "@recently-snapshot",     # QNAP
+    "~snapshot",              # NetApp y otros por SMB
+    "@__thumb",               # miniaturas de QNAP
+    ORIGINALS_NAME.lower(),
+}
 
 # codec_name de ffprobe -> etiqueta normalizada
 CODEC_MAP = {
@@ -72,10 +82,18 @@ def status():
 
 
 def _walk():
+    # Ajustes → Biblioteca → «Carpetas que no se escanean»: un nombre se salta
+    # esté donde esté; una ruta con «/» (relativa a la biblioteca), solo esa
+    nombres, rutas = set(), set()
+    for x in cfg.scan_skip():
+        (rutas if "/" in x else nombres).add(x.lower())
     for dirpath, dirnames, filenames in os.walk(ROOT, followlinks=False):
+        rel = os.path.relpath(dirpath, ROOT)
+        rel = "" if rel == "." else rel + "/"
         dirnames[:] = [
             d for d in dirnames
             if d.lower() not in SKIP_DIRS and not d.startswith(".")
+            and d.lower() not in nombres and (rel + d).lower() not in rutas
         ]
         for fn in filenames:
             if fn.startswith("."):

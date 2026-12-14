@@ -281,6 +281,7 @@ además hay que pasarle el dispositivo al contenedor:
         #   - /dev/dri:/dev/dri        # Intel QSV
         # group_add:
         #   - "video"                  # Intel, para poder usar /dev/dri
+        #   - "render"
 
 En el agente se pone igual, en su servicio.
 
@@ -292,7 +293,7 @@ así que los codificadores por hardware no aparecen hasta que se le pasan.
 |---|---|---|
 | CPU (x264, x265, SVT-AV1) | Sí | nada |
 | NVIDIA NVENC | Soporte compilado, pero sin dispositivo | `gpus: all` + `nvidia-container-toolkit` en el host |
-| Intel QSV | Soporte compilado, pero falta el driver | `devices: /dev/dri` **y** el driver Intel dentro de la imagen (abajo) |
+| Intel QSV | Sí en amd64 (driver iHD y oneVPL incluidos) | `devices: /dev/dri` + `group_add: ["video", "render"]` |
 | AMD VCN | Soporte compilado (`vce_*`) | `devices: /dev/dri` + driver Mesa |
 
 Para NVIDIA el dispositivo va con el contenedor, no basta montar `/dev/dri` ni
@@ -354,17 +355,19 @@ con las pruebas de velocidad (clips de 30 s):
 El mismo PC con SVT-AV1 por CPU va a ~22 fps a 1080p y deja el fichero en ~34 %.
 La cuenta es la de siempre: la GPU acaba antes, la CPU ahorra más disco.
 
-Intel necesita además el driver iHD, que no viene en Debian main; se añade con
-un `Dockerfile` propio:
+Para Intel, las imágenes amd64 (la del servidor y la del agente) ya traen el
+driver VA-API iHD (`intel-media-va-driver-non-free`, de Debian «non-free») y el
+runtime oneVPL (`libmfx-gen1.2`), que es lo que HandBrake necesita para QSV,
+incluido AV1 en Arc y en las iGPU recientes. En el compose basta con
+`devices: ["/dev/dri:/dev/dri"]` y `group_add: ["video", "render"]`. Se comprueba
+dentro del contenedor:
 
-    FROM ghcr.io/samueljimenezcampillo/codec-forge:1.1.0
-    USER root
-    RUN apt-get update && apt-get install -y --no-install-recommends \
-          intel-media-va-driver-non-free vainfo \
-     && rm -rf /var/lib/apt/lists/*
+    vainfo                          # debe salir «Intel iHD driver»
+    HandBrakeCLI --help | grep qsv  # qsv_h264, qsv_h265, qsv_av1…
 
-y en el compose se usa esa imagen con `devices: /dev/dri` y
-`group_add: ["video", "render"]`. Se comprueba con `vainfo` dentro del contenedor.
+Si `group_add` por nombre no funciona (el grupo `render` del host tiene otro
+número), se pone el GID: `stat -c %g /dev/dri/renderD128`. En arm64 no hay
+driver de Intel, así que esas imágenes siguen igual.
 
 En cualquiera de los dos casos el **perfil de HandBrake** tiene que ser de los de
 hardware (`Hardware/… NVENC` o `Hardware/… QSV`): con un perfil por software el
@@ -402,8 +405,13 @@ de HandBrake, sin tocar el compose:
 - **Jellyfin**: URL y clave de API (la clave no se devuelve al navegador),
   pausar si transcodifica vídeo o también audio, y si al pausar se congela
   HandBrake o se devuelve a la cola.
-- **Biblioteca**: cada cuántas horas rescanear, hilos de `ffprobe` y escanear al
-  arrancar.
+- **Biblioteca**: cada cuántas horas rescanear, hilos de `ffprobe`, escanear al
+  arrancar y carpetas que no se escanean (un nombre, como `Extras`, se salta esté
+  donde esté; una ruta, como `Series/Viejas`, solo esa). Las instantáneas y
+  papeleras de los NAS se saltan siempre, sin tener que taparlas en el compose:
+  `#snapshot` (Synology), `@Recently-Snapshot` (QNAP), `.zfs` (TrueNAS, Unraid
+  con ZFS), `.snapshots` (btrfs/snapper), `.snapshot` y `~snapshot` (NetApp),
+  `#recycle`, `@Recycle`, `@eaDir`… y cualquier carpeta que empiece por punto.
 - **Avisos e histórico**: qué eventos mandan mensaje (terminado / error /
   sustitución) y días de retención (0 = siempre). La retención borra **solo**
   las filas cuyo original se sustituyó; los trabajos sin sustituir (errores,
@@ -446,6 +454,7 @@ cola conservan el comando con el que se crearon.
 | `DB_PATH` | `/data/library.db` | SQLite de la caché |
 | `SCAN_WORKERS` | `6` | ffprobe en paralelo (subir en NFS rápido) |
 | `SCAN_ON_START` | `1` | Escanear al arrancar |
+| `SCAN_SKIP` | — | Carpetas que no se escanean, separadas por comas (también en Ajustes) |
 | `SCAN_INTERVAL_HOURS` | `6` | Rescaneo periódico (0 = off) |
 | `OUTPUT_ROOT` | `/output` | Carpeta de las conversiones |
 | `LIBRARY_RW` | `/library` | Vista con escritura de la biblioteca (solo al sustituir) |
@@ -462,9 +471,12 @@ cola conservan el comando con el que se crearon.
 
 ## Conversión a AV1 / H.265 con HandBrake <a id="conversion-av1-h265"></a>
 
-En la tabla, marca ficheros con el checkbox (o "seleccionar los visibles" en la
-cabecera), elige un perfil en la barra inferior y pulsa **Convertir**. Los
-trabajos van a la pestaña **Cola**, que muestra progreso, fps, ETA y log.
+En la tabla, marca ficheros con el checkbox (o todos los de la vista con la
+casilla de la cabecera), elige un perfil en la barra inferior y pulsa
+**Convertir**. Los trabajos van a la pestaña **Cola**, que muestra progreso, fps,
+ETA y log. Arriba tiene filtros por estado, como los de códec de Biblioteca:
+convirtiendo, en cola, terminados, a revisar (terminados con la verificación
+en ⚠), con error y cancelados. El filtro se recuerda.
 
 - Perfiles: se leen de `presets.json` de la GUI de HandBrake (todos los built-in
   + los tuyos, "Mis perfiles" primero). Se ejecutan con el mismo `HandBrakeCLI
@@ -618,7 +630,8 @@ desactivar con la casilla o con `MEDIA_REFRESH=0`.
 En la cola, cada tarjeta tiene una casilla. Al marcar una o varias aparece la
 barra de selección con **Sustituir N originales** y **Quitar N de la cola**.
 Arriba de la lista hay un **Seleccionar todo** alineado con esas casillas, que
-marca o desmarca todas de una vez.
+marca o desmarca todas de una vez (solo las que deja ver el filtro: con «Con
+error» puesto, se quitan de golpe todas las fallidas sin tocar el resto).
 
 - **Sustituir en lote** hace primero una comprobación no destructiva: muestra
   la lista exacta de ficheros que se sustituirían (y los que se omiten y por
@@ -928,6 +941,27 @@ Tres detalles que cuestan tiempo si no se saben:
 
 Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
 (`gpus: all` con NVIDIA, o `/dev/dri` con Intel).
+
+### Varias conversiones a la vez <a id="varias-a-la-vez"></a>
+
+Un agente puede convertir varios trabajos en paralelo: **Ajustes → Conversión →
+Conversiones a la vez**, un número por agente (de 1 a 8; por defecto 1). El
+agente pide trabajos hasta llenar sus huecos y cada uno va con su HandBrake, su
+progreso, su pausa y su cancelación, igual que si fuera solo. Con una GPU (QSV,
+NVENC) o un procesador con muchos núcleos suele compensar 2: cada conversión va
+algo más lenta, pero salen más por hora. Si la máquina va justa, mejor 1.
+
+- **Este servidor** convierte de uno en uno (su pausa por Jellyfin, el
+  reenganche tras reiniciar y la sustitución están hechos para un trabajo).
+  Para tener varios en esa máquina, arranca también un agente en ella (como en
+  [Agente en otra máquina](#4-agente-en-otra-maquina), apuntando al propio
+  servidor) y elígelo al encolar.
+- Hace falta el agente nuevo (versión 4): los antiguos siguen funcionando, de
+  uno en uno.
+- Las velocidades medidas son por trabajo: con 2 a la vez cada uno sale más
+  lento, y así lo verás en las estimaciones. El coste eléctrico de cada trabajo
+  reparte el consumo de la máquina entre sus huecos.
+- El análisis de calidad (SSIM) se sigue haciendo con la máquina libre.
 
 ### Qué codificadores tiene cada máquina <a id="codificadores-por-maquina"></a>
 

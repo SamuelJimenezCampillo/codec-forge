@@ -119,6 +119,33 @@ def watts_map(raw=None):
     return out
 
 
+SLOTS_MAX = 8
+
+
+def worker_slots(worker, raw=None):
+    """Cuántas conversiones a la vez hace esa máquina (Ajustes, «agente=2»).
+
+    Solo los agentes: «Este servidor» convierte de una en una (su pausa, su
+    reenganche tras reiniciar y la sustitución están hechos para un trabajo);
+    para tener varias en esa máquina se arranca también un agente en ella.
+    """
+    if not worker or worker == LOCAL_WORKER:
+        return 1
+    if raw is None:
+        try:
+            raw = cfg.get("worker_slots") or ""
+        except Exception:  # noqa: BLE001
+            raw = ""
+    for ln in str(raw).splitlines():
+        nombre, _, n = ln.partition("=")
+        if nombre.strip() == worker:
+            try:
+                return max(1, min(SLOTS_MAX, int(n.strip())))
+            except ValueError:
+                return 1
+    return 1
+
+
 def price_kwh():
     try:
         return float(cfg.get("price_kwh") or 0)
@@ -142,7 +169,10 @@ def cost_for(seconds, worker, watts=None, kwh=None):
         watts = watts_map().get(worker or "local")
     if not watts:
         return None
-    return float(seconds) / 3600.0 * float(watts) / 1000.0 * float(kwh)
+    # con varias conversiones a la vez el consumo de la máquina se reparte
+    # entre ellas (aproximado: si va una sola, se queda corto)
+    watts = float(watts) / worker_slots(worker or "local")
+    return float(seconds) / 3600.0 * watts / 1000.0 * float(kwh)
 
 HOST_PROC = os.environ.get("HOST_PROC", "/host/proc")
 # los valores efectivos viven en los ajustes (settings.py); estas variables de
@@ -4667,13 +4697,15 @@ def encoder_problem(worker, preset_full):
               f"{quien} does not have the {enc} encoder{donde}")
 
 
-def touch_worker(name, host="", version="", job_id=None, reports_jobs=False, encoders=None):
+def touch_worker(name, host="", version="", job_id=None, reports_jobs=False, encoders=None,
+                 job_ids=None):
     """Marca la máquina como viva (se llama en cada petición del agente).
 
     Los agentes que informan de su trabajo en curso (versión 2 o superior)
     permiten detectar el caso de reinicio a mitad: si dicen que no están
     convirtiendo nada y aquí consta un trabajo `running` suyo, ese trabajo está
-    muerto y se marca como error en vez de quedarse congelado al X %.
+    muerto y se marca como error en vez de quedarse congelado al X %. Los de
+    versión 4 mandan la lista entera (`job_ids`): convierten varios a la vez.
     """
     conn = db.connect()
     conn.execute(
@@ -4688,11 +4720,18 @@ def touch_worker(name, host="", version="", job_id=None, reports_jobs=False, enc
         conn.execute("UPDATE workers SET encoders = ? WHERE name = ?",
                      (json.dumps(sorted({str(e).lower() for e in encoders})), name))
     conn.commit()
-    if reports_jobs and job_id is None:
+    vivos = None
+    if isinstance(job_ids, list):
+        vivos = {int(x) for x in job_ids if str(x).lstrip("-").isdigit()}
+    elif reports_jobs and job_id is None:
+        vivos = set()
+    if vivos is not None:
         rows = [dict(r) for r in conn.execute(
             "SELECT id, started, claimed_at FROM jobs WHERE status='running' AND worker = ?",
             (name,))]
         for r in rows:
+            if r["id"] in vivos:
+                continue
             # `started` se escribe con el primer reporte de progreso: hasta
             # entonces el reloj de referencia es el claim, no cero (que daría
             # «se reinició» en el acto).
@@ -4710,13 +4749,17 @@ def workers_status():
     """Lista de máquinas para el selector: la local + las registradas."""
     conn = db.connect()
     rows = [dict(r) for r in conn.execute("SELECT * FROM workers ORDER BY name")]
-    cur = {}
-    for r in conn.execute("SELECT id, worker, name, progress FROM jobs WHERE status='running'"):
-        cur[r["worker"] or LOCAL_WORKER] = {"id": r["id"], "name": r["name"],
-                                            "progress": r["progress"]}
+    cur, n_running = {}, {}
+    for r in conn.execute("SELECT id, worker, name, progress FROM jobs WHERE status='running'"
+                          " ORDER BY id"):
+        w = r["worker"] or LOCAL_WORKER
+        n_running[w] = n_running.get(w, 0) + 1
+        cur.setdefault(w, {"id": r["id"], "name": r["name"], "progress": r["progress"]})
     conn.close()
+    raw_slots = cfg.get("worker_slots") or ""
     out = [{"name": LOCAL_WORKER, "label": "Esta máquina", "host": "",
             "online": True, "current": cur.get(LOCAL_WORKER),
+            "running": n_running.get(LOCAL_WORKER, 0), "slots": 1,
             "encoders": local_encoders()}]
     now = time.time()
     for w in rows:
@@ -4727,7 +4770,9 @@ def workers_status():
             encs = None
         out.append({"name": w["name"], "label": w["name"], "host": w.get("host") or "",
                     "online": (now - seen) < 120, "seen": seen,
-                    "current": cur.get(w["name"]), "encoders": encs})
+                    "current": cur.get(w["name"]), "encoders": encs,
+                    "running": n_running.get(w["name"], 0),
+                    "slots": worker_slots(w["name"], raw_slots)})
     return out
 
 
@@ -4741,6 +4786,17 @@ def claim(worker_name):
             return None
     conn = db.connect()
     try:
+        # con varias a la vez, como mucho las que tenga en Ajustes. Con una
+        # (lo normal) no se mira: el agente solo pide con el hueco libre, y uno
+        # que se reinicia a mitad puede seguir sin esperar a que el trabajo
+        # perdido se dé por muerto (como siempre)
+        huecos = worker_slots(worker_name)
+        if huecos > 1:
+            ocupados = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status='running' AND worker = ?",
+                (worker_name,)).fetchone()[0]
+            if ocupados >= huecos:
+                return None
         job = _first_doable(conn, worker_name)       # antes del bloqueo: puede escribir motivos
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM jobs WHERE id = ? AND status = 'queued'",

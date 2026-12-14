@@ -352,6 +352,7 @@ class WorkerReq(BaseModel):
     host: str = ""
     version: str = ""
     job_id: int | None = None
+    job_ids: list[int] | None = None      # agentes 4+: todos los que convierte ahora
     encoders: list[str] | None = None     # agentes nuevos: codificadores de su HandBrake
 
 
@@ -377,14 +378,15 @@ def worker_heartbeat(req: WorkerReq):
         v = 0
     # solo los agentes nuevos informan de su trabajo en curso
     jobs.touch_worker(req.worker, req.host, req.version, req.job_id, reports_jobs=v >= 2,
-                      encoders=req.encoders)
-    return {"ok": True, "local": jobs.LOCAL_WORKER}
+                      encoders=req.encoders, job_ids=req.job_ids if v >= 4 else None)
+    return {"ok": True, "local": jobs.LOCAL_WORKER, "slots": jobs.worker_slots(req.worker)}
 
 
 @app.post("/api/worker/claim")
 def worker_claim(req: WorkerReq):
     jobs.touch_worker(req.worker, req.host, req.version, encoders=req.encoders)
-    return {"job": jobs.claim(req.worker)}
+    # `slots`: cuántos puede llevar a la vez (los agentes 4+ piden hasta llenarlos)
+    return {"job": jobs.claim(req.worker), "slots": jobs.worker_slots(req.worker)}
 
 
 @app.post("/api/worker/{job_id}/progress")
