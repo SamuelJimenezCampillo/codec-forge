@@ -2643,5 +2643,50 @@ class TestAgentesRobustos(Base):
         self.assertEqual((st["nuevo"]["slots"], st["nuevo"]["slots_cap"]), (10, 16))
 
 
+class TestCarrerasAlCancelar(Base):
+    """Cancelar y arrancar un trabajo compiten: gana el primero y no se pisan."""
+
+    def test_el_bucle_local_no_arranca_lo_que_se_cancelo_mientras_preparaba(self):
+        jid = self.add_job("a.mkv")
+        job = self.job(jid)
+
+        def preparar(_job):                      # mientras lee las pistas, lo cancelan
+            jobs.cancel(jid)
+            return ["true"], os.path.join(OUT, "Peliculas", "a.mkv"), ""
+        with mock.patch.object(jobs, "_build_cmd", side_effect=preparar), \
+             mock.patch.object(jobs.subprocess, "Popen") as popen, \
+             mock.patch.object(jobs, "_watch") as watch:
+            jobs._run(job)
+        popen.assert_not_called()
+        watch.assert_not_called()
+        self.assertEqual(self.job(jid)["status"], "canceled")
+
+    def test_claim_no_entrega_lo_que_se_cancelo_mientras_preparaba(self):
+        self.conn.execute("DELETE FROM workers")
+        self.conn.commit()
+        jobs.touch_worker("nas", encoders=["svt_av1"])
+        jid = self.add_job("a.mkv", worker="nas")
+
+        def preparar(_job):
+            jobs.cancel(jid)
+            return ["true"], "/tmp/x.mkv", ""
+        with mock.patch.object(jobs, "_build_cmd", side_effect=preparar):
+            self.assertIsNone(jobs.claim("nas"))
+        self.assertEqual(self.job(jid)["status"], "canceled")
+
+    def test_cancelar_lo_que_acaba_de_empezar_en_un_agente(self):
+        jid = self.add_job("a.mkv", worker="nas")
+        real = jobs._update_if
+
+        def justo_antes(conn, job_id, _was, **fields):
+            if fields.get("status") == "canceled":           # el agente lo reclama ahora
+                jobs._update(conn, job_id, status="running")
+            return real(conn, job_id, _was, **fields)
+        with mock.patch.object(jobs, "_update_if", side_effect=justo_antes):
+            self.assertTrue(jobs.cancel(jid))
+        j = self.job(jid)
+        self.assertEqual((j["status"], j["cancel_requested"]), ("running", 1))   # se lo pide al agente
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1778,6 +1778,17 @@ def _update(conn, job_id, **fields):
     conn.commit()
 
 
+def _update_if(conn, job_id, _was, **fields):
+    """Como _update, pero solo si el trabajo sigue en ese estado. Devuelve si
+    cambió algo: cancelar y arrancar un trabajo compiten, y el que llega
+    segundo no puede pisar al primero."""
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    cur = conn.execute(f"UPDATE jobs SET {cols} WHERE id = ? AND status = ?",
+                       list(fields.values()) + [job_id, _was])
+    conn.commit()
+    return cur.rowcount > 0
+
+
 LOCAL_WORKER = "local"
 
 
@@ -3161,6 +3172,14 @@ def _run(job):
         fh.write("echo $? > %s\n" % shlex.quote(exit_path))
 
     conn = db.connect()
+    # preparar el comando lleva su rato (lee las pistas): si entretanto lo han
+    # cancelado, quitado o movido a otra máquina, no se arranca. Antes un
+    # «cancelar todo» dejaba uno convirtiendo.
+    if not _update_if(conn, job_id, "queued", status="running", started=time.time(),
+                      progress=0.0, out_path=out_path, pid=None, fps=None, eta=None,
+                      message="arrancando HandBrakeCLI", cancel_requested=0):
+        conn.close()
+        return
     try:
         logf = open(log_path, "wb")
         proc = subprocess.Popen(
@@ -3173,10 +3192,7 @@ def _run(job):
         conn.close()
         return
 
-    _update(conn, job_id, status="running", started=time.time(), progress=0.0,
-            out_path=out_path, pid=proc.pid, fps=None, eta=None,
-            message="arrancando HandBrakeCLI", cancel_requested=0)
-    conn.commit()
+    _update(conn, job_id, pid=proc.pid)
     conn.close()
     _watch(job_id, job, proc.pid, out_path, note)
 
@@ -4258,7 +4274,7 @@ def _kill_later(pid, seconds=8):
         _signal_group(pid, signal.SIGKILL)
 
 
-def cancel(job_id):
+def cancel(job_id, _again=False):
     with _lock:
         if _state.get("job_id") == job_id and _state.get("pid"):
             _state["stop"] = True
@@ -4283,10 +4299,13 @@ def cancel(job_id):
         conn.close()
         return True
     if row and row["status"] == "queued":
-        _update(conn, job_id, status="canceled", finished=time.time(),
-                message="cancelado antes de empezar")
+        hecho = _update_if(conn, job_id, "queued", status="canceled", finished=time.time(),
+                           message="cancelado antes de empezar")
         conn.close()
-        return True
+        if hecho:
+            return True
+        # justo acaba de arrancar (aquí o en un agente): se cancela como tal
+        return False if _again else cancel(job_id, _again=True)
     conn.close()
     return False
 
@@ -5399,6 +5418,9 @@ def workers_status():
     return out
 
 
+_claim_lock = threading.Lock()
+
+
 def claim(worker_name):
     """Entrega a una máquina el siguiente trabajo suyo (atómico)."""
     if queue_hold():                    # «Pausar cola»: nada nuevo en ninguna
@@ -5422,31 +5444,31 @@ def claim(worker_name):
                 (worker_name,)).fetchone()[0]
             if ocupados >= huecos:
                 return None
-        job = _first_doable(conn, worker_name)       # antes del bloqueo: puede escribir motivos
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT * FROM jobs WHERE id = ? AND status = 'queued'",
-                           (job["id"],)).fetchone() if job else None
-        if not row:
-            conn.rollback()
-            return None
-        job = dict(row)
-        try:
-            cmd, out_path, note = _build_cmd(job)
-        except Exception as e:  # noqa: BLE001
-            _update(conn, job["id"], status="error", finished=time.time(),
-                    message=f"no se pudo preparar: {type(e).__name__}: {e}"[:200])
-            conn.commit()
-            return {"error": "error al preparar el trabajo"}
-        # `started` se deja vacío: el agente puede tardar (descargar presets,
-        # tareas de SSIM antes de arrancar) y contar desde el claim hincha los
-        # segundos → velocidades falsas. Lo pone el primer reporte de progreso,
-        # que es cuando HandBrake está convirtiendo de verdad.
-        _update(conn, job["id"], status="running", started=None,
-                claimed_at=time.time(), progress=0.0, out_path=out_path,
-                cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0,
-                pause_auto=0, pause_manual=0, pause_since=None, pid=None,
-                message=f"en marcha en {worker_name}")
-        conn.commit()
+        # las entregas van de una en una (como antes), pero con un candado
+        # propio: preparar el comando lee las pistas con ffprobe (segundos por
+        # NFS) y hacerlo con la base bloqueada para escritura dejaba en cola
+        # los reportes de progreso de todas las demás conversiones
+        with _claim_lock:
+            job = _first_doable(conn, worker_name)   # puede escribir motivos
+            if not job:
+                return None
+            try:
+                cmd, out_path, note = _build_cmd(job)
+            except Exception as e:  # noqa: BLE001
+                _update_if(conn, job["id"], "queued", status="error", finished=time.time(),
+                           message=f"no se pudo preparar: {type(e).__name__}: {e}"[:200])
+                return {"error": "error al preparar el trabajo"}
+            # `started` se deja vacío: el agente puede tardar (descargar presets,
+            # tareas de SSIM antes de arrancar) y contar desde el claim hincha los
+            # segundos → velocidades falsas. Lo pone el primer reporte de progreso,
+            # que es cuando HandBrake está convirtiendo de verdad.
+            # Solo si sigue en cola: si lo cancelaron mientras se preparaba, no se entrega.
+            if not _update_if(conn, job["id"], "queued", status="running", started=None,
+                              claimed_at=time.time(), progress=0.0, out_path=out_path,
+                              cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0,
+                              pause_auto=0, pause_manual=0, pause_since=None, pid=None,
+                              message=f"en marcha en {worker_name}"):
+                return None
         return {"job_id": job["id"], "name": job["name"], "cmd": cmd,
                 "out_path": out_path, "note": note or "", "preset": job["preset"]}
     finally:
