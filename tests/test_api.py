@@ -221,6 +221,26 @@ class TestColaApi(Base):
         self.assertEqual(r.json()["removed"], [os.path.realpath(out)])
         self.assertFalse(os.path.exists(out))
 
+    def test_quitar_de_la_cola_sin_borrar_la_conversion(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "a.mkv"), b"B" * 7)
+        jid = self.add_job("a.mkv", status="done", out_path=out, out_size=7)
+        self.addCleanup(os.remove, out)
+        r = self.client.delete(f"/api/jobs/{jid}?keep_output=true")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["removed"], [])
+        self.assertTrue(os.path.exists(out))
+        self.assertIsNone(self.job(jid))
+
+    def test_lote_quitar_de_la_cola_sin_borrar(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "a.mkv"), b"B" * 7)
+        jid = self.add_job("a.mkv", status="done", out_path=out, out_size=7)
+        self.addCleanup(os.remove, out)
+        r = self.client.post("/api/jobs/bulk-delete", json={"ids": [jid], "keep_output": True})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["deleted"], [jid])
+        self.assertEqual(r.json()["files"], [])
+        self.assertTrue(os.path.exists(out))
+
     def test_quitar_un_trabajo_en_marcha_da_conflicto(self):
         jid = self.add_job("a.mkv", status="running")
         r = self.client.delete(f"/api/jobs/{jid}")

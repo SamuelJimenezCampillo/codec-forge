@@ -630,6 +630,7 @@ class BulkIds(BaseModel):
     ids: list[int] = []
     confirm: bool = False
     dry: bool = False
+    keep_output: bool = False   # solo quitar de la cola, sin borrar la conversión
 
 
 @app.post("/api/jobs/bulk-replace")
@@ -656,7 +657,7 @@ def job_bulk_delete(body: BulkIds):
         # comprobación no destructiva: qué conversiones se borrarían
         files, skipped = jobs.remove_preview(body.ids)
         return {"dry_run": True, "files": files, "skipped": skipped}
-    deleted, skipped, files = jobs.delete_many(body.ids)
+    deleted, skipped, files = jobs.delete_many(body.ids, keep_output=body.keep_output)
     return {"deleted": deleted, "skipped": skipped, "files": files}
 
 
@@ -873,8 +874,9 @@ def system_status():
 
 
 @app.delete("/api/jobs/{job_id}")
-def job_delete(job_id: int):
-    ok, removed, err = jobs.delete(job_id)
+def job_delete(job_id: int, keep_output: bool = False):
+    # keep_output=true: solo se quita de la cola; si no, se borra la conversión
+    ok, removed, err = jobs.delete(job_id, keep_output=keep_output)
     if err:
         raise HTTPException(409, err)
     return {"ok": ok, "removed": [removed] if removed else []}

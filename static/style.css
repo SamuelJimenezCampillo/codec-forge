@@ -48,6 +48,9 @@ input[type=search]:focus{border-color:var(--accent)}
 .btn:hover{filter:brightness(1.1)}
 .btn.ghost{background:transparent;color:var(--dim);border:1px solid var(--line)}
 .btn.ghost:hover{color:var(--txt);border-color:var(--accent)}
+/* acciones que borran ficheros: mismo botón fantasma, pero en rojo */
+.btn.ghost.danger{color:var(--other)}
+.btn.ghost.danger:hover{color:var(--other);border-color:var(--other)}
 .btn[disabled]{opacity:.5;cursor:default}
 
 /* scan bar */

@@ -620,9 +620,32 @@ function queuedEstimateTip(j) {
         "Estimated from the average of all machines (this one has no samples for this profile yet) and the profile ratio.")) + coste;
 }
 
-// Quitar de la cola un trabajo terminado borra también su conversión: antes de
-// nada se pide al servidor la lista exacta de lo que desaparecería (dry-run) y
-// se enseña en la confirmación, como en las sustituciones.
+// Dos acciones distintas para un trabajo terminado:
+//  · «Quitar de la cola»: solo saca el trabajo de la lista; la conversión se
+//    queda en la carpeta de salida.
+//  · «Borrar convertido»: borra la conversión y saca el trabajo. Antes de nada
+//    se pide al servidor la lista exacta de lo que desaparecería (dry-run) y se
+//    enseña en la confirmación, como en las sustituciones.
+function hasOutput(j) {
+  return !!(j && j.out_path && !j.replaced);
+}
+
+function dequeueConfirmText(jobs) {
+  const partes = [];
+  if (jobs.length === 1) {
+    partes.push(L(`¿Quitar «${jobs[0].name}» de la cola?`, `Remove “${jobs[0].name}” from the queue?`));
+  } else {
+    partes.push(L(`¿Quitar ${jobs.length} trabajos de la cola?`, `Remove ${jobs.length} jobs from the queue?`));
+  }
+  const varios = jobs.length > 1;
+  const quita = varios ? L("Solo desaparecen de la lista.", "They only disappear from the list.")
+                       : L("Solo desaparece de la lista.", "It only disappears from the list.");
+  partes.push(jobs.some(hasOutput)
+    ? quita + " " + L(`No se borra ningún fichero: ${varios ? "las conversiones se quedan" : "la conversión se queda"} en la carpeta de salida y los originales en la biblioteca.`,
+                      `No file is deleted: ${varios ? "the conversions stay" : "the conversion stays"} in the output folder and the originals in the library.`)
+    : quita + " " + L("No se toca ningún fichero.", "No file is touched."));
+  return partes.join("\n\n");
+}
 async function removePreview(ids) {
   try {
     const r = await fetch("/api/jobs/bulk-delete", {
@@ -648,28 +671,24 @@ function removeConfirmText(jobs, pv) {
   const partes = [];
   const n = jobs.length - skipped.length;
   if (n <= 0) {
-    partes.push(L("No se puede quitar ningún trabajo seleccionado.", "None of the selected jobs can be removed."));
-  } else if (n === 1 && jobs.length === 1) {
-    partes.push(L(`¿Quitar «${jobs[0].name}»?`, `Remove “${jobs[0].name}”?`));
-  } else {
-    partes.push(L(`¿Quitar ${n} trabajo${n === 1 ? "" : "s"} de la cola?`,
-                  `Remove ${n} job${n === 1 ? "" : "s"} from the queue?`));
-  }
-  if (files.length) {
-    partes.push(L("Se BORRARÁ también la conversión (no se puede deshacer):",
-                  "The conversion will also be DELETED (cannot be undone):"));
+    partes.push(L("No se puede borrar ninguna conversión de las seleccionadas.", "None of the selected conversions can be deleted."));
+  } else if (files.length) {
+    partes.push(L(`Se BORRARÁ${files.length === 1 ? "" : "N"} de la carpeta de salida (no se puede deshacer):`,
+                  `This will be DELETED from the output folder (cannot be undone):`));
     partes.push(files.slice(0, 8).map(una).join("\n")
       + (files.length > 8 ? `\n  · ${L(`y ${files.length - 8} más`, `and ${files.length - 8} more`)}` : ""));
-    partes.push(L("Los originales de la biblioteca no se tocan.", "Files in the library are untouched."));
-  } else if (n > 0) {
-    partes.push(L("No hay conversión que borrar: no se toca ningún fichero.",
-                  "There is no conversion to delete: no file is touched."));
+    partes.push(L("El trabajo sale también de la cola. Los originales de la biblioteca no se tocan.",
+                  "The job also leaves the queue. Files in the library are untouched."));
+  } else {
+    partes.push(L("No hay conversión que borrar: el trabajo solo sale de la cola y no se toca ningún fichero.",
+                  "There is no conversion to delete: the job only leaves the queue and no file is touched."));
   }
   if (skipped.length) {
     const why = skipped.slice(0, 3).map((s) => `  · ${s.name || "#" + s.id}: ${s.error}`).join("\n");
-    partes.push(L(`${skipped.length} no se puede${skipped.length === 1 ? "" : "n"} quitar:`,
-                  `${skipped.length} cannot be removed:`) + "\n" + why);
+    partes.push(L(`${skipped.length} no se puede${skipped.length === 1 ? "" : "n"} borrar:`,
+                  `${skipped.length} cannot be deleted:`) + "\n" + why);
   }
+  partes.push(L("¿Borrar?", "Delete?"));
   return partes.join("\n\n");
 }
 
@@ -800,7 +819,8 @@ function renderJobs() {
             : "")
           : `<button class="btn tiny" data-act="replace" data-id="${j.id}"${rep ? " disabled" : ""}>${L("Sustituir original", "Replace original")}</button>`)
         : "",
-      !canCancel ? `<button class="btn tiny ghost" data-act="del" data-id="${j.id}">${L("Quitar", "Remove")}</button>` : "",
+      !canCancel ? `<button class="btn tiny ghost" data-act="dequeue" data-id="${j.id}" title="${esc(L("Saca el trabajo de la lista sin borrar ningún fichero", "Removes the job from the list without deleting any file"))}">${L("Quitar de la cola", "Remove from queue")}</button>` : "",
+      (!canCancel && hasOutput(j)) ? `<button class="btn tiny ghost danger" data-act="del" data-id="${j.id}" title="${esc(L("Borra el fichero convertido de la carpeta de salida y saca el trabajo de la lista", "Deletes the converted file from the output folder and removes the job from the list"))}">${L("Borrar convertido", "Delete conversion")}</button>` : "",
       j.log ? `<button class="btn tiny ghost" data-act="log" data-id="${j.id}">Log</button>` : "",
     ].join(" ");
     return `<div class="job ${j.status}${isReplacing ? " replacing" : ""}">
@@ -943,6 +963,20 @@ function renderJobs() {
         await pollJobs();
         return;
       }
+      if (act === "dequeue") {
+        const job = state.jobs.find((x) => String(x.id) === String(id));
+        if (!confirm(dequeueConfirmText([job || { name: "" }]))) return;
+        const r = await fetch(`/api/jobs/${id}?keep_output=true`, { method: "DELETE" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          toast(d.detail || L("No se pudo quitar", "Could not remove"), "bad");
+          await pollJobs();
+          return;
+        }
+        toast(L("Quitado de la cola", "Removed from queue"), "ok");
+        await pollJobs();
+        return;
+      }
       if (act === "del") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
         const pv = await removePreview([id]);
@@ -950,13 +984,13 @@ function renderJobs() {
         const r = await fetch(`/api/jobs/${id}`, { method: "DELETE" });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
-          toast(d.detail || L("No se pudo quitar", "Could not remove"), "bad");
+          toast(d.detail || L("No se pudo borrar", "Could not delete"), "bad");
           await pollJobs();
           return;
         }
-        if ((d.removed || []).length) {
-          toast(L("Quitado de la cola y borrada su conversión", "Removed and its conversion deleted"), "ok");
-        }
+        toast((d.removed || []).length
+          ? L("Conversión borrada y trabajo quitado de la cola", "Conversion deleted and job removed from queue")
+          : L("Quitado de la cola", "Removed from queue"), "ok");
         await pollJobs();
         return;
       }
@@ -1010,6 +1044,7 @@ function renderJobSelBar(rep) {
   bar.hidden = false;
   const canRep = jobs.filter((j) => j.status === "done" && j.verify_ok === 1 && !j.replaced);
   const canDel = jobs.filter((j) => j.status !== "queued" && j.status !== "running");
+  const canDelOut = canDel.filter(hasOutput);
   $("#jobselcount").textContent = L(
     `${jobs.length} seleccionado${jobs.length === 1 ? "" : "s"} · ${canRep.length} para sustituir · ${canDel.length} para quitar`,
     `${jobs.length} selected · ${canRep.length} to replace · ${canDel.length} to remove`);
@@ -1019,6 +1054,9 @@ function renderJobSelBar(rep) {
   const bd = $("#bulkdel");
   bd.disabled = !canDel.length || !!rep;
   bd.textContent = canDel.length > 1 ? L(`Quitar ${canDel.length} de la cola`, `Remove ${canDel.length} from queue`) : L("Quitar de la cola", "Remove from queue");
+  const bo = $("#bulkdelout");
+  bo.disabled = !canDelOut.length || !!rep;
+  bo.textContent = canDelOut.length > 1 ? L(`Borrar ${canDelOut.length} convertidos`, `Delete ${canDelOut.length} conversions`) : L("Borrar convertido", "Delete conversion");
   updateQueueBars();
 }
 
@@ -1084,6 +1122,24 @@ $("#bulkreplace").addEventListener("click", async () => {
 $("#bulkdel").addEventListener("click", async () => {
   const jobs = state.jobs.filter((j) =>
     state.jobSel.has(j.id) && j.status !== "queued" && j.status !== "running");
+  if (!jobs.length) return;
+  if (!confirm(dequeueConfirmText(jobs))) return;
+  const r = await fetch("/api/jobs/bulk-delete", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids: jobs.map((j) => j.id), keep_output: true }),
+  });
+  const d = await r.json().catch(() => ({}));
+  state.jobSel.clear();
+  toast(L(`${(d.deleted || []).length} quitado(s) de la cola`
+          + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} omitidos` : ""),
+          `${(d.deleted || []).length} removed from queue`
+          + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} skipped` : "")), "ok");
+  await pollJobs();
+});
+
+$("#bulkdelout").addEventListener("click", async () => {
+  const jobs = state.jobs.filter((j) =>
+    state.jobSel.has(j.id) && j.status !== "queued" && j.status !== "running" && hasOutput(j));
   if (!jobs.length) return;
   const pv = await removePreview(jobs.map((j) => j.id));
   if (!confirm(removeConfirmText(jobs, pv))) return;

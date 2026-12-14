@@ -223,6 +223,34 @@ class TestQuitar(Base):
         self.assertIsNotNone(self.job(running))
 
 
+    def test_quitar_de_la_cola_conserva_la_conversion(self):
+        jid, src, out = self.done_job()
+        self.addCleanup(os.remove, out)               # se queda: no ensuciar otras pruebas
+        ok, removed, err = jobs.delete(jid, keep_output=True)
+        self.assertEqual((ok, removed, err), (True, None, None))
+        self.assertTrue(os.path.exists(out))          # la conversión se queda
+        self.assertTrue(os.path.exists(src))
+        self.assertIsNone(self.job(jid))
+
+    def test_quitar_de_la_cola_en_marcha_sigue_sin_poderse(self):
+        jid = self.add_job("a.mkv", status="running")
+        ok, removed, err = jobs.delete(jid, keep_output=True)
+        self.assertFalse(ok)
+        self.assertIsNotNone(self.job(jid))
+
+    def test_lote_quitar_de_la_cola_no_borra_nada(self):
+        j1, _, o1 = self.done_job("a.mkv")
+        j2, _, o2 = self.done_job("b.mkv")
+        self.addCleanup(os.remove, o1)
+        self.addCleanup(os.remove, o2)
+        deleted, skipped, files = jobs.delete_many([j1, j2], keep_output=True)
+        self.assertEqual(deleted, [j1, j2])
+        self.assertEqual((skipped, files), ([], []))
+        self.assertTrue(os.path.exists(o1))
+        self.assertTrue(os.path.exists(o2))
+        self.assertIsNone(self.job(j1))
+        self.assertIsNone(self.job(j2))
+
 class TestPausaLocal(Base):
     """La pausa de un trabajo local tiene que sobrevivir a un reinicio."""
 

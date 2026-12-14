@@ -2934,8 +2934,11 @@ def remove_preview(ids):
     return files, skipped
 
 
-def delete(job_id):
+def delete(job_id, keep_output=False):
     """Quita un trabajo terminado y borra su conversión si sigue en la salida.
+
+    Con keep_output=True solo se quita de la cola: la conversión se queda en la
+    carpeta de salida tal cual.
 
     Devuelve (quitado, ruta borrada, error). Si el fichero no se puede borrar no
     se quita la fila: el trabajo se quedaría huérfano sin forma de encontrarlo.
@@ -2945,7 +2948,7 @@ def delete(job_id):
         job, err = _removable(conn, job_id)
         if err:
             return False, None, err["error"]
-        f, ferr = _remove_output(job)
+        f, ferr = (None, None) if keep_output else _remove_output(job)
         if ferr:
             return False, None, ferr
         conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
@@ -2955,9 +2958,10 @@ def delete(job_id):
         conn.close()
 
 
-def delete_many(ids):
+def delete_many(ids, keep_output=False):
     """Quita varios trabajos terminados y borra sus conversiones.
 
+    Con keep_output=True solo se quitan de la cola y no se borra ningún fichero.
     Devuelve (quitados, omitidos, ficheros borrados).
     """
     conn = db.connect()
@@ -2968,7 +2972,7 @@ def delete_many(ids):
             if err:
                 skipped.append(err)
                 continue
-            f, ferr = _remove_output(job)
+            f, ferr = (None, None) if keep_output else _remove_output(job)
             if ferr:
                 skipped.append({"id": jid, "name": job["name"], "error": ferr})
                 continue
