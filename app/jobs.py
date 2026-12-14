@@ -1762,8 +1762,11 @@ def _recover():
                 # terminó (o lo cancelaron) mientras la app estaba caída
                 vivos.append((job, None))
             else:
-                _update(conn, job["id"], status="error", finished=time.time(),
-                        message="interrumpido: el proceso de HandBrake ya no existe")
+                # se cortó de golpe (contenedor matado, apagón): a la cola, sin
+                # la salida a medias, en vez de quedarse en error
+                _requeue_interrupted(conn, job, _T(
+                    "se cortó a medias (la app o el contenedor se cerró)",
+                    "cut short (the app or the container went down)"), count=True)
         conn.commit()
         conn.close()
     except Exception:  # noqa: BLE001
@@ -1780,6 +1783,9 @@ def _loop(orphans=()):
     while True:
         job = None
         try:
+            if _state.get("shutting"):
+                time.sleep(1)
+                continue
             _reap_stale()
             if queue_hold():
                 _set(paused=_T("cola en pausa", "queue paused"))
@@ -3026,6 +3032,91 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
         time.sleep(0.5)
 
 
+# Marca que deja run.sh al parar el contenedor (no al reiniciar solo la app,
+# que no corta HandBrake). Con ella, al cerrar la app se reencola lo que iba.
+STOP_FLAG = os.environ.get("STOP_FLAG", "/data/stop-app")
+INTERRUPT_MAX = 3      # interrumpido tantas veces seguidas: a error, no en bucle
+
+
+def _requeue_interrupted(conn, job, why, count=False):
+    """Devuelve a la cola un trabajo que se cortó a medias (contenedor parado,
+    apagón): se borra la salida parcial y se convertirá otra vez desde cero.
+
+    `count`: solo los cortes de golpe cuentan para el tope (un fichero que
+    tumba el contenedor no puede reencolarse sin fin); parar el contenedor
+    para actualizar no cuenta, por muchas veces que pase."""
+    _drop_outputs(os.path.splitext(job.get("out_path") or "")[0])
+    for p in list(_job_files(job["id"])[:2]) + [_cancel_flag(job["id"])]:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    veces = int(job.get("interrupted") or 0) + (1 if count else 0)
+    if count and veces >= INTERRUPT_MAX:
+        _update(conn, job["id"], status="error", finished=time.time(), pid=None,
+                interrupted=veces,
+                message=_T(f"se interrumpió {veces} veces seguidas ({why}): revísalo",
+                           f"interrupted {veces} times in a row ({why}): check it"))
+        return False
+    _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
+            started=None, claimed_at=None, out_path=None, pid=None,
+            cancel_requested=0, requeue_after_jf=0, pause_requested=0,
+            pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0,
+            interrupted=veces, message=_T(f"reencolado: {why}", f"re-queued: {why}"))
+    return True
+
+
+def _still_running(pid):
+    """¿Sigue vivo de verdad? Un proceso muerto sin recoger (zombi) responde a
+    kill(0) y haría esperar los 4 s enteros: si es hijo nuestro se recoge, y
+    si no, se mira su estado en /proc."""
+    try:
+        if os.waitpid(int(pid), os.WNOHANG)[0]:
+            return False
+    except (ChildProcessError, OSError, ValueError):
+        pass
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
+            if fh.read().rsplit(b")", 1)[-1].split()[0] == b"Z":
+                return False
+    except (OSError, ValueError, IndexError):
+        pass
+    return _pid_alive(pid)
+
+
+def on_shutdown():
+    """La app se cierra. Si es porque se para el contenedor (marca de run.sh),
+    se corta lo que convierte esta máquina y vuelve a la cola, con la salida a
+    medias borrada. Si solo se reinicia la app, HandBrake sigue (como siempre).
+    Tiene que caber en los 10 s que da Docker antes de matarlo todo."""
+    if not os.path.exists(STOP_FLAG):
+        return False
+    with _lock:
+        _state["shutting"] = True
+        jid, pid = _state.get("job_id"), _state.get("pid")
+    if pid:
+        _signal_group(pid, signal.SIGCONT)      # congelado no atiende a SIGTERM
+        _signal_group(pid, signal.SIGTERM)
+        limite = time.time() + 4
+        while _still_running(pid) and time.time() < limite:
+            time.sleep(0.2)
+        if _still_running(pid):
+            _signal_group(pid, signal.SIGKILL)
+    if not jid:
+        return False
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
+        if row and row["status"] == "running":
+            _requeue_interrupted(conn, dict(row), _T("el contenedor se paró",
+                                                     "the container was stopped"))
+            conn.commit()
+            return True
+    finally:
+        conn.close()
+    return False
+
+
 def _drop_outputs(out_base):
     """Borra la salida parcial (y sus extensiones habituales) de un trabajo."""
     for suffix in ("", ".mkv", ".mp4", ".m4v", ".webm"):
@@ -3194,6 +3285,8 @@ def _watch(job_id, job, pid, out_path, note=""):
                          daemon=True, name="pause-monitor").start()
 
     rc = _tail_log(job_id, pid, log_path, exit_path, conn, keep)
+    if _state.get("shutting"):
+        return              # se para el contenedor: lo reencola on_shutdown
     with _lock:
         _state.update(pid=None, job_id=None)
 
@@ -5094,13 +5187,21 @@ def _wait_for_output(path, timeout=150):
     return None
 
 
-def worker_finish(job_id, rc, log_text=""):
+def worker_finish(job_id, rc, log_text="", requeue=False):
     conn = db.connect()
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row:
         conn.close()
         return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
+    if requeue and job.get("status") == "running":
+        # el agente se está parando (docker stop, actualización): lo ha cortado
+        # y vuelve a la cola para hacerse entero
+        _requeue_interrupted(conn, job, _T(f"{job.get('worker')} se paró",
+                                           f"{job.get('worker')} was stopped"))
+        conn.commit()
+        conn.close()
+        return True, None
     logs = [ln for ln in (log_text or "").splitlines() if ln.strip()][-25:]
     canceled = bool(job.get("cancel_requested"))
     # el instante de cierre es AHORA (el agente acaba de terminar); esperar a

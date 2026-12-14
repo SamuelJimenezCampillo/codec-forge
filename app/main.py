@@ -191,6 +191,15 @@ def _init():
 _init()
 
 
+@app.on_event("shutdown")
+def _al_cerrar():
+    # contenedor parándose: lo que convierte este servidor vuelve a la cola
+    try:
+        jobs.on_shutdown()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @app.middleware("http")
 async def _idioma_peticion(request, call_next):
     """Si en Ajustes el idioma está en automático, los mensajes del servidor
@@ -368,6 +377,7 @@ class WorkerFinish(BaseModel):
     worker: str
     rc: int | None = None
     log: str = ""
+    requeue: bool = False          # agentes 5+: se paraba y lo cortó a medias
 
 
 @app.post("/api/worker/heartbeat")
@@ -416,7 +426,7 @@ def worker_ssim(job_id: int, body: SsimIn):
 @app.post("/api/worker/{job_id}/finish")
 def worker_finish(job_id: int, req: WorkerFinish):
     jobs.touch_worker(req.worker)
-    ok, err = jobs.worker_finish(job_id, req.rc, req.log)
+    ok, err = jobs.worker_finish(job_id, req.rc, req.log, requeue=req.requeue)
     if not ok:
         raise HTTPException(404, err or jobs._T("no existe ese trabajo", "no such job"))
     return {"ok": True}

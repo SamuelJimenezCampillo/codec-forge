@@ -2137,5 +2137,90 @@ class TestPausaGeneral(Base):
         self.assertIsNone(c.get("/api/jobs").json()["system"]["hold"])
 
 
+class TestPararElContenedor(Base):
+    """docker stop / actualización: lo que iba a medias se corta, se borra y vuelve a la cola."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        import tempfile
+        self.flag = os.path.join(tempfile.mkdtemp(prefix="stop-"), "stop-app")
+        p = mock.patch.object(jobs, "STOP_FLAG", self.flag)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(jobs._set, shutting=False, job_id=None, pid=None)
+
+    def salida(self, name):
+        path = os.path.join(OUT, "Peliculas", name)
+        self.write(path, b"a medias")
+        return path
+
+    def test_reencolar_borra_la_salida_y_limpia(self):
+        out = self.salida("a.mkv")
+        jid = self.add_job("a.mkv", status="running", out_path=out, progress=63.0, pid=123)
+        self.assertTrue(jobs._requeue_interrupted(self.conn, self.job(jid), "prueba"))
+        j = self.job(jid)
+        self.assertEqual((j["status"], j["progress"], j["out_path"], j["pid"]), ("queued", 0.0, None, None))
+        self.assertIn("reencolado: prueba", j["message"])
+        self.assertFalse(os.path.exists(out))
+
+    def test_solo_los_cortes_de_golpe_cuentan_para_el_tope(self):
+        jid = self.add_job("a.mkv", status="running")
+        for _ in range(5):                   # parar para actualizar: no cuenta
+            self.conn.execute("UPDATE jobs SET status='running' WHERE id=?", (jid,))
+            jobs._requeue_interrupted(self.conn, self.job(jid), "parado")
+        self.assertEqual(self.job(jid)["status"], "queued")
+        for i in range(jobs.INTERRUPT_MAX):
+            self.conn.execute("UPDATE jobs SET status='running' WHERE id=?", (jid,))
+            jobs._requeue_interrupted(self.conn, self.job(jid), "de golpe", count=True)
+        self.assertEqual(self.job(jid)["status"], "error")
+        self.assertIn("3 veces", self.job(jid)["message"])
+
+    def test_reiniciar_solo_la_app_no_corta_nada(self):
+        jid = self.add_job("a.mkv", status="running")
+        jobs._set(job_id=jid, pid=999999)
+        self.assertFalse(jobs.on_shutdown())
+        self.assertEqual(self.job(jid)["status"], "running")
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "señales POSIX")
+    def test_parar_el_contenedor_corta_handbrake_y_reencola(self):
+        import subprocess
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        out = self.salida("b.mkv")
+        jid = self.add_job("b.mkv", status="running", out_path=out, pid=proc.pid)
+        jobs._set(job_id=jid, pid=proc.pid)
+        open(self.flag, "w").close()
+        self.assertTrue(jobs.on_shutdown())
+        proc.wait(5)
+        self.assertIsNotNone(proc.returncode)            # HandBrake cortado
+        self.assertEqual(self.job(jid)["status"], "queued")
+        self.assertIn("el contenedor se paró", self.job(jid)["message"])
+        self.assertFalse(os.path.exists(out))
+
+    def test_al_arrancar_lo_cortado_de_golpe_vuelve_a_la_cola(self):
+        out = self.salida("c.mkv")
+        jid = self.add_job("c.mkv", status="running", out_path=out, pid=None)
+        with mock.patch.object(jobs, "_find_pid", return_value=None):
+            jobs._recover()
+        j = self.job(jid)
+        self.assertEqual((j["status"], j["interrupted"]), ("queued", 1))
+        self.assertIn("se cortó a medias", j["message"])
+        self.assertFalse(os.path.exists(out))
+
+    def test_un_agente_que_se_para_lo_devuelve_a_la_cola(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        out = self.salida("d.mkv")
+        jid = self.add_job("d.mkv", status="running", worker="nas", out_path=out)
+        r = TestClient(app).post(f"/api/worker/{jid}/finish",
+                                 json={"worker": "nas", "rc": 143, "requeue": True})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.job(jid)["status"], "queued")
+        self.assertIn("nas se paró", self.job(jid)["message"])
+        self.assertFalse(os.path.exists(out))
+
+
 if __name__ == "__main__":
     unittest.main()

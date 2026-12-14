@@ -479,6 +479,14 @@ convirtiendo, en cola, terminados, a revisar (terminados con la verificación
 en ⚠), con error y cancelados. El filtro se recuerda. Los números cuentan
 todos los trabajos; la lista se carga de 200 en 200 al ir bajando.
 
+**Al parar o actualizar el contenedor** no hace falta pausar nada: con la
+orden de parar de Docker (`docker stop`, Watchtower, DCB…) el servidor y los
+agentes cortan lo que estén convirtiendo, borran el fichero a medias y lo
+devuelven a la cola, que se vuelve a hacer entero al arrancar. Si se corta de
+golpe (un apagón, `docker kill`), al arrancar se reencola igual; si a un mismo
+trabajo le pasa tres veces seguidas, se queda en error para revisarlo, por si
+es ese fichero el que tumba el contenedor.
+
 **Pausar cola** (arriba a la derecha) para todo: no empieza nada nuevo en
 ninguna máquina, ni en este servidor ni en los agentes. Pregunta qué hacer con
 lo que está convirtiendo:

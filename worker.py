@@ -38,7 +38,7 @@ PRESETS_LOCAL = os.environ.get("PRESETS_FILE", "/data/presets.json")
 # dueño de la salida (igual que en el servidor) para que Jellyfin pueda leerla
 FILE_UID = int(os.environ.get("FILE_UID", "0") or 0)
 FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
-VERSION = "4"          # 3: codificadores de su HandBrake; 4: varios trabajos a la vez
+VERSION = "5"          # 3: codificadores; 4: varios a la vez; 5: reencola al pararse
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 
@@ -183,6 +183,9 @@ def encoders():
 # detectar que el agente se reinició a mitad y el trabajo quedó muerto
 RUNNING = set()
 RUNNING_LOCK = threading.Lock()
+# procesos de HandBrake en marcha (para cortarlos si se para el contenedor)
+PROCS = {}
+STOPPING = {"on": False}
 # cuántos a la vez: lo decide el servidor (Ajustes → Conversiones a la vez)
 SLOTS = {"n": 1}
 
@@ -249,6 +252,7 @@ def run_job(job):
         proc = subprocess.Popen(["/bin/sh", script], stdout=logf,
                                 stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
+    PROCS[jid] = proc
 
     def kill():
         for sig in (signal.SIGTERM, signal.SIGCONT):
@@ -359,6 +363,22 @@ def run_job(job):
         except OSError as e:
             log("no pude ajustar el propietario:", e)
 
+    PROCS.pop(jid, None)
+    if STOPPING["on"]:
+        # se para el contenedor: la salida a medias no sirve; el servidor lo
+        # devuelve a la cola para hacerlo entero
+        try:
+            if job.get("out_path") and os.path.exists(job["out_path"]):
+                os.remove(job["out_path"])
+        except OSError:
+            pass
+        try:
+            post("/api/worker/%d/finish" % jid,
+                 {"worker": NAME, "rc": rc, "log": "", "requeue": True}, timeout=5)
+            log("trabajo %d cortado y devuelto a la cola" % jid)
+        except Exception as e:  # noqa: BLE001
+            log("no pude devolver a la cola el trabajo %d: %s" % (jid, e))
+        return
     tail = ""
     try:
         with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
@@ -472,9 +492,36 @@ def library_ready():
         return False
 
 
+def stop(signum=None, frame=None):
+    """docker stop / actualización (SIGTERM): se corta lo que está convirtiendo,
+    se borra la salida a medias y se devuelve a la cola. Cabe en los 10 s que
+    da Docker antes de matarlo todo."""
+    if STOPPING["on"]:
+        return
+    STOPPING["on"] = True
+    log("parando: corto %d trabajo(s) y los devuelvo a la cola" % len(PROCS))
+    for proc in list(PROCS.values()):
+        for sig in (signal.SIGCONT, signal.SIGTERM):   # congelado no atiende a SIGTERM
+            try:
+                os.killpg(proc.pid, sig)
+            except OSError:
+                pass
+    limite = time.time() + 4
+    while any(p.poll() is None for p in list(PROCS.values())) and time.time() < limite:
+        time.sleep(0.2)
+    for proc in list(PROCS.values()):
+        if proc.poll() is None:
+            _hard_kill(proc.pid)
+    for t in [t for t in threading.enumerate() if t.name.startswith("job-")]:
+        t.join(4)          # cada hilo avisa al servidor y termina
+    sys.exit(0)
+
+
 def main():
     if not SERVER:
         sys.exit("falta WORKER_SERVER")
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     log("agente '%s' (%s) conectado a %s" % (NAME, HOST, SERVER))
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     warned = 0.0
@@ -486,6 +533,9 @@ def main():
                 warned = time.time()
                 log("biblioteca sin montar en /media; no pido trabajo")
             time.sleep(POLL)
+            continue
+        if STOPPING["on"]:
+            time.sleep(1)
             continue
         # el análisis de calidad, solo con la máquina libre (como antes)
         if not running_ids():
