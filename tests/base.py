@@ -21,6 +21,7 @@ class Base(unittest.TestCase):
                          "keep_originals": False, "lang": "es",
                          # coste eléctrico: sin configurar, cada prueba decide
                          "price_kwh": 0, "worker_watts": "", "worker_slots": "",
+                         "notify_group_minutes": 10,
                          # Plex y máquinas que se pausan: sin configurar
                          "plex_url": "", "plex_token": "", "pause_nodes": "",
                          "jellyfin_url": "", "jellyfin_key": "", "media_refresh": True,
@@ -32,8 +33,11 @@ class Base(unittest.TestCase):
                          # los avisos no se tocan entre pruebas: cada una parte
                          # del valor por defecto
                          "notify_done": True, "notify_error": True,
-                         "notify_replace": True, "notify_workers": True})
+                         "notify_replace": True, "notify_workers": True,
+                         "notify_pause": True, "notify_queue": True})
+        jobs._notify_reset()             # ni ráfagas ni resúmenes de otra prueba
         self.conn = db.connect()
+        db.set_meta(self.conn, jobs.RUN_KEY, "")
         self.conn.execute("DELETE FROM jobs")
         self.conn.execute("DELETE FROM stats")
         self.conn.execute("DELETE FROM files")

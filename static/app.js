@@ -1009,7 +1009,7 @@ const JOB_FILTERS = [
   { key: "running", dot: "#4f9cf9", es: "Convirtiendo", en: "Converting", test: (j) => j.status === "running" },
   // pausados (a mano o la pausa pedida a un agente): para reanudarlos de golpe
   { key: "paused", dot: "#d29922", es: "Pausados", en: "Paused",
-    test: (j) => j.status === "running" && ("paused" in j ? j.paused : !!(j.pause_requested || j.pause_manual)) },
+    test: (j) => j.status === "running" && ("paused" in j ? j.paused : !!(j.pause_requested || j.pause_manual || j.pause_auto)) },
   { key: "queued", dot: "#8a94a6", es: "En cola", en: "Queued", test: (j) => j.status === "queued" },
   { key: "done", dot: "#3fb950", es: "Terminados", en: "Done", test: (j) => j.status === "done" },
   // terminados cuya verificación no salió bien del todo (el «⚠ revisar»)
@@ -2544,6 +2544,17 @@ function renderSettings() {
       ${check("setnerror", st.notify_error, L("Avisar de errores", "Notify errors"))}
       ${check("setnreplace", st.notify_replace, L("Avisar de sustituciones", "Notify replacements"))}
       ${check("setnworkers", st.notify_workers, L("Avisar si una máquina se cae o vuelve", "Notify when a machine goes offline or comes back"))}
+      ${check("setnpause", st.notify_pause, L("Avisar de pausas y reanudaciones por Jellyfin/Plex", "Notify pauses and resumes caused by Jellyfin/Plex"))}
+      ${check("setnqueue", st.notify_queue, L("Avisar cuando la cola se queda vacía, con el balance", "Notify when the queue empties, with the totals"))}
+      <div class="setrow">
+        <label for="setngroup">${L("Agrupar avisos (minutos)", "Group notices (minutes)")}</label>
+        <div>
+          <input id="setngroup" type="number" min="0" max="1440" step="1" value="${Number(st.notify_group_minutes ?? 10)}">
+          <div class="dim small">${L(
+            "Si llegan muchos avisos del mismo tipo seguidos (una cola larga), los 3 primeros salen normales y el resto se junta en un resumen cada tantos minutos: cuántas terminaron, cuántas hay que revisar, lo ahorrado y lo que queda. 0 = siempre un mensaje por conversión (con colas largas Telegram corta a partir de unos 20 por minuto).",
+            "When many notices of the same kind arrive in a row (a long queue), the first 3 go out as usual and the rest are merged into one summary every so many minutes: how many finished, how many need checking, space saved and what is left. 0 = always one message per conversion (with long queues Telegram cuts off at about 20 per minute).")}</div>
+        </div>
+      </div>
       <div class="setrow">
         <label for="settgtoken">${L("Token del bot de Telegram", "Telegram bot token")}</label>
         <div>
@@ -2772,6 +2783,9 @@ $("#settingssave").addEventListener("click", async () => {
     auth_user: $("#setauthuser").value.trim(),
     notify_replace: $("#setnreplace").checked,
     notify_workers: $("#setnworkers").checked,
+    notify_pause: $("#setnpause").checked,
+    notify_queue: $("#setnqueue").checked,
+    notify_group_minutes: Number($("#setngroup").value || 0),
     retention_days: Number($("#setretention").value || 0),
   };
   const wattsOff = [];

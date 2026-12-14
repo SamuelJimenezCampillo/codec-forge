@@ -85,6 +85,11 @@ DEFAULTS = {
     "notify_error": True,
     "notify_replace": True,
     "notify_workers": True,             # caídas y vueltas de las máquinas
+    "notify_pause": True,               # pausas y reanudaciones por Jellyfin/Plex
+    "notify_queue": True,               # resumen cuando la cola se queda vacía
+    # muchos avisos del mismo tipo seguidos: tras los 3 primeros se juntan en
+    # un resumen cada N minutos (0 = siempre uno por evento)
+    "notify_group_minutes": 10,
     # apariencia
     "theme": "dark",                   # dark | light
     # acceso (opcional): si se activa, la web pide usuario y contraseña

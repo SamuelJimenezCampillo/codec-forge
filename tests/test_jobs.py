@@ -2368,5 +2368,132 @@ class TestAccionesEnBloque(Base):
         self.assertIn("260", txt)
 
 
+class TestAvisosAgrupados(Base):
+    """Con una cola larga, Telegram no recibe un mensaje por conversión."""
+
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        for nombre, fn in (("notify", lambda t, **k: (self.sent.append(t), (True, None))[1]),
+                           ("notify_msg", lambda t, **k: (self.sent.append(t), (len(self.sent), None))[1])):
+            p = mock.patch.object(jobs, nombre, fn)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def fin(self, i, ok=True):
+        job = {"id": i, "name": f"p{i}.mkv", "size": 1000}
+        return jobs._notify_done_msg(job, f"✅ fin {i}", {"name": job["name"], "ok": ok,
+                                                         "src": 1000, "out": 400})
+
+    def test_los_tres_primeros_salen_y_el_resto_va_en_un_resumen(self):
+        mids = [self.fin(i, ok=(i != 7)) for i in range(10)]
+        self.assertEqual(self.sent, ["✅ fin 0", "✅ fin 1", "✅ fin 2"])
+        self.assertEqual(mids[:3], [1, 2, 3])
+        self.assertEqual(mids[3:], [None] * 7)           # sin mensaje propio que editar
+        self.assertEqual(jobs.notify_flush(now=time.time() + 60), 0)      # aún no toca
+        self.assertEqual(jobs.notify_flush(now=time.time() + 601), 1)
+        resumen = self.sent[-1]
+        self.assertIn("7 conversiones terminadas", resumen)
+        self.assertIn("6 verificadas · 1 a revisar", resumen)
+        self.assertIn("p7.mkv", resumen)
+        self.assertIn("(60%)", resumen)
+        self.assertEqual(len(self.sent), 4)              # 10 conversiones, 4 mensajes
+
+    def test_mientras_hay_resumen_pendiente_no_sale_ninguno_suelto(self):
+        for i in range(5):
+            self.fin(i)
+        ahora = time.time()
+        with mock.patch.object(jobs.time, "time", return_value=ahora + 700):
+            self.fin(99)                  # la ventana de los 3 primeros ya pasó…
+        self.assertEqual(len(self.sent), 3)              # …pero hay resumen esperando
+        jobs.notify_flush(force=True)
+        self.assertIn("3 conversiones terminadas", self.sent[-1])
+
+    def test_uno_solo_guardado_sale_tal_cual(self):
+        for i in range(4):
+            self.fin(i)
+        jobs.notify_flush(force=True)
+        self.assertEqual(self.sent[-1], "✅ fin 3")
+
+    def test_con_cero_minutos_uno_por_conversion(self):
+        settings.update({"notify_group_minutes": 0})
+        for i in range(8):
+            self.fin(i)
+        self.assertEqual(len(self.sent), 8)
+
+    def test_errores_en_cadena(self):
+        for i in range(20):
+            jobs.notify_event("error", f"❌ error {i}", {"name": f"e{i}.mkv", "why": "código 3"})
+        self.assertEqual(len(self.sent), 3)
+        jobs.notify_flush(force=True)
+        self.assertIn("17 conversiones con error", self.sent[-1])
+        self.assertIn("e3.mkv", self.sent[-1])
+        self.assertIn("… y 12 más", self.sent[-1])
+
+    def test_cada_tipo_lleva_su_cuenta_y_las_maquinas_no_se_agrupan(self):
+        for i in range(5):
+            self.fin(i)
+        jobs.notify_event("error", "❌ uno", {"name": "x"})
+        for i in range(6):
+            jobs.notify_event("workers", f"⚠️ nas caído {i}")
+        self.assertEqual(len(self.sent), 3 + 1 + 6)
+
+    def test_pausas_con_su_casilla_y_agrupadas(self):
+        for i in range(8):
+            jobs.notify_event("pause", "⏸ <b>Conversión pausada</b>\nx" if i % 2 == 0
+                              else "▶️ <b>Conversión reanudada</b>")
+        self.assertEqual(len(self.sent), 3)
+        jobs.notify_flush(force=True)
+        self.assertIn("5 pausas y reanudaciones", self.sent[-1])
+        self.assertIn("×", self.sent[-1])                 # las repetidas, contadas
+        settings.update({"notify_pause": False})
+        jobs.notify_event("pause", "⏸ otra")
+        jobs.notify_flush(force=True)
+        self.assertEqual(len(self.sent), 4)
+
+    def test_balance_al_vaciarse_la_cola(self):
+        a = self.add_job("a.mkv", status="done", verify_ok=1, size=1000, out_size=400)
+        b = self.add_job("b.mkv", status="done", verify_ok=0, size=1000, out_size=600)
+        c = self.add_job("c.mkv", status="error")
+        cola = self.add_job("q.mkv", status="queued")
+        jobs._queue_run_note(a)
+        jobs._queue_run_note(b)
+        self.assertEqual(self.sent, [])                   # aún queda uno en cola
+        self.conn.execute("UPDATE jobs SET status='error' WHERE id=?", (cola,))
+        self.conn.commit()
+        jobs._queue_run_note(c)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("Cola terminada", self.sent[0])
+        self.assertIn("3 conversiones", self.sent[0])
+        self.assertIn("1 verificadas · 1 a revisar · 1 con error", self.sent[0])
+        self.assertIn("(50%)", self.sent[0])
+        jobs._queue_run_note(c)                           # la cuenta empieza de cero
+        self.assertEqual(len(self.sent), 1)
+
+    def test_una_sola_conversion_no_manda_balance(self):
+        a = self.add_job("a.mkv", status="done", verify_ok=1, size=1000, out_size=400)
+        jobs._queue_run_note(a)
+        self.assertEqual(self.sent, [])
+
+    def test_telegram_pide_esperar_y_se_reintenta_una_vez(self):
+        import io
+        import urllib.error
+        llamadas = []
+
+        def urlopen(url, data=None, timeout=0):
+            llamadas.append(url)
+            if len(llamadas) == 1:
+                raise urllib.error.HTTPError(url, 429, "Too Many", {}, io.BytesIO(
+                    b'{"ok":false,"description":"Too Many Requests","parameters":{"retry_after":2}}'))
+            return io.BytesIO(b'{"ok":true,"result":{"message_id":5}}')
+        settings.update({"telegram_token": "123:abc", "telegram_chat": "111"})
+        with mock.patch("urllib.request.urlopen", side_effect=urlopen), \
+             mock.patch.object(jobs.time, "sleep") as dormir:
+            res, err = jobs._tg_call("sendMessage", {"text": "x"})
+        self.assertEqual((res, err), ({"message_id": 5}, None))
+        self.assertEqual(len(llamadas), 2)
+        dormir.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

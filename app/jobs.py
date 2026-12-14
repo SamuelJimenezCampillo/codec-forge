@@ -565,7 +565,7 @@ def _find_pid(job_id):
 
 
 
-def _tg_call(method, params, chat=None, token=None, timeout=15):
+def _tg_call(method, params, chat=None, token=None, timeout=15, _retry=False):
     """Llama a la API del bot. Devuelve (resultado, error)."""
     tok = (token or tg_token()).strip()
     cid = (chat or tg_chat()).strip()
@@ -585,9 +585,16 @@ def _tg_call(method, params, chat=None, token=None, timeout=15):
     except urllib.error.HTTPError as e:
         body = (e.read() or b"").decode("utf-8", "replace")
         try:
-            desc = json.loads(body).get("description", body)
+            info = json.loads(body)
+            desc = info.get("description", body)
         except json.JSONDecodeError:
-            desc = body
+            info, desc = {}, body
+        # demasiados mensajes seguidos: Telegram dice cuánto esperar. Si es
+        # poco se reintenta una vez; si es mucho, no se bloquea la conversión
+        espera = (info.get("parameters") or {}).get("retry_after") if isinstance(info, dict) else None
+        if e.code == 429 and not _retry and isinstance(espera, (int, float)) and espera <= 10:
+            time.sleep(float(espera) + 0.5)
+            return _tg_call(method, params, chat=chat, token=token, timeout=timeout, _retry=True)
         return None, f"HTTP {e.code}: {desc}"[:200]
     except Exception as e:  # noqa: BLE001
         return None, f"{type(e).__name__}: {e}"[:200]
@@ -1535,16 +1542,224 @@ def _tg(texto, limite=None):
     return t[:limite] if limite else t
 
 
-def notify_event(kind, text):
-    """Envía el aviso solo si ese tipo de evento está activado en los ajustes."""
-    key = {"done": "notify_done", "error": "notify_error",
-           "replace": "notify_replace", "workers": "notify_workers"}.get(kind)
+# Con 1500 trabajos en cola, un aviso por conversión son 1500 mensajes (más
+# los de calidad, pausas y errores): Telegram corta a partir de ~20 por minuto
+# y el chat queda inservible. Los NOTIFY_BURST primeros avisos de cada tipo
+# salen como siempre; si siguen llegando dentro de la ventana, se guardan y
+# sale un resumen por tipo cada «Agrupar avisos» minutos.
+NOTIFY_KEYS = {"done": "notify_done", "quality": "notify_done", "error": "notify_error",
+               "replace": "notify_replace", "workers": "notify_workers",
+               "pause": "notify_pause", "queue": "notify_queue"}
+NOTIFY_NO_GROUP = {"workers", "queue"}      # pocos e importantes: siempre al momento
+NOTIFY_BURST = 3
+_nb = {"lock": threading.Lock(), "sent": {}, "buf": {}, "since": {}}
+
+
+def _notify_reset():
+    """Olvida ráfagas y avisos guardados (pruebas)."""
+    with _nb["lock"]:
+        _nb["sent"].clear()
+        _nb["buf"].clear()
+        _nb["since"].clear()
+
+
+def _notify_window():
+    try:
+        return max(0, int(cfg.get("notify_group_minutes") or 0)) * 60
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _notify_gate(kind, text, data=None, now=None):
+    """¿Sale ya este aviso (True) o se guarda para el resumen (False)?"""
+    ventana = _notify_window()
+    if not ventana or kind in NOTIFY_NO_GROUP:
+        return True
+    now = now or time.time()
+    with _nb["lock"]:
+        recientes = [t for t in _nb["sent"].get(kind, []) if now - t < ventana]
+        if not _nb["buf"].get(kind) and len(recientes) < NOTIFY_BURST:
+            recientes.append(now)
+            _nb["sent"][kind] = recientes
+            return True
+        _nb["sent"][kind] = recientes
+        _nb["buf"].setdefault(kind, []).append({"text": text, "data": data or {}})
+        _nb["since"].setdefault(kind, now)
+        return False
+
+
+def _notify_summary(kind, items, minutos):
+    """Texto del resumen de un tipo de aviso."""
+    n = len(items)
+    datos = [i["data"] for i in items]
+    hace = _T(f"en los últimos {minutos} min", f"in the last {minutos} min")
+
+    def nombres(lista, tope=5):
+        v = [f"· <i>{_tg(str(x)[:70])}</i>" for x in lista[:tope]]
+        if len(lista) > tope:
+            v.append(_T(f"· … y {len(lista) - tope} más", f"· … and {len(lista) - tope} more"))
+        return v
+
+    if kind == "done":
+        ok = sum(1 for d in datos if d.get("ok"))
+        src = sum(d.get("src") or 0 for d in datos if d.get("out"))
+        out = sum(d.get("out") or 0 for d in datos)
+        lineas = [_T(f"✅ <b>{n} conversiones terminadas</b> {hace}",
+                     f"✅ <b>{n} conversions finished</b> {hace}"),
+                  _T(f"{ok} verificadas", f"{ok} verified")
+                  + (_T(f" · {n - ok} a revisar", f" · {n - ok} to check") if n - ok else "")]
+        if src and out:
+            lineas.append(f"{_fmt_bytes(src)} → {_fmt_bytes(out)} ({100 * (1 - out / src):.0f}%)")
+        malas = [d.get("name") for d in datos if not d.get("ok") and d.get("name")]
+        if malas:
+            lineas.append(_T("⚠️ A revisar:", "⚠️ To check:"))
+            lineas += nombres(malas)
+        try:
+            c = job_counts()
+            lineas.append(_T(f"Quedan {c['queued']} en cola y {c['running']} convirtiendo.",
+                             f"{c['queued']} queued and {c['running']} converting."))
+        except Exception:  # noqa: BLE001
+            pass
+        return "\n".join(lineas)
+    if kind == "error":
+        lineas = [_T(f"❌ <b>{n} conversiones con error</b> {hace}",
+                     f"❌ <b>{n} conversions failed</b> {hace}")]
+        for d in datos[:5]:
+            lineas.append(f"· <i>{_tg(str(d.get('name') or '?')[:70])}</i>"
+                          + (f": {_tg(str(d.get('why'))[:80])}" if d.get("why") else ""))
+        if n > 5:
+            lineas.append(_T(f"· … y {n - 5} más", f"· … and {n - 5} more"))
+        return "\n".join(lineas)
+    if kind == "quality":
+        return "\n".join([_T(f"⚠ <b>{n} conversiones con calidad baja</b> {hace}",
+                              f"⚠ <b>{n} conversions with low quality</b> {hace}")]
+                         + nombres([d.get("name") or "?" for d in datos]))
+    titulo = {"replace": _T(f"🔁 <b>{n} avisos de sustitución</b> {hace}",
+                            f"🔁 <b>{n} replacement notices</b> {hace}"),
+              "pause": _T(f"⏸ <b>{n} pausas y reanudaciones</b> {hace}",
+                          f"⏸ <b>{n} pauses and resumes</b> {hace}")}.get(
+        kind, _T(f"<b>{n} avisos</b> {hace}", f"<b>{n} notices</b> {hace}"))
+    # del resto, la primera línea de cada uno sin repetir (con cuántas veces)
+    veces = {}
+    for i in items:
+        primera = (i["text"] or "").split("\n")[0][:120]
+        veces[primera] = veces.get(primera, 0) + 1
+    lineas = [titulo] + [f"· {t}" + (f" ×{c}" if c > 1 else "") for t, c in list(veces.items())[:6]]
+    if len(veces) > 6:
+        lineas.append(_T(f"· … y {len(veces) - 6} más", f"· … and {len(veces) - 6} more"))
+    return "\n".join(lineas)
+
+
+def notify_flush(now=None, force=False):
+    """Manda los resúmenes cuya ventana ya pasó. Devuelve cuántos mandó."""
+    ventana = _notify_window()
+    now = now or time.time()
+    listos = []
+    with _nb["lock"]:
+        for kind in list(_nb["buf"]):
+            if force or not ventana or now - _nb["since"].get(kind, now) >= ventana:
+                listos.append((kind, _nb["buf"].pop(kind)))
+                _nb["since"].pop(kind, None)
+    for kind, items in listos:
+        if len(items) == 1:
+            notify(items[0]["text"])            # uno solo: tal cual, sin resumir
+        elif items:
+            notify(_notify_summary(kind, items, max(1, round((ventana or 60) / 60))))
+    return len(listos)
+
+
+def _notify_flush_loop(interval=20):
+    while True:
+        time.sleep(interval)
+        try:
+            notify_flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def notify_event(kind, text, data=None):
+    """Aviso de un tipo: solo si está activado en Ajustes y, si llegan muchos
+    seguidos, agrupado en un resumen (ver arriba). `data` son los datos para
+    ese resumen (nombre, tamaños…)."""
+    key = NOTIFY_KEYS.get(kind)
     try:
         if key and not cfg.get(key):
             return
     except Exception:  # noqa: BLE001
         pass
+    if not _notify_gate(kind, text, data):
+        return
     return notify(text)
+
+
+# ---------------------------------------------------------- fin de la cola
+# Un aviso cuando la cola se queda vacía, con el balance de todo lo convertido
+# desde la última vez que lo estuvo. La cuenta se guarda en la base.
+RUN_KEY = "queue_run"
+_run_lock = threading.Lock()
+
+
+def _queue_run_note(job_id):
+    """Apunta el cierre de un trabajo y, si ya no queda nada, manda el balance."""
+    texto = None
+    with _run_lock:
+        conn = db.connect()
+        try:
+            fila = conn.execute("SELECT status, verify_ok, size, out_size, kind FROM jobs"
+                                " WHERE id = ?", (job_id,)).fetchone()
+            if not fila or (fila["kind"] or "") == "bench" or \
+                    fila["status"] not in ("done", "error"):
+                return
+            try:
+                run = json.loads(db.get_meta(conn, RUN_KEY) or "{}")
+            except (TypeError, ValueError):
+                run = {}
+            run.setdefault("since", time.time())
+            if fila["status"] == "error":
+                run["error"] = run.get("error", 0) + 1
+            else:
+                clave = "ok" if fila["verify_ok"] == 1 else "review"
+                run[clave] = run.get(clave, 0) + 1
+                if fila["out_size"] and fila["size"]:
+                    run["src"] = run.get("src", 0) + fila["size"]
+                    run["out"] = run.get("out", 0) + fila["out_size"]
+            quedan = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running')"
+                " AND COALESCE(kind, '') != 'bench'").fetchone()[0]
+            total = run.get("ok", 0) + run.get("review", 0) + run.get("error", 0)
+            if quedan:
+                db.set_meta(conn, RUN_KEY, json.dumps(run))
+            else:
+                db.set_meta(conn, RUN_KEY, "")
+                if total >= 2:           # para una sola ya está su propio aviso
+                    lineas = [_T(f"🏁 <b>Cola terminada</b>: {total} conversiones",
+                                 f"🏁 <b>Queue finished</b>: {total} conversions")]
+                    partes = [_T(f"{run.get('ok', 0)} verificadas", f"{run.get('ok', 0)} verified")]
+                    if run.get("review"):
+                        partes.append(_T(f"{run['review']} a revisar", f"{run['review']} to check"))
+                    if run.get("error"):
+                        partes.append(_T(f"{run['error']} con error", f"{run['error']} failed"))
+                    lineas.append(" · ".join(partes))
+                    if run.get("src") and run.get("out"):
+                        lineas.append(f"{_fmt_bytes(run['src'])} → {_fmt_bytes(run['out'])}"
+                                      f" ({100 * (1 - run['out'] / run['src']):.0f}%)")
+                    lineas.append(_T(f"En {_fmt_dur_txt(time.time() - run['since'])}.",
+                                     f"In {_fmt_dur_txt(time.time() - run['since'])}."))
+                    texto = "\n".join(lineas)
+            conn.commit()
+        finally:
+            conn.close()
+    if texto:
+        notify_flush(force=True)         # antes, lo que hubiera guardado
+        notify_event("queue", texto)
+
+
+def _fmt_dur_txt(seg):
+    seg = int(max(0, seg))
+    h, m = seg // 3600, (seg % 3600) // 60
+    if h >= 48:
+        return _T(f"{h // 24} días y {h % 24} h", f"{h // 24} days {h % 24} h")
+    return f"{h} h {m} min" if h else f"{max(1, m)} min"
 
 
 def _update(conn, job_id, **fields):
@@ -1729,6 +1944,8 @@ def start_worker():
                      name="codec-forge-ssim").start()
     threading.Thread(target=_jellyfin_auto_loop, daemon=True,
                      name="codec-forge-jellyfin").start()
+    threading.Thread(target=_notify_flush_loop, daemon=True,
+                     name="codec-forge-avisos").start()
 
 
 def _recover():
@@ -2525,10 +2742,11 @@ def save_ssim(job_id, value, error=None):
     try:
         umbral = float(cfg.get("ssim_min") or 0.95)
         if value < umbral:
-            notify_event("done", _T(f"⚠ <b>Calidad baja</b>\n<i>{_tg(name[:80])}</i>\n"
-                                    f"SSIM {value:.4f} (umbral {umbral:.2f})",
-                                    f"⚠ <b>Low quality</b>\n<i>{_tg(name[:80])}</i>\n"
-                                    f"SSIM {value:.4f} (threshold {umbral:.2f})"))
+            notify_event("quality", _T(f"⚠ <b>Calidad baja</b>\n<i>{_tg(name[:80])}</i>\n"
+                                       f"SSIM {value:.4f} (umbral {umbral:.2f})",
+                                       f"⚠ <b>Low quality</b>\n<i>{_tg(name[:80])}</i>\n"
+                                       f"SSIM {value:.4f} (threshold {umbral:.2f})"),
+                         {"name": f"{name[:60]} (SSIM {value:.3f})"})
     except Exception:  # noqa: BLE001
         pass
 
@@ -2701,18 +2919,21 @@ def _pause_monitor(pid, job_id):
                     motivo = f"⏸ pausado: {media_names()} transcodificando — {why}"
                     banner = f"{media_names()} transcodificando — {why}"
                 _set(suspended=True, paused=banner)
-                _update(conn, job_id, message=motivo[:250])
+                # también en la fila: el filtro «Pausados» de la cola la cuenta
+                _update(conn, job_id, message=motivo[:250], pause_auto=0 if manual else 1)
                 if not manual:
-                    notify(_T(f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.",
-                              f"⏸ <b>Conversion paused</b>\n{why}\nIt resumes by itself when done."))
+                    notify_event("pause", _T(
+                        f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.",
+                        f"⏸ <b>Conversion paused</b>\n{why}\nIt resumes by itself when done."))
             elif not want and suspended:
                 if not _signal_group(pid, signal.SIGCONT):
                     break
                 _mark_resumed()
                 _set(suspended=False, paused=None)
-                _update(conn, job_id, message="▶ reanudado")
+                _update(conn, job_id, message="▶ reanudado", pause_auto=0)
                 if not auto:
-                    notify(_T("▶️ <b>Conversión reanudada</b>", "▶️ <b>Conversion resumed</b>"))
+                    notify_event("pause", _T("▶️ <b>Conversión reanudada</b>",
+                                             "▶️ <b>Conversion resumed</b>"))
             time.sleep(2)
     finally:
         if _state.get("suspended"):
@@ -2883,7 +3104,7 @@ def _jellyfin_auto_loop(interval=15):
             finally:
                 conn.close()
             for texto in avisos:
-                notify(texto)
+                notify_event("pause", texto)
         except Exception:  # noqa: BLE001
             pass
 
@@ -3189,7 +3410,9 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             pass
         # el aviso se guarda con su id: cuando llegue el SSIM se edita y se
         # añade la calidad al mismo mensaje, sin mandar otro
-        mid = _notify_done_msg(job, _done_message(job, size, ok, checks))
+        mid = _notify_done_msg(job, _done_message(job, size, ok, checks),
+                               {"name": job.get("name"), "ok": bool(ok),
+                                "src": job.get("size") or 0, "out": size or 0})
         if mid:
             try:
                 _update(conn, job["id"], tg_msg_id=mid)
@@ -3214,10 +3437,11 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 cancel_requested=0, requeue_after_jf=0, pause_requested=0,
                 pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0,
                 message=f"reencolado: {media_names()} empezó a transcodificar")
-        notify(_T(f"⏸ <b>Conversión pausada</b>\n{media_names()} está transcodificando, así que "
-                  f"<i>{_tg(job['name'][:80])}</i> vuelve a la cola.",
-                  f"⏸ <b>Conversion re-queued</b>\n{media_names()} is transcoding, so "
-                  f"<i>{_tg(job['name'][:80])}</i> goes back to the queue."))
+        notify_event("pause", _T(
+            f"⏸ <b>Conversión pausada</b>\n{media_names()} está transcodificando, así que "
+            f"<i>{_tg(job['name'][:80])}</i> vuelve a la cola.",
+            f"⏸ <b>Conversion re-queued</b>\n{media_names()} is transcoding, so "
+            f"<i>{_tg(job['name'][:80])}</i> goes back to the queue."))
     elif canceled:
         _update(conn, job["id"], status="canceled", finished=fin, paused_sec=pausado,
                 message="cancelado por el usuario", log="\n".join(log_lines[-15:]))
@@ -3231,12 +3455,18 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
                                  f"código {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}",
                                  f"❌ <b>Conversion failed</b>\n<i>{_tg(job['name'][:80])}</i>\n"
-                                 f"code {rc}: {(log_lines[-1] if log_lines else '')[:150]}"))
+                                 f"code {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}"),
+                     {"name": job.get("name"),
+                      "why": (motivo or _T(f"código {rc}", f"code {rc}"))})
     try:
         os.remove(_cancel_flag(job["id"]))
     except OSError:
         pass
     conn.close()
+    try:
+        _queue_run_note(job["id"])       # ¿se ha vaciado la cola? balance final
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _recover_pause_text(job, suspended):
@@ -3334,13 +3564,16 @@ def _done_message_con_ssim(job, valor):
             + _linea_ssim(valor))
 
 
-def _notify_done_msg(job, texto):
-    """Manda el aviso de fin y devuelve el id del mensaje (None si no toca)."""
+def _notify_done_msg(job, texto, data=None):
+    """Manda el aviso de fin y devuelve el id del mensaje (None si no toca o si
+    se guarda para el resumen: entonces no hay mensaje propio que editar)."""
     try:
         if not cfg.get("notify_done"):
             return None
     except Exception:  # noqa: BLE001
         pass
+    if not _notify_gate("done", texto, data):
+        return None
     mid, err = notify_msg(texto)
     if err:
         return None
@@ -3448,7 +3681,7 @@ JOB_FILTERS = {
     # pausados: a mano (pause_manual) o la pausa pedida a un agente; en este
     # servidor, la pausa a mano también queda en la fila
     "paused": "status = 'running' AND (COALESCE(pause_requested, 0) = 1"
-              " OR COALESCE(pause_manual, 0) = 1)",
+              " OR COALESCE(pause_manual, 0) = 1 OR COALESCE(pause_auto, 0) = 1)",
     "queued": "status = 'queued'",
     "done": "status = 'done'",
     "review": "status = 'done' AND COALESCE(verify_ok, 0) != 1",
@@ -4869,8 +5102,9 @@ def _replace_one(item, notify_item=True):
         _update(conn, job["id"], message=f"error al sustituir: {err}"[:200])
         conn.close()
         if notify_item:
-            notify(_T(f"❌ <b>No se pudo sustituir</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}",
-                      f"❌ <b>Could not replace</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}"))
+            notify_event("replace", _T(
+                f"❌ <b>No se pudo sustituir</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}",
+                f"❌ <b>Could not replace</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}"))
         return False, err
 
     conn = db.connect()

@@ -413,7 +413,14 @@ de HandBrake, sin tocar el compose:
   con ZFS), `.snapshots` (btrfs/snapper), `.snapshot` y `~snapshot` (NetApp),
   `#recycle`, `@Recycle`, `@eaDir`… y cualquier carpeta que empiece por punto.
 - **Avisos e histórico**: qué eventos mandan mensaje (terminado / error /
-  sustitución) y días de retención (0 = siempre). La retención borra **solo**
+  sustitución / máquinas / pausas por Jellyfin o Plex / cola vacía) y días de
+  retención (0 = siempre). Con una cola larga los avisos **se agrupan**: los 3
+  primeros de cada tipo salen normales y, si siguen llegando, el resto va en un
+  resumen cada «Agrupar avisos» minutos (10 por defecto; 0 = siempre uno por
+  conversión): cuántas terminaron, cuántas hay que revisar, lo ahorrado y lo
+  que queda en cola. Sin eso, 1500 conversiones son 1500 mensajes y Telegram
+  corta a partir de unos 20 por minuto. Cuando la cola se vacía llega un
+  balance de todo lo convertido. La retención borra **solo**
   las filas cuyo original se sustituyó; los trabajos sin sustituir (errores,
   cancelados, conversiones sueltas) se conservan siempre.
 - **Sin datos no hay estimación**: con una sola conversión medida ya se
