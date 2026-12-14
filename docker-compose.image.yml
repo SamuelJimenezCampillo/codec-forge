@@ -16,8 +16,9 @@ services:
     restart: unless-stopped
     ports:
       - "${PORT:-8099}:8080"
-    # Telegram, Jellyfin, Plex y el resto se configuran en la web (Ajustes):
-    # aquí solo va lo que depende de la máquina
+    # Telegram, Jellyfin, Plex y el resto se configuran en la web (Ajustes).
+    # Aquí solo va lo que depende de la máquina; abajo, al final, lo que
+    # venía del .env en versiones anteriores (si no está, no pasa nada).
     environment:
       - TZ=${TZ:-Europe/Madrid}
       # dueño de los ficheros generados: si tu usuario no es el 1000,
@@ -26,6 +27,11 @@ services:
       - FILE_GID=${FILE_GID:-1000}
       # opcional: token de los agentes (mismo valor en cada agente)
       - WORKER_TOKEN=${WORKER_TOKEN:-}
+      # opcional: lo mismo que en Ajustes, por si vienes de una versión con .env
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - JELLYFIN_URL=${JELLYFIN_URL:-}
+      - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
     volumes:
       - ./biblioteca:/media:ro
       - ./biblioteca:/library
