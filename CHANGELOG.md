@@ -1,6 +1,6 @@
 # Cambios
 
-## 1.5.0 — 2026-12-14
+## 1.4.1 — 2026-12-14
 
 Cola con todos los números y por páginas, pausa general, progreso al comprobar
 pistas y lo que iba a medias vuelve a la cola al parar el contenedor (PR #6 de
