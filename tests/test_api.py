@@ -57,6 +57,45 @@ class TestAlcances(Base):
         self.assertEqual(self.codes(main._scope_clause("pending", "av1")), ["h264"])
 
 
+class TestSeleccionarTodo(Base):
+    """«Seleccionar todo» no puede quedarse en los 300 que carga la lista."""
+
+    def setUp(self):
+        super().setUp()
+        ahora = time.time()
+        base = f"{LIB}/Series"
+        filas = [(f"{base}/e{i:04d}.mkv", f"e{i:04d}.mkv", base, 10 + i,
+                  "h264" if i % 5 else "av1") for i in range(1225)]
+        filas.append((f"{base}/T1/x.mkv", "x.mkv", f"{base}/T1", 7, "h264"))
+        self.conn.executemany(
+            "INSERT INTO files (path, name, dir, size, duration, vcodec, mtime, ctime)"
+            " VALUES (?,?,?,?,60.0,?,?,?)",
+            [f + (ahora, ahora) for f in filas])
+        self.conn.commit()
+        self.client = TestClient(main.app)
+
+    def test_devuelve_todos_aunque_la_lista_pagine(self):
+        lista = self.client.get("/api/browse", params={"path": "Series"}).json()
+        self.assertEqual(len(lista["files"]), 300)
+        self.assertEqual(lista["total"], 1225)
+        todos = self.client.get("/api/browse/paths", params={"path": "Series"}).json()["files"]
+        self.assertEqual(len(todos), 1225)
+        self.assertEqual({f["path"] for f in todos} >= {f["path"] for f in lista["files"]}, True)
+        self.assertEqual(sum(f["size"] for f in todos), sum(10 + i for i in range(1225)))
+
+    def test_respeta_los_filtros_de_la_vista(self):
+        def n(**p):
+            return len(self.client.get("/api/browse/paths",
+                                       params={"path": "Series", **p}).json()["files"])
+        self.assertEqual(n(codecs="av1"), 245)
+        self.assertEqual(n(q="e000"), 10)
+        self.assertEqual(n(recursive="1"), 1226)
+        self.assertEqual(n(codecs="h264", recursive="1"), 981)
+
+    def test_no_sale_de_la_biblioteca(self):
+        r = self.client.get("/api/browse/paths", params={"path": "../etc"})
+        self.assertEqual(r.status_code, 400)
+
 class TestAcceso(Base):
     def setUp(self):
         super().setUp()

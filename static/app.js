@@ -12,6 +12,8 @@ const state = {
   data: null,
   loading: false,
   selected: new Set(),
+  selSizes: new Map(),   // tamaño de cada seleccionado, aunque no esté cargado
+  allSelView: "",        // vista (filtros) en la que se marcó «todos»
   presets: [],
   preset: null,
   worker: "local",
@@ -50,7 +52,7 @@ const I18N = {
     "recursive": "Ficheros de subcarpetas",
     "recursive.title": "Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.",
     "rescan": "Rescanear", "presets.button": "Perfiles",
-    "selectall": "Seleccionar los visibles",
+    "selectall": "Seleccionar todos los ficheros de esta vista",
     "col.name": "Archivo", "col.codec": "Codec", "col.res": "Resolución", "col.bits": "Bits",
     "col.hdr": "HDR", "col.audio": "Audio", "col.size": "Tamaño", "col.mtime": "Modificado", "col.ctime": "Creado",
     "empty": "No hay ficheros de vídeo que coincidan.", "more": "Cargar más",
@@ -84,7 +86,7 @@ const I18N = {
     "recursive": "Files in subfolders",
     "recursive.title": "Also lists the files inside subfolders, not just this folder’s. The folders are still there to go into.",
     "rescan": "Rescan", "presets.button": "Profiles",
-    "selectall": "Select visible files",
+    "selectall": "Select every file in this view",
     "col.name": "File", "col.codec": "Codec", "col.res": "Resolution", "col.bits": "Bits",
     "col.hdr": "HDR", "col.audio": "Audio", "col.size": "Size", "col.mtime": "Modified", "col.ctime": "Created",
     "empty": "No video files match.", "more": "Load more",
@@ -347,8 +349,11 @@ function renderRows(d, append) {
     cb.addEventListener("click", (e) => e.stopPropagation());
     cb.addEventListener("change", () => {
       const p = cb.dataset.path;
-      if (cb.checked) state.selected.add(p); else state.selected.delete(p);
+      const f = d.files.find((x) => x.path === p);
+      if (cb.checked) { state.selected.add(p); state.selSizes.set(p, f?.size || 0); }
+      else { state.selected.delete(p); state.selSizes.delete(p); state.allSelView = ""; }
       cb.closest("tr").classList.toggle("sel", cb.checked);
+      syncSelectAll();
       renderSelbar();
     });
   });
@@ -412,12 +417,25 @@ function go(path) {
 }
 
 /* ---------------- selección ---------------- */
+// identifica la vista (carpeta, códecs, búsqueda, subcarpetas) sin paginar
+const viewKey = () => params({ offset: 0, limit: 0, sort: "", order: "" });
+
 function syncSelectAll() {
   const boxes = $$("input.pick");
   const all = $("#selectall");
   const checked = boxes.filter((b) => b.checked).length;
-  all.checked = boxes.length > 0 && checked === boxes.length;
-  all.indeterminate = checked > 0 && checked < boxes.length;
+  // marcada solo si están todos los de la vista, también los aún no cargados
+  const cargados = !state.data || boxes.length >= state.data.total;
+  const todos = boxes.length > 0 && checked === boxes.length;
+  all.checked = todos && (cargados || state.allSelView === viewKey());
+  all.indeterminate = checked > 0 && !all.checked;
+}
+
+function markRows(on) {
+  $$("input.pick").forEach((cb) => {
+    cb.checked = on;
+    cb.closest("tr").classList.toggle("sel", on);
+  });
 }
 
 function renderSelbar() {
@@ -434,26 +452,51 @@ function renderSelbar() {
     $("#selcount").textContent = L("Ningún fichero seleccionado", "No files selected");
     return;
   }
-  const total = [...state.selected].reduce((acc, p) => acc + (state.data?.files.find((f) => f.path === p)?.size || 0), 0);
+  const total = [...state.selected].reduce((acc, p) => acc + (state.selSizes.get(p) || 0), 0);
   $("#selcount").textContent = L(
     `${n} seleccionado${n === 1 ? "" : "s"}${total ? " · " + fmtSize(total) : ""}`,
     `${n} selected${total ? " · " + fmtSize(total) : ""}`);
 }
 
-$("#selectall").addEventListener("change", (e) => {
-  const on = e.target.checked;
-  $$("input.pick").forEach((cb) => {
-    cb.checked = on;
-    cb.closest("tr").classList.toggle("sel", on);
-    if (on) state.selected.add(cb.dataset.path); else state.selected.delete(cb.dataset.path);
+$("#selectall").addEventListener("change", async (e) => {
+  const all = e.target;
+  const on = all.checked;
+  all.indeterminate = false;
+  // la lista se carga de 300 en 300: se piden todas las rutas de la vista
+  // para no quedarse en las que hay en pantalla
+  let files = $$("input.pick").map((cb) => ({ path: cb.dataset.path,
+    size: state.data?.files.find((f) => f.path === cb.dataset.path)?.size || 0 }));
+  if (state.data && state.data.total > files.length) {
+    all.disabled = true;
+    try {
+      const r = await fetch("/api/browse/paths?" + params());
+      if (!r.ok) throw new Error(r.status);
+      files = (await r.json()).files;
+    } catch (err) {
+      console.error(err);
+      toast(L("No se pudo obtener la lista completa", "Could not get the full list"), "bad");
+      syncSelectAll();
+      return;
+    } finally {
+      all.disabled = false;
+    }
+  }
+  files.forEach((f) => {
+    if (on) { state.selected.add(f.path); state.selSizes.set(f.path, f.size); }
+    else { state.selected.delete(f.path); state.selSizes.delete(f.path); }
   });
+  state.allSelView = on ? viewKey() : "";
+  markRows(on);
+  syncSelectAll();
   renderSelbar();
 });
 
 $("#clearsel").addEventListener("click", () => {
   state.selected.clear();
-  $$("input.pick").forEach((cb) => { cb.checked = false; cb.closest("tr").classList.remove("sel"); });
-  $("#selectall").checked = false;
+  state.selSizes.clear();
+  state.allSelView = "";
+  markRows(false);
+  syncSelectAll();
   renderSelbar();
 });
 
@@ -517,41 +560,114 @@ async function loadWorkers() {
 // Antes de encolar se enseña qué pistas de audio y subtítulos tendrá cada
 // salida con el perfil elegido: un perfil sin audio se descubría al verificar
 // la conversión, horas después.
+// Se comprueban TODOS los ficheros, por tandas (el servidor lee 200 por
+// petición, varios a la vez), y el resultado se agrupa: lo que hace la
+// mayoría y, aparte, los que salen distinto. Con 1000 ficheros marcados no
+// sirve de nada ver solo los 10 primeros.
+const PREVIEW_CHUNK = 200;
+
 async function tracksPreview(paths) {
-  try {
-    const r = await fetch("/api/jobs/preview", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
-    });
-    return r.ok ? await r.json() : null;
-  } catch (e) {
-    return null;
+  const res = { items: [], unchecked: 0, machine_problem: "" };
+  for (let i = 0; i < paths.length; i += PREVIEW_CHUNK) {
+    if (paths.length > PREVIEW_CHUNK) {
+      toast(L(`Comprobando pistas de audio y subtítulos… ${i}/${paths.length}`,
+              `Checking audio and subtitle tracks… ${i}/${paths.length}`));
+    }
+    const chunk = paths.slice(i, i + PREVIEW_CHUNK);
+    try {
+      const r = await fetch("/api/jobs/preview", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths: chunk, preset: state.preset, worker: state.worker }),
+      });
+      if (!r.ok) { if (i === 0) return null; res.unchecked += paths.length - i; break; }
+      const d = await r.json();
+      if (d.machine_problem) return d;   // la máquina no puede con el perfil: ni seguir
+      res.items.push(...(d.items || []));
+      res.unchecked += d.unchecked || 0;
+    } catch (e) {
+      if (i === 0) return null;          // sin comprobación: se encola como antes
+      res.unchecked += paths.length - i;
+      break;
+    }
   }
+  return res;
+}
+
+function previewGroups(items) {
+  const map = new Map();
+  items.forEach((i) => {
+    const k = i.key || JSON.stringify([i.audio_out, i.subs_out, i.warnings]);
+    if (!map.has(k)) map.set(k, { sample: i, names: [] });
+    map.get(k).names.push(i.name);
+  });
+  const sinAudio = (g) => g.sample.audio_in > 0 && !(g.sample.audio_out || []).length;
+  const aviso = (g) => (g.sample.warnings || []).length > 0;
+  // primero lo grave (sin audio), luego lo que más ficheros tiene
+  return [...map.values()].sort((x, y) =>
+    (sinAudio(y) - sinAudio(x)) || (y.names.length - x.names.length))
+    .map((g) => ({ ...g, noAudio: sinAudio(g), warn: aviso(g) }));
 }
 
 function tracksPreviewText(pv, total) {
   const how = (h) => h === "quemado" ? L("quemado", "burned in")
     : h.startsWith("copia ") ? L(h, h.replace("copia", "copy")) : h;
-  const pista = (t) => `${t.lang} ${t.codec}${t.channels && t.channels !== 2 ? ` ${t.channels}ch` : ""} → ${how(t.how)}`;
+  // sin el códec de entrada: los del grupo pueden traer otro y salir igual
+  const pista = (t) => `${t.lang}${t.channels && t.channels !== 2 ? ` ${t.channels}ch` : ""} → ${how(t.how)}`;
+  const nf = (n) => L(`${n} fichero${n === 1 ? "" : "s"}`, `${n} file${n === 1 ? "" : "s"}`);
+  const ejemplos = (names, max = 3) => {
+    const v = names.slice(0, max).join(", ");
+    return names.length > max ? v + L(` y ${names.length - max} más`, ` and ${names.length - max} more`) : v;
+  };
+  const describe = (g) => {
+    const i = g.sample, a = i.audio_out || [], sb = i.subs_out || [];
+    const l = [];
+    l.push(`   ${L("Audio", "Audio")}: ${a.length ? a.map(pista).join(", ") : L("NINGUNO", "NONE")}`);
+    l.push(`   ${L("Subtítulos", "Subtitles")}: ${sb.length
+      ? sb.map((t) => t.how === "quemado" ? `${t.lang} (${how(t.how)})` : t.lang).join(", ")
+      : L("ninguno", "none")}`);
+    (i.warnings || []).forEach((w) => l.push(`   ⚠ ${w}`));
+    return l;
+  };
+
   const items = pv.items || [];
-  const sinAudio = items.filter((i) => i.audio_in > 0 && !(i.audio_out || []).length);
+  const groups = previewGroups(items);
   const partes = [];
-  if (sinAudio.length) {
-    partes.push(L(`⚠ ATENCIÓN: ${sinAudio.length === 1 ? "1 fichero se quedará" : `${sinAudio.length} ficheros se quedarán`} SIN AUDIO con este perfil.`,
-                  `⚠ WARNING: ${sinAudio.length === 1 ? "1 file will have" : `${sinAudio.length} files will have`} NO AUDIO with this profile.`));
+  const sinAudio = groups.filter((g) => g.noAudio).reduce((n, g) => n + g.names.length, 0);
+  if (sinAudio) {
+    partes.push(L(`⚠ ATENCIÓN: ${sinAudio === 1 ? "1 fichero se quedará" : `${sinAudio} ficheros se quedarán`} SIN AUDIO con este perfil.`,
+                  `⚠ WARNING: ${sinAudio === 1 ? "1 file will have" : `${sinAudio} files will have`} NO AUDIO with this profile.`));
   }
-  partes.push(L("Salida prevista:", "Expected output:"));
-  items.forEach((i) => {
-    const a = i.audio_out || [], sb = i.subs_out || [];
-    const lineas = [`· ${i.name}`];
-    lineas.push(`   ${L("Audio", "Audio")} ${i.audio_in} → ${a.length}${a.length ? ": " + a.map(pista).join(", ") : ""}`);
-    lineas.push(`   ${L("Subtítulos", "Subtitles")} ${i.subs_in} → ${sb.length}${sb.length ? ": " + sb.map((t) => t.how === "quemado" ? `${t.lang} (${how(t.how)})` : t.lang).join(", ") : ""}`);
-    (i.warnings || []).forEach((w) => lineas.push(`   ⚠ ${w}`));
-    partes.push(lineas.join("\n"));
-  });
+
+  if (groups.length === 1) {
+    const g = groups[0];
+    partes.push((items.length === 1
+      ? L(`Salida prevista (${g.names[0]}):`, `Expected output (${g.names[0]}):`)
+      : L(`Los ${items.length} ficheros salen igual:`, `All ${items.length} files come out the same:`))
+      + "\n" + describe(g).join("\n"));
+  } else {
+    // «lo general»: el grupo más numeroso sin avisos; los demás, como distintos
+    const general = groups.filter((g) => !g.warn).sort((x, y) => y.names.length - x.names.length)[0];
+    if (general) {
+      partes.push(L(`Lo general — ${nf(general.names.length)} de ${items.length}:`,
+                    `Most files — ${nf(general.names.length)} of ${items.length}:`)
+        + "\n" + describe(general).join("\n"));
+    }
+    const resto = groups.filter((g) => g !== general);
+    const MAX = 6;
+    if (resto.length) partes.push(L("Salen distinto:", "Come out differently:"));
+    resto.slice(0, MAX).forEach((g) => {
+      partes.push([`▸ ${nf(g.names.length)}: ${ejemplos(g.names)}`, ...describe(g)].join("\n"));
+    });
+    if (resto.length > MAX) {
+      const quedan = resto.slice(MAX);
+      const n = quedan.reduce((acc, g) => acc + g.names.length, 0);
+      partes.push(L(`(y ${quedan.length} combinaciones más, ${nf(n)})`,
+                    `(and ${quedan.length} more combinations, ${nf(n)})`));
+    }
+  }
   if (pv.unchecked) {
-    partes.push(L(`(y ${pv.unchecked} más sin revisar: se comprueban solo los 10 primeros)`,
-                  `(and ${pv.unchecked} more not checked: only the first 10 are)`));
+    partes.push(L(`(${nf(pv.unchecked)} sin comprobar: falló la lectura)`,
+                  `(${nf(pv.unchecked)} not checked: reading failed)`));
   }
   partes.push(L(`¿Encolar ${total} conversión${total === 1 ? "" : "es"}?`, `Queue ${total} job${total === 1 ? "" : "s"}?`));
   return partes.join("\n\n");
@@ -580,8 +696,10 @@ $("#convert").addEventListener("click", async () => {
     if (d.skipped && d.skipped.length) msg += L(` · ${d.skipped.length} omitidas por no compensar`, ` · ${d.skipped.length} skipped (saving too small)`);
     toast(msg, "ok");
     state.selected.clear();
-    $$("input.pick").forEach((cb) => { cb.checked = false; cb.closest("tr").classList.remove("sel"); });
-    $("#selectall").checked = false;
+    state.selSizes.clear();
+    state.allSelView = "";
+    markRows(false);
+    syncSelectAll();
     renderSelbar();
     await pollJobs();
     setView("queue");
