@@ -101,7 +101,7 @@ Si no quieres el código en tu equipo, basta con un fichero:
 
 La imagen (`ghcr.io/samueljimenezcampillo/codec-forge`) se publica en cada
 versión para `amd64` y `arm64`. Por defecto baja `latest`; para fijar una
-versión, `TAG=1.4.0 docker compose up -d`.
+versión, `TAG=1.5.0 docker compose up -d`.
 
 ### Etiquetas de la imagen <a id="etiquetas-de-la-imagen"></a>
 
@@ -113,10 +113,10 @@ nueva. Se ven sin arrancar el contenedor:
 
     docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' codec-forge
 
-La versión la pone el workflow desde el tag (`v1.4.0` → `1.4.0`) y **falla el
+La versión la pone el workflow desde el tag (`v1.5.0` → `1.5.0`) y **falla el
 build si no coincide con `app/version.py`**, así que la etiqueta no puede decir
-una cosa y el código otra. Al construir a mano, `VERSION=1.4.0 docker compose
-build` (o `docker build --build-arg VERSION=1.4.0 .`); sin nada, la imagen se
+una cosa y el código otra. Al construir a mano, `VERSION=1.5.0 docker compose
+build` (o `docker build --build-arg VERSION=1.5.0 .`); sin nada, la imagen se
 identifica como `dev`.
 
 ### Con rutas propias <a id="con-rutas-propias"></a>
@@ -229,7 +229,7 @@ Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
 
 `.env`:
 
-    TAG=1.4.0
+    TAG=1.5.0
     PORT=8099
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
