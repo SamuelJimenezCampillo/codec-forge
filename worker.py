@@ -456,8 +456,20 @@ def deliver(jid, rc, tail, wait=15):
             if intento == 0:
                 log("no pude entregar el resultado del trabajo %d (%s); reintento" % (jid, e))
         if STOPPING["on"]:
-            break
-        time.sleep(wait)
+            # el agente se para: un último intento rápido (el servidor puede
+            # haber vuelto ya) antes de dejarlo
+            try:
+                post("/api/worker/%d/finish" % jid,
+                     {"worker": NAME, "rc": rc, "log": tail}, timeout=5)
+                log("trabajo %d entregado al pararse" % jid)
+                return True
+            except Exception:  # noqa: BLE001
+                break
+        # en trozos cortos, para enterarse pronto de que el agente se para
+        for _ in range(int(wait)):
+            if STOPPING["on"]:
+                break
+            time.sleep(1)
     log("no pude entregar el resultado del trabajo %d" % jid)
     return False
 

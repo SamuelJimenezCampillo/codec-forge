@@ -252,6 +252,23 @@ class TestEntregaYPerfiles(unittest.TestCase):
             self.assertTrue(worker.deliver(7, 0, "log"))
         self.assertEqual(len(intentos), 4)
 
+    def test_al_pararse_hace_un_ultimo_intento(self):
+        intentos = []
+
+        def post(path, payload, timeout=30):
+            intentos.append(timeout)
+            if len(intentos) == 1:
+                worker.STOPPING["on"] = True          # llega el SIGTERM durante la espera
+                raise OSError("servidor caído")
+            return {"ok": True}
+        try:
+            with mock.patch.object(worker, "post", side_effect=post), \
+                 mock.patch.object(worker.time, "sleep"):
+                self.assertTrue(worker.deliver(7, 0, "log"))
+        finally:
+            worker.STOPPING["on"] = False
+        self.assertEqual(intentos, [300, 5])
+
     def test_si_el_trabajo_ya_no_existe_no_insiste(self):
         import io
         import urllib.error

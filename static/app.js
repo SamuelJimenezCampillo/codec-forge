@@ -413,6 +413,7 @@ function renderRows(d, append) {
   const shown = append ? state.offset + d.files.length : $$("input.pick").length;
   $("#more").hidden = shown >= d.total;
   syncSelectAll();
+  renderSelbar();      // al cambiar de carpeta o filtro, lo marcado puede no estar ya a la vista
 }
 
 function renderFooter(d) {
@@ -3023,7 +3024,25 @@ $("#settingssave").addEventListener("click", async () => {
   // antes salía «Ajustes guardados» aunque un valor se hubiera cambiado
   const notas = d.notes || [];
   if (notas.length) {
-    toast(L("Guardado, pero con cambios: ", "Saved, but with changes: ") + notas.map((n) => n.text).join(" · "), "bad", 14000);
+    // cada cambio, con el nombre de su campo (si no, «0,5 no vale» no dice de qué)
+    const campo = {
+      scan_interval_hours: L("Rescanear cada (horas)", "Rescan every (hours)"),
+      scan_workers: L("Hilos de ffprobe", "ffprobe workers"),
+      ssim_min: L("Umbral de SSIM", "SSIM threshold"),
+      price_kwh: L("Precio de la luz", "Electricity price"),
+      retention_days: L("Días de retención", "Retention days"),
+      notify_group_minutes: L("Agrupar avisos", "Group notices"),
+      worker_slots: L("Conversiones a la vez", "Jobs at once"),
+      worker_watts: L("Consumo de cada máquina", "Consumption per machine"),
+      public_url: L("URL pública", "Public URL"),
+      telegram_chat: L("Chat de Telegram", "Telegram chat"),
+      audio_langs: L("Idiomas de audio", "Audio languages"),
+      sub_langs: L("Idiomas de subtítulos", "Subtitle languages"),
+      bench_urls: L("Vídeos de prueba (H.264)", "Test videos (H.264)"),
+      bench_urls_h265: L("Vídeos de prueba (H.265)", "Test videos (H.265)"),
+    };
+    toast(L("Guardado, pero con cambios — ", "Saved, but with changes — ")
+          + notas.map((n) => `${campo[n.key] || n.key}: ${n.text}`).join(" · "), "bad", 16000);
   } else {
     toast(L("Ajustes guardados", "Settings saved"), "ok");
   }
