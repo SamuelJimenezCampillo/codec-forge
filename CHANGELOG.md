@@ -1,5 +1,39 @@
 # Cambios
 
+## 1.5.0 — 2026-12-14
+
+Cola con todos los números y por páginas, pausa general, progreso al comprobar
+pistas y lo que iba a medias vuelve a la cola al parar el contenedor (PR #6 de
+dgongut), más los retoques de la #7.
+
+- **La cola cuenta todos los trabajos y carga más al bajar**: `/api/jobs` acepta
+  `filter` y `limit` y devuelve `counts` (todos los trabajos de cada filtro) y
+  `total`. Los chips, el contador de la pestaña y el sondeo ya no cuentan solo
+  los 200 cargados: con 1225 en cola salía «En cola 200». La web filtra en el
+  servidor y pide 200 más al asomar el final (scroll infinito), hasta el tope de
+  5000 del servidor; al llegar lo dice y deja de pedir. Cambiar de filtro vuelve
+  a la primera página y las respuestas viejas se descartan.
+- **Botón «Pausar cola»**: no empieza nada nuevo en ninguna máquina (ni el bucle
+  del servidor ni `claim` para los agentes) y pregunta qué hacer con lo que está
+  convirtiendo: **Dejar terminar** (lo seguro antes de actualizar) o **Congelar
+  también** (sigue donde iba al reanudar). La pausa se guarda en `meta`: tras
+  reiniciar nada arranca hasta «Reanudar cola», y al reanudar solo se descongela
+  lo que congeló ella. API: `POST /api/queue/pause {mode}` y `/api/queue/resume`;
+  el estado va en `system.hold`.
+- **Barra de progreso al comprobar las pistas**: en vez del aviso flotante, la
+  misma barra que el escaneo, encima de la barra de selección: «Comprobando
+  pistas de audio y subtítulos · 150/1225». Las tandas bajan de 200 a 50.
+- **Al parar el contenedor, lo que iba a medias vuelve a la cola**: con
+  `docker stop` (o Watchtower, DCB…) `run.sh` deja `/data/stop-app` y pasa la
+  señal a la app, que corta HandBrake, borra la salida a medias y devuelve el
+  trabajo a la cola. Reiniciar solo la app (sin la marca) sigue sin cortar nada.
+  El agente (versión 5) hace lo mismo y avisa al servidor (`finish` con
+  `requeue`). Al arrancar, lo cortado de golpe (apagón, `docker kill`) se
+  reencola igual; a la tercera seguida el trabajo pasa a error. Migración:
+  `jobs.interrupted`. `retry()` pone esa cuenta a 0.
+- `_requeue_interrupted` limpia `out_path` también al pasar a error y
+  `release_queue()` no cuenta como fallidos los congelados que ya no corren.
+
 ## 1.4.0 — 2026-12-14
 
 Instantáneas de NAS fuera del escaneo, QSV en la imagen, filtros en la cola y
