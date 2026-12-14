@@ -1,5 +1,34 @@
 # Cambios
 
+## 1.4.0 — 2026-12-14
+
+Instantáneas de NAS fuera del escaneo, QSV en la imagen, filtros en la cola y
+varias conversiones por agente (PR #4 de dgongut).
+
+- **El escaneo salta las instantáneas y papeleras de los NAS**: `#snapshot`
+  (Synology), `@Recently-Snapshot` (QNAP), `~snapshot` (NetApp), `$RECYCLE.BIN`,
+  `@__thumb`… además de `.zfs`, `.snapshots`, `.snapshot`, `#recycle`… Y en
+  Ajustes → Biblioteca, **«Carpetas que no se escanean»** (`SCAN_SKIP`): un
+  nombre se salta esté donde esté; una ruta con `/`, solo esa. Se aplica en el
+  siguiente escaneo, que quita también lo que ya estaba dentro.
+- **Driver Intel VA-API y oneVPL en las imágenes amd64**
+  (`intel-media-va-driver-non-free`, `libmfx-gen1.2`, `vainfo`): HandBrake ya
+  traía QSV, pero sin driver no aparecía ningún `qsv_*`. En arm64 la imagen
+  queda igual; sin `/dev/dri` no cambia nada. Unos 67 MB más.
+- **Filtros por estado en la cola**: chips con su número (Convirtiendo, En cola,
+  Terminados, A revisar, Con error, Cancelados). «Seleccionar todo» y la barra
+  de selección actúan solo sobre lo visible; al cambiar de filtro se sueltan los
+  que quedan fuera. El filtro se recuerda.
+- **Varias conversiones a la vez en los agentes**: Ajustes → Conversión →
+  «Conversiones a la vez», un número por agente (1-8; por defecto 1). El agente
+  (versión 4) pide trabajos hasta llenar sus huecos, cada uno en su hilo, y el
+  latido manda la lista para detectar los perdidos tras un reinicio. La pausa
+  de Jellyfin/Plex pausa todos los trabajos de la máquina elegida. «Este
+  servidor» sigue de uno en uno; para más en esa máquina, un agente en ella. El
+  coste eléctrico se reparte entre los huecos.
+- El perfil que se descarga el agente va a un temporal por hilo (dos trabajos a
+  la vez pisaban el mismo `.tmp`).
+
 ## 1.3.3 — 2026-12-14
 
 - **«Probar» un perfil ya no revienta si no hay ffmpeg**: `test_preset()` devuelve
