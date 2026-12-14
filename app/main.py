@@ -199,6 +199,25 @@ async def _idioma_peticion(request, call_next):
     return await call_next(request)
 
 
+def _files_where(base, sel, q, recursive):
+    """Filtro de la lista de ficheros: solo este nivel, o todo el subárbol si
+    recursive=1, más los códecs marcados y la búsqueda."""
+    if recursive:
+        where = ["path LIKE ? ESCAPE '\\'"]
+        params = [_esc(base) + "/%"]
+    else:
+        where = ["dir = ?"]
+        params = [base]
+    clause, cparams = _codec_clause(sel)
+    if clause:
+        where.append(clause)
+        params.extend(cparams)
+    if q:
+        where.append("name LIKE ? ESCAPE '\\'")
+        params.append("%" + _esc(q) + "%")
+    return " AND ".join(where), params
+
+
 @app.get("/api/browse")
 def browse(
     path: str = "",
@@ -252,21 +271,7 @@ def browse(
                 d["size"] += r["size"] or 0
                 d["codecs"][codec] = d["codecs"].get(codec, 0) + 1
 
-        # ficheros: solo este nivel, o todo el subárbol si recursive=1
-        if recursive:
-            where = ["path LIKE ? ESCAPE '\\'"]
-            params = [like]
-        else:
-            where = ["dir = ?"]
-            params = [base]
-        clause, cparams = _codec_clause(sel)
-        if clause:
-            where.append(clause)
-            params.extend(cparams)
-        if q:
-            where.append("name LIKE ? ESCAPE '\\'")
-            params.append("%" + _esc(q) + "%")
-        wsql = " AND ".join(where)
+        wsql, params = _files_where(base, sel, q, recursive)
 
         count = conn.execute(f"SELECT COUNT(*) c FROM files WHERE {wsql}", params).fetchone()["c"]
         frows = conn.execute(
@@ -315,6 +320,20 @@ def browse(
         "last_scan": float(last_scan) if last_scan else None,
         "root": ROOT,
     }
+
+@app.get("/api/browse/paths")
+def browse_paths(path: str = "", codecs: str = "", q: str = "", recursive: bool = False):
+    """Todos los ficheros de la vista actual (mismos filtros que /api/browse,
+    sin paginar), para que «seleccionar todo» no se quede en los cargados."""
+    base = _abs(_rel_path(path))
+    sel = [c for c in (codecs or "").split(",") if c]
+    wsql, params = _files_where(base, sel, q, recursive)
+    conn = db.connect()
+    try:
+        rows = conn.execute(f"SELECT path, size FROM files WHERE {wsql}", params).fetchall()
+    finally:
+        conn.close()
+    return {"files": [{"path": r["path"], "size": r["size"] or 0} for r in rows]}
 
 
 @app.get("/api/scan/status")
