@@ -119,18 +119,15 @@ def watts_map(raw=None):
     return out
 
 
-SLOTS_MAX = 8
+SLOTS_MAX = 16
 
 
 def worker_slots(worker, raw=None):
     """Cuántas conversiones a la vez hace esa máquina (Ajustes, «agente=2»).
 
-    Solo los agentes: «Este servidor» convierte de una en una (su pausa, su
-    reenganche tras reiniciar y la sustitución están hechos para un trabajo);
-    para tener varias en esa máquina se arranca también un agente en ella.
+    Vale para los agentes y para este servidor («local=2»).
     """
-    if not worker or worker == LOCAL_WORKER:
-        return 1
+    worker = worker or LOCAL_WORKER
     if raw is None:
         try:
             raw = cfg.get("worker_slots") or ""
@@ -144,6 +141,16 @@ def worker_slots(worker, raw=None):
             except ValueError:
                 return 1
     return 1
+
+
+def worker_cap(version):
+    """Cuántas a la vez admite un agente según su versión: los anteriores a
+    la 4 van de una en una; 4 y 5 tenían el tope en 8."""
+    try:
+        v = int(version or 0)
+    except (TypeError, ValueError):
+        v = 0
+    return SLOTS_MAX if v >= 6 else (8 if v >= 4 else 1)
 
 
 def price_kwh():
@@ -199,8 +206,52 @@ def base_url():
     return (cfg.get("public_url") or BASE_URL or "").rstrip("/")
 
 
-_state = {"pid": None, "job_id": None, "stop": False, "suspended": False}
+# estado general de este servidor (hilos, sustitución en curso, cartel de pausa…)
+_state = {}
 _lock = threading.Lock()
+# Conversiones en marcha en ESTE servidor: job_id -> {pid, stop, suspended,
+# manual, paused, pause_since, paused_total, jf_interrupt}. Antes había un solo
+# hueco (iba dentro de _state) y por eso este servidor convertía de una en una.
+_local = {}
+
+
+def _lget(job_id, key, default=None):
+    with _lock:
+        st = _local.get(job_id)
+        return st.get(key, default) if st else default
+
+
+def _lset(job_id, **kw):
+    with _lock:
+        st = _local.get(job_id)
+        if st is not None:
+            st.update(kw)
+
+
+def local_running():
+    """Ids de los trabajos que convierte ahora este servidor."""
+    with _lock:
+        return sorted(_local)
+
+
+def _register_local(job, pid):
+    """Apunta un trabajo local recién lanzado (o reenganchado tras reiniciar)."""
+    suspended = _pid_suspended(pid) if pid else False
+    # Si el proceso está congelado hay que saber por qué: una pausa manual se
+    # queda (la pidió el usuario), una de Jellyfin se reanuda sola en cuanto
+    # Jellyfin deja de transcodificar. Antes se daba siempre por manual y un
+    # reinicio de la app durante una pausa de Jellyfin dejaba la conversión
+    # congelada para siempre.
+    manual = bool(job.get("pause_manual")) and suspended
+    with _lock:
+        _local[job["id"]] = {
+            "pid": pid, "stop": False, "suspended": suspended, "manual": manual,
+            "paused": _recover_pause_text(job, suspended),
+            "paused_total": float(job.get("paused_sec") or 0.0),
+            "pause_since": (float(job.get("pause_since") or time.time()) if suspended else None),
+            "jf_interrupt": False,
+        }
+    return suspended, manual
 
 
 def _set(**kw):
@@ -565,7 +616,7 @@ def _find_pid(job_id):
 
 
 
-def _tg_call(method, params, chat=None, token=None, timeout=15):
+def _tg_call(method, params, chat=None, token=None, timeout=15, _retry=False):
     """Llama a la API del bot. Devuelve (resultado, error)."""
     tok = (token or tg_token()).strip()
     cid = (chat or tg_chat()).strip()
@@ -585,9 +636,16 @@ def _tg_call(method, params, chat=None, token=None, timeout=15):
     except urllib.error.HTTPError as e:
         body = (e.read() or b"").decode("utf-8", "replace")
         try:
-            desc = json.loads(body).get("description", body)
+            info = json.loads(body)
+            desc = info.get("description", body)
         except json.JSONDecodeError:
-            desc = body
+            info, desc = {}, body
+        # demasiados mensajes seguidos: Telegram dice cuánto esperar. Si es
+        # poco se reintenta una vez; si es mucho, no se bloquea la conversión
+        espera = (info.get("parameters") or {}).get("retry_after") if isinstance(info, dict) else None
+        if e.code == 429 and not _retry and isinstance(espera, (int, float)) and espera <= 10:
+            time.sleep(float(espera) + 0.5)
+            return _tg_call(method, params, chat=chat, token=token, timeout=timeout, _retry=True)
         return None, f"HTTP {e.code}: {desc}"[:200]
     except Exception as e:  # noqa: BLE001
         return None, f"{type(e).__name__}: {e}"[:200]
@@ -634,7 +692,7 @@ def notify_check():
     """Valida token/chat: getMe + mensaje de prueba."""
     out = {"configured": bool(tg_token() and tg_chat()), "chat": tg_chat() or None}
     if not tg_token():
-        out["error"] = "falta el token"
+        out["error"] = _T("falta el token", "the token is missing")
         return out
     try:
         with urllib.request.urlopen(
@@ -707,8 +765,24 @@ def _read_json(path):
         return None
 
 
+_imported_cache = {"key": None, "data": []}
+
+
 def imported_nodes():
     """Perfiles importados (nodos hoja tal cual vienen de HandBrake)."""
+    try:
+        st = os.stat(IMPORT_FILE)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return []
+    if _imported_cache["key"] == key:
+        return copy.deepcopy(_imported_cache["data"])
+    nodos = _imported_nodes_read()
+    _imported_cache.update(key=key, data=copy.deepcopy(nodos))
+    return nodos
+
+
+def _imported_nodes_read():
     d = _read_json(IMPORT_FILE)
     if isinstance(d, list):
         lst = d
@@ -780,6 +854,12 @@ def import_presets(payload, replace=False):
     if not incoming:
         return None, _T("no hay perfiles en el fichero", "no profiles in the file")
 
+    if replace:
+        # «sustituir» tira los importados que no vengan en el fichero: si la
+        # cola usa alguno de esos, no
+        uso = presets_in_use(keep=[p.get("PresetName") for p in incoming])
+        if uso:
+            return None, _in_use_error(uso)
     existing = [] if replace else imported_nodes()
     by_name = {p.get("PresetName"): p for p in existing}
     preexisting = set(by_name)
@@ -1028,6 +1108,17 @@ def edit_preset(full, quality=None, speed=None, name=None):
     _merge_cache["key"] = None
     _presets_cache["mtime"] = None
     full_nuevo = f"Importados/{nuevo}"
+    if es_importado and nuevo != nombre_viejo:
+        # renombrado: lo que está en cola con el nombre viejo se lleva el nuevo
+        # (si no, arrancaría con un perfil que ya no existe)
+        conn = db.connect()
+        try:
+            conn.execute("UPDATE jobs SET preset = ?, preset_full = ?"
+                         " WHERE status = 'queued' AND preset_full = ?",
+                         (nuevo, full_nuevo, f"Importados/{nombre_viejo}"))
+            conn.commit()
+        finally:
+            conn.close()
     return {"full": full_nuevo, "name": nuevo,
             "quality": original.get("VideoQualitySlider"),
             "speed": original.get("VideoPreset"),
@@ -1347,7 +1438,40 @@ def test_preset(base_full, fields, seconds=5):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def presets_in_use(keep=()):
+    """Perfiles importados con trabajos en cola o convirtiendo, salvo los de
+    `keep` (nombres que van a seguir existiendo). {nombre: cuántos}."""
+    conn = db.connect()
+    try:
+        filas = conn.execute(
+            "SELECT preset_full, COUNT(*) AS n FROM jobs"
+            " WHERE status IN ('queued', 'running') AND preset_full LIKE 'Importados/%'"
+            " GROUP BY preset_full").fetchall()
+    finally:
+        conn.close()
+    return {r["preset_full"].split("/", 1)[1]: r["n"] for r in filas
+            if r["preset_full"].split("/", 1)[1] not in set(keep)}
+
+
+def _in_use_error(uso):
+    n = sum(uso.values())
+    nombres = ", ".join(list(uso)[:3]) + ("…" if len(uso) > 3 else "")
+    return _T(f"hay {n} trabajo(s) en cola o convirtiendo con esos perfiles ({nombres}): "
+              "se quedarían sin perfil al arrancar. Espera a que terminen o cancélalos.",
+              f"{n} queued or converting job(s) use those profiles ({nombres}): "
+              "they would have no profile when they start. Wait for them or cancel them.")
+
+
 def clear_imported():
+    """Quita todos los importados. Devuelve (ok, error)."""
+    uso = presets_in_use()
+    if uso:
+        return False, _in_use_error(uso)
+    _clear_imported()
+    return True, None
+
+
+def _clear_imported():
     for path in (IMPORT_FILE, MERGED_FILE):
         try:
             os.remove(path)
@@ -1407,14 +1531,16 @@ def delete_preset(full):
 
 
 def load_presets():
-    path = presets_path()
     try:
         key = (os.path.getmtime(PRESETS_FILE),
                os.path.getmtime(IMPORT_FILE) if os.path.exists(IMPORT_FILE) else 0)
     except OSError:
         return []
+    # primero la caché: presets_path() relee los importados, y esto se llama
+    # varias veces por trabajo en cada sondeo de la cola
     if _presets_cache["data"] and _presets_cache["mtime"] == key:
         return _presets_cache["data"]
+    path = presets_path()
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -1535,22 +1661,241 @@ def _tg(texto, limite=None):
     return t[:limite] if limite else t
 
 
-def notify_event(kind, text):
-    """Envía el aviso solo si ese tipo de evento está activado en los ajustes."""
-    key = {"done": "notify_done", "error": "notify_error",
-           "replace": "notify_replace", "workers": "notify_workers"}.get(kind)
+# Con 1500 trabajos en cola, un aviso por conversión son 1500 mensajes (más
+# los de calidad, pausas y errores): Telegram corta a partir de ~20 por minuto
+# y el chat queda inservible. Los NOTIFY_BURST primeros avisos de cada tipo
+# salen como siempre; si siguen llegando dentro de la ventana, se guardan y
+# sale un resumen por tipo cada «Agrupar avisos» minutos.
+NOTIFY_KEYS = {"done": "notify_done", "quality": "notify_done", "error": "notify_error",
+               "replace": "notify_replace", "workers": "notify_workers",
+               "pause": "notify_pause", "queue": "notify_queue"}
+NOTIFY_NO_GROUP = {"workers", "queue"}      # pocos e importantes: siempre al momento
+NOTIFY_BURST = 3
+_nb = {"lock": threading.Lock(), "sent": {}, "buf": {}, "since": {}}
+
+
+def _notify_reset():
+    """Olvida ráfagas y avisos guardados (pruebas)."""
+    with _nb["lock"]:
+        _nb["sent"].clear()
+        _nb["buf"].clear()
+        _nb["since"].clear()
+
+
+def _notify_window():
+    try:
+        return max(0, int(cfg.get("notify_group_minutes") or 0)) * 60
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _notify_gate(kind, text, data=None, now=None):
+    """¿Sale ya este aviso (True) o se guarda para el resumen (False)?"""
+    ventana = _notify_window()
+    if not ventana or kind in NOTIFY_NO_GROUP:
+        return True
+    now = now or time.time()
+    with _nb["lock"]:
+        recientes = [t for t in _nb["sent"].get(kind, []) if now - t < ventana]
+        if not _nb["buf"].get(kind) and len(recientes) < NOTIFY_BURST:
+            recientes.append(now)
+            _nb["sent"][kind] = recientes
+            return True
+        _nb["sent"][kind] = recientes
+        _nb["buf"].setdefault(kind, []).append({"text": text, "data": data or {}})
+        _nb["since"].setdefault(kind, now)
+        return False
+
+
+def _notify_summary(kind, items, minutos):
+    """Texto del resumen de un tipo de aviso."""
+    n = len(items)
+    datos = [i["data"] for i in items]
+    hace = _T(f"en los últimos {minutos} min", f"in the last {minutos} min")
+
+    def nombres(lista, tope=5):
+        v = [f"· <i>{_tg(str(x)[:70])}</i>" for x in lista[:tope]]
+        if len(lista) > tope:
+            v.append(_T(f"· … y {len(lista) - tope} más", f"· … and {len(lista) - tope} more"))
+        return v
+
+    if kind == "done":
+        ok = sum(1 for d in datos if d.get("ok"))
+        src = sum(d.get("src") or 0 for d in datos if d.get("out"))
+        out = sum(d.get("out") or 0 for d in datos)
+        lineas = [_T(f"✅ <b>{n} conversiones terminadas</b> {hace}",
+                     f"✅ <b>{n} conversions finished</b> {hace}"),
+                  _T(f"{ok} verificadas", f"{ok} verified")
+                  + (_T(f" · {n - ok} a revisar", f" · {n - ok} to check") if n - ok else "")]
+        if src and out:
+            lineas.append(f"{_fmt_bytes(src)} → {_fmt_bytes(out)} ({100 * (1 - out / src):.0f}%)")
+        malas = [d.get("name") for d in datos if not d.get("ok") and d.get("name")]
+        if malas:
+            lineas.append(_T("⚠️ A revisar:", "⚠️ To check:"))
+            lineas += nombres(malas)
+        try:
+            c = job_counts()
+            lineas.append(_T(f"Quedan {c['queued']} en cola y {c['running']} convirtiendo.",
+                             f"{c['queued']} queued and {c['running']} converting."))
+        except Exception:  # noqa: BLE001
+            pass
+        return "\n".join(lineas)
+    if kind == "error":
+        lineas = [_T(f"❌ <b>{n} conversiones con error</b> {hace}",
+                     f"❌ <b>{n} conversions failed</b> {hace}")]
+        for d in datos[:5]:
+            lineas.append(f"· <i>{_tg(str(d.get('name') or '?')[:70])}</i>"
+                          + (f": {_tg(str(d.get('why'))[:80])}" if d.get("why") else ""))
+        if n > 5:
+            lineas.append(_T(f"· … y {n - 5} más", f"· … and {n - 5} more"))
+        return "\n".join(lineas)
+    if kind == "quality":
+        return "\n".join([_T(f"⚠ <b>{n} conversiones con calidad baja</b> {hace}",
+                              f"⚠ <b>{n} conversions with low quality</b> {hace}")]
+                         + nombres([d.get("name") or "?" for d in datos]))
+    titulo = {"replace": _T(f"🔁 <b>{n} avisos de sustitución</b> {hace}",
+                            f"🔁 <b>{n} replacement notices</b> {hace}"),
+              "pause": _T(f"⏸ <b>{n} pausas y reanudaciones</b> {hace}",
+                          f"⏸ <b>{n} pauses and resumes</b> {hace}")}.get(
+        kind, _T(f"<b>{n} avisos</b> {hace}", f"<b>{n} notices</b> {hace}"))
+    # del resto, la primera línea de cada uno sin repetir (con cuántas veces)
+    veces = {}
+    for i in items:
+        primera = (i["text"] or "").split("\n")[0][:120]
+        veces[primera] = veces.get(primera, 0) + 1
+    lineas = [titulo] + [f"· {t}" + (f" ×{c}" if c > 1 else "") for t, c in list(veces.items())[:6]]
+    if len(veces) > 6:
+        lineas.append(_T(f"· … y {len(veces) - 6} más", f"· … and {len(veces) - 6} more"))
+    return "\n".join(lineas)
+
+
+def notify_flush(now=None, force=False):
+    """Manda los resúmenes cuya ventana ya pasó. Devuelve cuántos mandó."""
+    ventana = _notify_window()
+    now = now or time.time()
+    listos = []
+    with _nb["lock"]:
+        for kind in list(_nb["buf"]):
+            if force or not ventana or now - _nb["since"].get(kind, now) >= ventana:
+                listos.append((kind, _nb["buf"].pop(kind)))
+                _nb["since"].pop(kind, None)
+    for kind, items in listos:
+        if len(items) == 1:
+            notify(items[0]["text"])            # uno solo: tal cual, sin resumir
+        elif items:
+            notify(_notify_summary(kind, items, max(1, round((ventana or 60) / 60))))
+    return len(listos)
+
+
+def _notify_flush_loop(interval=20):
+    while True:
+        time.sleep(interval)
+        try:
+            notify_flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def notify_event(kind, text, data=None):
+    """Aviso de un tipo: solo si está activado en Ajustes y, si llegan muchos
+    seguidos, agrupado en un resumen (ver arriba). `data` son los datos para
+    ese resumen (nombre, tamaños…)."""
+    key = NOTIFY_KEYS.get(kind)
     try:
         if key and not cfg.get(key):
             return
     except Exception:  # noqa: BLE001
         pass
+    if not _notify_gate(kind, text, data):
+        return
     return notify(text)
+
+
+# ---------------------------------------------------------- fin de la cola
+# Un aviso cuando la cola se queda vacía, con el balance de todo lo convertido
+# desde la última vez que lo estuvo. La cuenta se guarda en la base.
+RUN_KEY = "queue_run"
+_run_lock = threading.Lock()
+
+
+def _queue_run_note(job_id):
+    """Apunta el cierre de un trabajo y, si ya no queda nada, manda el balance."""
+    texto = None
+    with _run_lock:
+        conn = db.connect()
+        try:
+            fila = conn.execute("SELECT status, verify_ok, size, out_size, kind FROM jobs"
+                                " WHERE id = ?", (job_id,)).fetchone()
+            if not fila or (fila["kind"] or "") == "bench" or \
+                    fila["status"] not in ("done", "error"):
+                return
+            try:
+                run = json.loads(db.get_meta(conn, RUN_KEY) or "{}")
+            except (TypeError, ValueError):
+                run = {}
+            run.setdefault("since", time.time())
+            if fila["status"] == "error":
+                run["error"] = run.get("error", 0) + 1
+            else:
+                clave = "ok" if fila["verify_ok"] == 1 else "review"
+                run[clave] = run.get(clave, 0) + 1
+                if fila["out_size"] and fila["size"]:
+                    run["src"] = run.get("src", 0) + fila["size"]
+                    run["out"] = run.get("out", 0) + fila["out_size"]
+            quedan = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running')"
+                " AND COALESCE(kind, '') != 'bench'").fetchone()[0]
+            total = run.get("ok", 0) + run.get("review", 0) + run.get("error", 0)
+            if quedan:
+                db.set_meta(conn, RUN_KEY, json.dumps(run))
+            else:
+                db.set_meta(conn, RUN_KEY, "")
+                if total >= 2:           # para una sola ya está su propio aviso
+                    lineas = [_T(f"🏁 <b>Cola terminada</b>: {total} conversiones",
+                                 f"🏁 <b>Queue finished</b>: {total} conversions")]
+                    partes = [_T(f"{run.get('ok', 0)} verificadas", f"{run.get('ok', 0)} verified")]
+                    if run.get("review"):
+                        partes.append(_T(f"{run['review']} a revisar", f"{run['review']} to check"))
+                    if run.get("error"):
+                        partes.append(_T(f"{run['error']} con error", f"{run['error']} failed"))
+                    lineas.append(" · ".join(partes))
+                    if run.get("src") and run.get("out"):
+                        lineas.append(f"{_fmt_bytes(run['src'])} → {_fmt_bytes(run['out'])}"
+                                      f" ({100 * (1 - run['out'] / run['src']):.0f}%)")
+                    lineas.append(_T(f"En {_fmt_dur_txt(time.time() - run['since'])}.",
+                                     f"In {_fmt_dur_txt(time.time() - run['since'])}."))
+                    texto = "\n".join(lineas)
+            conn.commit()
+        finally:
+            conn.close()
+    if texto:
+        notify_flush(force=True)         # antes, lo que hubiera guardado
+        notify_event("queue", texto)
+
+
+def _fmt_dur_txt(seg):
+    seg = int(max(0, seg))
+    h, m = seg // 3600, (seg % 3600) // 60
+    if h >= 48:
+        return _T(f"{h // 24} días y {h % 24} h", f"{h // 24} days {h % 24} h")
+    return f"{h} h {m} min" if h else f"{max(1, m)} min"
 
 
 def _update(conn, job_id, **fields):
     cols = ", ".join(f"{k} = ?" for k in fields)
     conn.execute(f"UPDATE jobs SET {cols} WHERE id = ?", list(fields.values()) + [job_id])
     conn.commit()
+
+
+def _update_if(conn, job_id, _was, **fields):
+    """Como _update, pero solo si el trabajo sigue en ese estado. Devuelve si
+    cambió algo: cancelar y arrancar un trabajo compiten, y el que llega
+    segundo no puede pisar al primero."""
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    cur = conn.execute(f"UPDATE jobs SET {cols} WHERE id = ? AND status = ?",
+                       list(fields.values()) + [job_id, _was])
+    conn.commit()
+    return cur.rowcount > 0
 
 
 LOCAL_WORKER = "local"
@@ -1698,6 +2043,10 @@ def _watchdog_loop(interval=120, limit=600):
         # avisar fuera de la conexión: el envío a Telegram puede tardar
         for texto in avisos:
             notify_event("workers", texto)
+        # aquí también: el bucle de conversión solo lo mira entre trabajo y
+        # trabajo, y con este servidor convirtiendo algo largo un agente caído
+        # seguía «convirtiendo» durante horas
+        _reap_stale()
 
 
 def _maintenance_loop(interval=6 * 3600):
@@ -1717,6 +2066,7 @@ def start_worker():
     if _state.get("thread"):
         return
     orphans = _recover()
+    _resume_closings()
     t = threading.Thread(target=_loop, args=(orphans,), daemon=True,
                          name="handbrake-worker")
     _state["thread"] = t
@@ -1729,6 +2079,8 @@ def start_worker():
                      name="codec-forge-ssim").start()
     threading.Thread(target=_jellyfin_auto_loop, daemon=True,
                      name="codec-forge-jellyfin").start()
+    threading.Thread(target=_notify_flush_loop, daemon=True,
+                     name="codec-forge-avisos").start()
 
 
 def _recover():
@@ -1774,12 +2126,32 @@ def _recover():
     return vivos
 
 
-def _loop(orphans=()):
-    for job, pid in orphans:
+def _spawn_watch(job, pid, out_path, note=""):
+    """Apunta el trabajo y lo vigila en su hilo (uno por conversión)."""
+    _register_local(job, pid)
+
+    def run():
         try:
-            _watch(job["id"], job, pid, job.get("out_path"), "")
-        except Exception:  # noqa: BLE001
-            pass
+            _watch(job["id"], job, pid, out_path, note)
+        except Exception as e:  # noqa: BLE001
+            try:
+                conn = db.connect()
+                _update_if(conn, job["id"], "running", status="error", finished=time.time(),
+                           message=f"{type(e).__name__}: {e}"[:250])
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            with _lock:
+                _local.pop(job["id"], None)
+    threading.Thread(target=run, daemon=True, name="job-%s" % job["id"]).start()
+
+
+def _loop(orphans=()):
+    """Reparte la cola de este servidor: lanza trabajos mientras queden huecos
+    (Ajustes → Conversiones a la vez) y cada uno se vigila en su hilo."""
+    for job, pid in orphans:
+        _spawn_watch(job, pid, job.get("out_path"), "")
     while True:
         job = None
         try:
@@ -1790,6 +2162,10 @@ def _loop(orphans=()):
             if queue_hold():
                 _set(paused=_T("cola en pausa", "queue paused"))
                 time.sleep(2)
+                continue
+            if len(local_running()) >= worker_slots(LOCAL_WORKER):
+                _set(paused=None)
+                time.sleep(1)
                 continue
             conn = db.connect()
             job = _next_queued(conn)
@@ -1805,7 +2181,7 @@ def _loop(orphans=()):
                     time.sleep(15)
                     continue
             _set(paused=None)
-            _run(job)
+            _run(job)             # prepara y lanza; el seguimiento va en su hilo
         except Exception as e:  # noqa: BLE001
             time.sleep(3)
             if not job:
@@ -2525,10 +2901,11 @@ def save_ssim(job_id, value, error=None):
     try:
         umbral = float(cfg.get("ssim_min") or 0.95)
         if value < umbral:
-            notify_event("done", _T(f"⚠ <b>Calidad baja</b>\n<i>{_tg(name[:80])}</i>\n"
-                                    f"SSIM {value:.4f} (umbral {umbral:.2f})",
-                                    f"⚠ <b>Low quality</b>\n<i>{_tg(name[:80])}</i>\n"
-                                    f"SSIM {value:.4f} (threshold {umbral:.2f})"))
+            notify_event("quality", _T(f"⚠ <b>Calidad baja</b>\n<i>{_tg(name[:80])}</i>\n"
+                                       f"SSIM {value:.4f} (umbral {umbral:.2f})",
+                                       f"⚠ <b>Low quality</b>\n<i>{_tg(name[:80])}</i>\n"
+                                       f"SSIM {value:.4f} (threshold {umbral:.2f})"),
+                         {"name": f"{name[:60]} (SSIM {value:.3f})"})
     except Exception:  # noqa: BLE001
         pass
 
@@ -2578,8 +2955,9 @@ def request_ssim(job_id):
         _mark_ssim(job_id)
         return True, None
 
+    ocupado = _local_busy_for_ssim()
     with _lock:
-        if _state.get("ssim_running") or _state.get("job_id"):
+        if _state.get("ssim_running") or ocupado:
             _mark_ssim(job_id)          # se hará en cuanto quede libre
             return True, None
         _state["ssim_running"] = True
@@ -2604,11 +2982,21 @@ def pending_ssim(worker, limit=3):
     return [dict(r) for r in rows]
 
 
+def _local_busy_for_ssim():
+    """¿Este servidor está demasiado ocupado para analizar calidad? Con un
+    hueco se espera a que no convierta nada (como siempre); con varios la
+    máquina no queda libre nunca mientras haya cola, así que se analiza igual
+    (de uno en uno)."""
+    if not local_running():
+        return False
+    return worker_slots(LOCAL_WORKER) <= 1
+
+
 def _ssim_loop(interval=15):
     """Recoge los análisis que quedaron pendientes en este servidor."""
     while True:
         time.sleep(interval)
-        if _state.get("job_id") or _state.get("ssim_running"):
+        if _state.get("ssim_running") or _local_busy_for_ssim():
             continue
         try:
             conn = db.connect()
@@ -2622,7 +3010,7 @@ def _ssim_loop(interval=15):
         if not row:
             continue
         with _lock:
-            if _state.get("ssim_running") or _state.get("job_id"):
+            if _state.get("ssim_running"):
                 continue
             _state["ssim_running"] = True
         threading.Thread(target=_ssim_job, args=(dict(row),), daemon=True,
@@ -2630,27 +3018,30 @@ def _ssim_loop(interval=15):
     return True, None
 
 
-def _mark_paused():
+def _mark_paused(job_id):
     """Anota el inicio de la pausa en curso (no llamar con el lock cogido)."""
     with _lock:
-        if not _state.get("pause_since"):
-            _state["pause_since"] = time.time()
+        st = _local.get(job_id)
+        if st is not None and not st.get("pause_since"):
+            st["pause_since"] = time.time()
 
 
-def _mark_resumed():
+def _mark_resumed(job_id):
     """Acumula los segundos de la pausa que acaba de terminar."""
     with _lock:
-        t0 = _state.get("pause_since")
+        st = _local.get(job_id)
+        t0 = st.get("pause_since") if st else None
         if t0:
-            _state["paused_total"] = (_state.get("paused_total") or 0.0) + (time.time() - t0)
-            _state["pause_since"] = None
+            st["paused_total"] = (st.get("paused_total") or 0.0) + (time.time() - t0)
+            st["pause_since"] = None
 
 
-def _paused_seconds():
-    """Segundos totales en pausa del trabajo en curso (incluye la pausa abierta)."""
+def _paused_seconds(job_id):
+    """Segundos totales en pausa de ese trabajo (incluye la pausa abierta)."""
     with _lock:
-        total = _state.get("paused_total") or 0.0
-        t0 = _state.get("pause_since")
+        st = _local.get(job_id) or {}
+        total = st.get("paused_total") or 0.0
+        t0 = st.get("pause_since")
     if t0:
         total += time.time() - t0
     return max(0.0, total)
@@ -2676,21 +3067,18 @@ def _pause_monitor(pid, job_id):
     conn = db.connect()
     try:
         while _pid_alive(pid):
-            with _lock:
-                manual = bool(_state.get("manual"))
+            manual = bool(_lget(job_id, "manual"))
             auto, why = False, None
             if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
                 cache = jellyfin_state(6)
                 auto, why = cache["busy"], cache["why"]
             want = manual or auto
-            with _lock:
-                suspended = bool(_state.get("suspended"))
-                _state["manual"] = manual
+            suspended = bool(_lget(job_id, "suspended"))
 
             if want and not suspended:
                 if not _signal_group(pid, signal.SIGSTOP):
                     break
-                _mark_paused()
+                _mark_paused(job_id)
                 if manual and auto:
                     motivo = f"pausado por ti ({media_names()} también transcodifica)"
                     banner = "pausa manual"
@@ -2700,25 +3088,28 @@ def _pause_monitor(pid, job_id):
                 else:
                     motivo = f"⏸ pausado: {media_names()} transcodificando — {why}"
                     banner = f"{media_names()} transcodificando — {why}"
-                _set(suspended=True, paused=banner)
-                _update(conn, job_id, message=motivo[:250])
+                _lset(job_id, suspended=True, paused=banner)
+                # también en la fila: el filtro «Pausados» de la cola la cuenta
+                _update(conn, job_id, message=motivo[:250], pause_auto=0 if manual else 1)
                 if not manual:
-                    notify(_T(f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.",
-                              f"⏸ <b>Conversion paused</b>\n{why}\nIt resumes by itself when done."))
+                    notify_event("pause", _T(
+                        f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.",
+                        f"⏸ <b>Conversion paused</b>\n{why}\nIt resumes by itself when done."))
             elif not want and suspended:
                 if not _signal_group(pid, signal.SIGCONT):
                     break
-                _mark_resumed()
-                _set(suspended=False, paused=None)
-                _update(conn, job_id, message="▶ reanudado")
+                _mark_resumed(job_id)
+                _lset(job_id, suspended=False, paused=None)
+                _update(conn, job_id, message="▶ reanudado", pause_auto=0)
                 if not auto:
-                    notify(_T("▶️ <b>Conversión reanudada</b>", "▶️ <b>Conversion resumed</b>"))
+                    notify_event("pause", _T("▶️ <b>Conversión reanudada</b>",
+                                             "▶️ <b>Conversion resumed</b>"))
             time.sleep(2)
     finally:
-        if _state.get("suspended"):
+        if _lget(job_id, "suspended"):
             _signal_group(pid, signal.SIGCONT)
-            _mark_resumed()
-            _set(suspended=False, paused=None, manual=False)
+            _mark_resumed(job_id)
+            _lset(job_id, suspended=False, paused=None, manual=False)
         conn.close()
 
 
@@ -2742,16 +3133,17 @@ def pause(job_id):
         return True, None
     conn.close()
     with _lock:
-        if _state.get("job_id") != job_id or not _state.get("pid"):
+        st = _local.get(job_id)
+        if not st or not st.get("pid"):
             return False, _T("ese trabajo no está en ejecución", "that job is not running")
-        _state["manual"] = True
-        pid = _state["pid"]
-        if not _state.get("suspended"):
+        st["manual"] = True
+        pid = st["pid"]
+        if not st.get("suspended"):
             if not _signal_group(pid, signal.SIGSTOP):
                 return False, _T("el proceso ya no existe", "the process is gone")
-            _state["suspended"] = True
-            _state["paused"] = "pausa manual"
-    _mark_paused()
+            st["suspended"] = True
+            st["paused"] = "pausa manual"
+    _mark_paused(job_id)
     conn = db.connect()
     # el estado se guarda también en la fila: si la app se reinicia mientras el
     # trabajo está congelado, al reengancharlo hay que saber si la pausa la pidió
@@ -2777,7 +3169,7 @@ def resume(job_id):
                 cache = jellyfin_state(2)
                 if cache["busy"]:
                     conn.close()
-                    return False, f'no se puede reanudar: {cache["why"]}'
+                    return False, _T(f'no se puede reanudar: {cache["why"]}', f'cannot resume: {cache["why"]}')
             _update(conn, job_id, pause_requested=0, pause_manual=0, pause_auto=0,
                     paused_sec=_sum_paused(job), pause_since=None,
                     message="▶ reanudando en %s" % job["worker"])
@@ -2785,21 +3177,24 @@ def resume(job_id):
             return True, None
     conn.close()
     with _lock:
-        if _state.get("job_id") != job_id or not _state.get("pid"):
+        st = _local.get(job_id)
+        if not st or not st.get("pid"):
             return False, _T("ese trabajo no está en ejecución", "that job is not running")
-        pid = _state["pid"]
+        pid = st["pid"]
     if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
         cache = jellyfin_state(2)
         if cache["busy"]:
-            return False, f'no se puede reanudar: {cache["why"]}'
+            return False, _T(f'no se puede reanudar: {cache["why"]}', f'cannot resume: {cache["why"]}')
     with _lock:
-        _state["manual"] = False
-        if _state.get("suspended"):
-            if not _signal_group(pid, signal.SIGCONT):
-                return False, _T("el proceso ya no existe", "the process is gone")
-            _state["suspended"] = False
-            _state["paused"] = None
-    _mark_resumed()
+        st = _local.get(job_id)
+        if st is not None:
+            st["manual"] = False
+            if st.get("suspended"):
+                if not _signal_group(pid, signal.SIGCONT):
+                    return False, _T("el proceso ya no existe", "the process is gone")
+                st["suspended"] = False
+                st["paused"] = None
+    _mark_resumed(job_id)
     conn = db.connect()
     _update(conn, job_id, message="▶ reanudado", pause_manual=0, pause_auto=0,
             paused_sec=_sum_paused(job) if row else 0.0, pause_since=None)
@@ -2883,7 +3278,7 @@ def _jellyfin_auto_loop(interval=15):
             finally:
                 conn.close()
             for texto in avisos:
-                notify(texto)
+                notify_event("pause", texto)
         except Exception:  # noqa: BLE001
             pass
 
@@ -2926,6 +3321,14 @@ def _run(job):
         fh.write("echo $? > %s\n" % shlex.quote(exit_path))
 
     conn = db.connect()
+    # preparar el comando lleva su rato (lee las pistas): si entretanto lo han
+    # cancelado, quitado o movido a otra máquina, no se arranca. Antes un
+    # «cancelar todo» dejaba uno convirtiendo.
+    if not _update_if(conn, job_id, "queued", status="running", started=time.time(),
+                      progress=0.0, out_path=out_path, pid=None, fps=None, eta=None,
+                      message="arrancando HandBrakeCLI", cancel_requested=0):
+        conn.close()
+        return
     try:
         logf = open(log_path, "wb")
         proc = subprocess.Popen(
@@ -2938,12 +3341,11 @@ def _run(job):
         conn.close()
         return
 
-    _update(conn, job_id, status="running", started=time.time(), progress=0.0,
-            out_path=out_path, pid=proc.pid, fps=None, eta=None,
-            message="arrancando HandBrakeCLI", cancel_requested=0)
-    conn.commit()
+    _update(conn, job_id, pid=proc.pid)
     conn.close()
-    _watch(job_id, job, proc.pid, out_path, note)
+    # el trabajo queda apuntado antes de volver (así el reparto cuenta bien los
+    # huecos) y se vigila en su propio hilo
+    _spawn_watch(job, proc.pid, out_path, note)
 
 
 def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
@@ -3020,7 +3422,7 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
             last_jf_check = time.time()
             busy, _why, _m = jellyfin_transcode_state()
             if busy:
-                _set(jf_interrupt=True, stop=True)
+                _lset(job_id, jf_interrupt=True, stop=True)
                 _signal_group(pid, signal.SIGTERM)
 
         if _pid_alive(pid):
@@ -3061,7 +3463,7 @@ def _requeue_interrupted(conn, job, why, count=False):
     _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
             started=None, claimed_at=None, out_path=None, pid=None,
             cancel_requested=0, requeue_after_jf=0, pause_requested=0,
-            pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0,
+            pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0, finish_rc=None,
             interrupted=veces, message=_T(f"reencolado: {why}", f"re-queued: {why}"))
     return True
 
@@ -3093,28 +3495,32 @@ def on_shutdown():
         return False
     with _lock:
         _state["shutting"] = True
-        jid, pid = _state.get("job_id"), _state.get("pid")
-    if pid:
+        vivos = {jid: st.get("pid") for jid, st in _local.items()}
+    pids = [pid for pid in vivos.values() if pid]
+    for pid in pids:
         _signal_group(pid, signal.SIGCONT)      # congelado no atiende a SIGTERM
         _signal_group(pid, signal.SIGTERM)
-        limite = time.time() + 4
-        while _still_running(pid) and time.time() < limite:
-            time.sleep(0.2)
+    limite = time.time() + 4
+    while any(_still_running(pid) for pid in pids) and time.time() < limite:
+        time.sleep(0.2)
+    for pid in pids:
         if _still_running(pid):
             _signal_group(pid, signal.SIGKILL)
-    if not jid:
+    if not vivos:
         return False
+    hechos = 0
     conn = db.connect()
     try:
-        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
-        if row and row["status"] == "running":
-            _requeue_interrupted(conn, dict(row), _T("el contenedor se paró",
-                                                     "the container was stopped"))
-            conn.commit()
-            return True
+        for jid in vivos:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
+            if row and row["status"] == "running":
+                _requeue_interrupted(conn, dict(row), _T("el contenedor se paró",
+                                                         "the container was stopped"))
+                hechos += 1
+        conn.commit()
     finally:
         conn.close()
-    return False
+    return hechos > 0
 
 
 def _drop_outputs(out_base):
@@ -3189,7 +3595,9 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             pass
         # el aviso se guarda con su id: cuando llegue el SSIM se edita y se
         # añade la calidad al mismo mensaje, sin mandar otro
-        mid = _notify_done_msg(job, _done_message(job, size, ok, checks))
+        mid = _notify_done_msg(job, _done_message(job, size, ok, checks),
+                               {"name": job.get("name"), "ok": bool(ok),
+                                "src": job.get("size") or 0, "out": size or 0})
         if mid:
             try:
                 _update(conn, job["id"], tg_msg_id=mid)
@@ -3214,10 +3622,11 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 cancel_requested=0, requeue_after_jf=0, pause_requested=0,
                 pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0,
                 message=f"reencolado: {media_names()} empezó a transcodificar")
-        notify(_T(f"⏸ <b>Conversión pausada</b>\n{media_names()} está transcodificando, así que "
-                  f"<i>{_tg(job['name'][:80])}</i> vuelve a la cola.",
-                  f"⏸ <b>Conversion re-queued</b>\n{media_names()} is transcoding, so "
-                  f"<i>{_tg(job['name'][:80])}</i> goes back to the queue."))
+        notify_event("pause", _T(
+            f"⏸ <b>Conversión pausada</b>\n{media_names()} está transcodificando, así que "
+            f"<i>{_tg(job['name'][:80])}</i> vuelve a la cola.",
+            f"⏸ <b>Conversion re-queued</b>\n{media_names()} is transcoding, so "
+            f"<i>{_tg(job['name'][:80])}</i> goes back to the queue."))
     elif canceled:
         _update(conn, job["id"], status="canceled", finished=fin, paused_sec=pausado,
                 message="cancelado por el usuario", log="\n".join(log_lines[-15:]))
@@ -3231,12 +3640,18 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
                                  f"código {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}",
                                  f"❌ <b>Conversion failed</b>\n<i>{_tg(job['name'][:80])}</i>\n"
-                                 f"code {rc}: {(log_lines[-1] if log_lines else '')[:150]}"))
+                                 f"code {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}"),
+                     {"name": job.get("name"),
+                      "why": (motivo or _T(f"código {rc}", f"code {rc}"))})
     try:
         os.remove(_cancel_flag(job["id"]))
     except OSError:
         pass
     conn.close()
+    try:
+        _queue_run_note(job["id"])       # ¿se ha vaciado la cola? balance final
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _recover_pause_text(job, suspended):
@@ -3261,21 +3676,14 @@ def _watch(job_id, job, pid, out_path, note=""):
             return
         log_lines.append(line)
         if len(log_lines) > 60:
-            del log_lines[-60:]
+            del log_lines[:-60]
 
-    suspended = _pid_suspended(pid) if pid else False
-    # Si el proceso está congelado hay que saber por qué: una pausa manual se
-    # queda (la pidió el usuario), una de Jellyfin se reanuda sola en cuanto
-    # Jellyfin deja de transcodificar. Antes se daba siempre por manual y un
-    # reinicio de la app durante una pausa de Jellyfin dejaba la conversión
-    # congelada para siempre.
-    manual = bool(job.get("pause_manual")) and suspended
     with _lock:
-        _state.update(pid=pid, job_id=job_id, stop=False, suspended=suspended,
-                      manual=manual, paused=(_recover_pause_text(job, suspended)),
-                      paused_total=float(job.get("paused_sec") or 0.0),
-                      pause_since=(float(job.get("pause_since") or time.time()) if suspended else None),
-                      jf_interrupt=False)
+        st = _local.get(job_id)
+    if st is None:                       # llamado suelto (pruebas): se apunta aquí
+        _register_local(job, pid)
+    suspended = bool(_lget(job_id, "suspended"))
+    manual = bool(_lget(job_id, "manual"))
     if suspended:
         _update(conn, job_id, message=("⏸ pausado por ti (recuperado tras reinicio)"
                                        if manual else
@@ -3287,13 +3695,13 @@ def _watch(job_id, job, pid, out_path, note=""):
     rc = _tail_log(job_id, pid, log_path, exit_path, conn, keep)
     if _state.get("shutting"):
         return              # se para el contenedor: lo reencola on_shutdown
+    pausado = round(_paused_seconds(job_id), 1)
     with _lock:
-        _state.update(pid=None, job_id=None)
+        st = _local.pop(job_id, None) or {}      # el hueco queda libre ya
 
-    canceled = _state.get("stop") or os.path.exists(_cancel_flag(job_id))
-    pausado = round(_paused_seconds(), 1)
+    canceled = st.get("stop") or os.path.exists(_cancel_flag(job_id))
     _close_job(conn, job, rc, out_path, note, log_lines, canceled,
-               bool(_state.get("jf_interrupt")), pausado)
+               bool(st.get("jf_interrupt")), pausado)
 
 
 def _elapsed(job):
@@ -3334,13 +3742,16 @@ def _done_message_con_ssim(job, valor):
             + _linea_ssim(valor))
 
 
-def _notify_done_msg(job, texto):
-    """Manda el aviso de fin y devuelve el id del mensaje (None si no toca)."""
+def _notify_done_msg(job, texto, data=None):
+    """Manda el aviso de fin y devuelve el id del mensaje (None si no toca o si
+    se guarda para el resumen: entonces no hay mensaje propio que editar)."""
     try:
         if not cfg.get("notify_done"):
             return None
     except Exception:  # noqa: BLE001
         pass
+    if not _notify_gate("done", texto, data):
+        return None
     mid, err = notify_msg(texto)
     if err:
         return None
@@ -3402,26 +3813,42 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
 
     conn = db.connect()
     created = []
-    skipped = []          # se mantiene la forma de la respuesta; ya no se descarta nada
+    # lo que no se encola, con su motivo («queued»: ya está en cola o
+    # convirtiendo; «done»: ya convertido con este perfil y sin sustituir;
+    # «outside»: fuera de la biblioteca). Antes se descartaba en silencio.
+    skipped = []
     now = time.time()
+    # Al final de la cola, con orden explícito: tras usar ↑/↓ las prioridades
+    # se renumeran (0, 10, 20…) y un trabajo nuevo sin prioridad (ordenado por
+    # su id) se colaba en mitad.
+    prio = conn.execute("SELECT MAX(COALESCE(priority, id)) FROM jobs"
+                        " WHERE status = 'queued'").fetchone()[0] or 0
     for p in paths:
+        raw = p
         p = library_path(p)
         if not p:
+            skipped.append({"path": str(raw), "name": os.path.basename(str(raw)), "reason": "outside"})
             continue                       # fuera de la biblioteca (o con «..»)
         dup = conn.execute(
-            "SELECT id FROM jobs WHERE path = ? AND status IN ('queued','running')", (p,)
+            "SELECT status FROM jobs WHERE path = ? AND (status IN ('queued','running')"
+            " OR (status = 'done' AND COALESCE(replaced, 0) = 0 AND preset_full = ?"
+            "     AND COALESCE(kind, '') != 'bench'))"
+            " ORDER BY CASE status WHEN 'done' THEN 1 ELSE 0 END LIMIT 1", (p, preset)
         ).fetchone()
         if dup:
+            skipped.append({"path": p, "name": os.path.basename(p),
+                            "reason": "done" if dup["status"] == "done" else "queued"})
             continue
         row = conn.execute("SELECT name, size, duration, vcodec FROM files WHERE path = ?", (p,)).fetchone()
         name = row["name"] if row else os.path.basename(p)
         size = row["size"] if row else None
         dur = row["duration"] if row else None
         rel = p[len(LIBRARY_ROOT) + 1:]
+        prio += 10
         cur = conn.execute(
             "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
-            " status, created, worker) VALUES (?,?,?,?,?,?,?,'queued',?,?)",
-            (p, rel, name, size, dur, leaf, preset, now, worker or LOCAL_WORKER),
+            " status, created, worker, priority) VALUES (?,?,?,?,?,?,?,'queued',?,?,?)",
+            (p, rel, name, size, dur, leaf, preset, now, worker or LOCAL_WORKER, prio),
         )
         created.append(cur.lastrowid)
     conn.commit()
@@ -3445,6 +3872,10 @@ def get_job(job_id):
 JOB_FILTERS = {
     "": "1",
     "running": "status = 'running'",
+    # pausados: a mano (pause_manual) o la pausa pedida a un agente; en este
+    # servidor, la pausa a mano también queda en la fila
+    "paused": "status = 'running' AND (COALESCE(pause_requested, 0) = 1"
+              " OR COALESCE(pause_manual, 0) = 1 OR COALESCE(pause_auto, 0) = 1)",
     "queued": "status = 'queued'",
     "done": "status = 'done'",
     "review": "status = 'done' AND COALESCE(verify_ok, 0) != 1",
@@ -3466,7 +3897,116 @@ def job_counts():
         conn.close()
 
 
-def list_jobs(limit=200, filt=""):
+def job_briefs(filt=None, ids=None):
+    """Resumen de trabajos para la selección de la cola: lo justo para saber
+    qué acciones admite cada uno, sin cargar las tarjetas (con «Seleccionar
+    todo» pueden ser miles). Por filtro (todos los suyos) o por ids."""
+    conn = db.connect()
+    try:
+        if ids is not None:
+            ids = [int(i) for i in ids][:20000]
+            if not ids:
+                return []
+            marks = ",".join("?" * len(ids))
+            cond, params = f"id IN ({marks})", ids
+        else:
+            cond, params = JOB_FILTERS.get(filt or "", "1"), []
+        rows = conn.execute(
+            "SELECT id, name, status, worker, verify_ok, replaced, out_path, ssim,"
+            " ssim_requested, pause_requested, backup_path, message FROM jobs"
+            f" WHERE COALESCE(kind,'') != 'bench' AND ({cond}) ORDER BY id", params).fetchall()
+    finally:
+        conn.close()
+    with _lock:
+        local_paused = {j for j, st in _local.items() if st.get("suspended")}
+    out = []
+    for r in rows:
+        w = r["worker"] or LOCAL_WORKER
+        out.append({
+            "id": r["id"], "name": r["name"], "status": r["status"], "worker": w,
+            "verify_ok": r["verify_ok"], "replaced": bool(r["replaced"]),
+            "out_path": bool(r["out_path"]), "ssim": r["ssim"] is not None,
+            "ssim_requested": bool(r["ssim_requested"]),
+            "has_backup": job_has_backup(dict(r)),
+            # pausado como lo pinta la tarjeta: en local, el proceso congelado;
+            # en un agente, la petición de pausa
+            "paused": r["status"] == "running" and (
+                r["id"] in local_paused if w == LOCAL_WORKER else bool(r["pause_requested"])),
+        })
+    return out
+
+
+BULK_ACTIONS = ("cancel", "retry", "pause", "resume", "ssim", "undo", "worker", "top", "bottom")
+
+
+def move_to_edge(ids, edge):
+    """Lleva esos trabajos en cola al principio o al final de la cola de su
+    máquina, en el orden en que estaban (las flechas ↑↓ de la tarjeta, en
+    bloque). Devuelve (movidos, [{id, error}])."""
+    conn = db.connect()
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, status, COALESCE(priority, id) AS p FROM jobs WHERE id IN (%s)"
+            % ",".join("?" * len(ids)), ids)] if ids else []
+        mover = sorted((r for r in rows if r["status"] == "queued"), key=lambda r: (r["p"], r["id"]))
+        errores = [{"id": r["id"], "error": _T("solo se mueve lo que está en cola",
+                                              "only queued jobs can be moved")}
+                   for r in rows if r["status"] != "queued"]
+        lim = conn.execute("SELECT MIN(COALESCE(priority, id)), MAX(COALESCE(priority, id))"
+                           " FROM jobs WHERE status = 'queued'").fetchone()
+        lo, hi = (lim[0] or 0), (lim[1] or 0)
+        n = len(mover)
+        for k, r in enumerate(mover):
+            p = (lo - 10 * (n - k)) if edge == "top" else (hi + 10 * (k + 1))
+            conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (p, r["id"]))
+        conn.commit()
+        return [r["id"] for r in mover], errores
+    finally:
+        conn.close()
+
+
+def bulk_action(action, ids, worker=None):
+    """Lo mismo que el botón de cada tarjeta, para muchos a la vez. Cada uno
+    se comprueba como si fuera solo: los que no admiten la acción se saltan
+    con su motivo. Devuelve (hechos, [{id, error}])."""
+    if action not in BULK_ACTIONS:
+        raise ValueError(_T("acción desconocida", "unknown action"))
+    if action in ("top", "bottom"):
+        return move_to_edge([int(i) for i in ids], action)
+    if action == "undo" and len(ids) > 1:
+        return undo_many(ids)
+    hechos, errores = [], []
+    for jid in [int(i) for i in ids]:
+        try:
+            if action == "cancel":
+                ok, err = cancel(jid), _T("no está en cola ni convirtiendo",
+                                          "it is neither queued nor running")
+            elif action == "retry":
+                ok, err = retry(jid), _T("solo se reintenta lo fallido, cancelado o a revisar",
+                                         "only failed, canceled or to-check jobs can be retried")
+            elif action == "pause":
+                ok, err = pause(jid)
+            elif action == "resume":
+                ok, err = resume(jid)
+            elif action == "ssim":
+                ok, err = request_ssim(jid)
+            elif action == "undo":
+                ok, err = undo_replace(jid)
+            else:
+                ok, err = set_job_worker(jid, worker or "")
+        except Exception as e:  # noqa: BLE001
+            ok, err = False, f"{type(e).__name__}: {e}"[:200]
+        if ok:
+            hechos.append(jid)
+        else:
+            errores.append({"id": jid, "error": err or _T("no se pudo", "could not")})
+    return hechos, errores
+
+
+def list_jobs(limit=200, filt="", logs=None):
+    """Trabajos para la cola. `logs` (ids) es para la web: sin él va todo como
+    siempre; con él, el comando no viaja y el log solo el de las tarjetas que
+    lo tienen abierto (con 1500 terminados cargados eran megas cada 2 s)."""
     conn = db.connect()
     cond = JOB_FILTERS.get(filt or "", "1")
     rows = [dict(r) for r in conn.execute(
@@ -3529,6 +4069,12 @@ def list_jobs(limit=200, filt=""):
             j["cost"] = cost_for(seg, w, vatios, kwh)
     except Exception:  # noqa: BLE001
         pass
+    for j in rows:
+        j["has_backup"] = job_has_backup(j)
+        if logs is not None:
+            j.pop("cmd", None)
+            if j.get("log") and j["id"] not in logs:
+                j["log"] = "…"           # hay log: llega entero al abrirlo
     return rows
 
 
@@ -3693,6 +4239,20 @@ def _bench_plan(pedidos):
     return plan
 
 
+def cancel_benchmark(worker):
+    """Cancela la prueba de velocidad de esa máquina (lo que esté en cola o
+    convirtiendo). El aviso decía «cancélala» y no había con qué."""
+    worker = worker or LOCAL_WORKER
+    conn = db.connect()
+    try:
+        ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM jobs WHERE kind = 'bench' AND status IN ('queued', 'running')"
+            " AND COALESCE(worker, ?) = ?", (LOCAL_WORKER, worker))]
+    finally:
+        conn.close()
+    return [i for i in ids if cancel(i)]
+
+
 def _bench_run(worker, preset, pedidos):
     """Descarga los clips (avisando), crea los trabajos y devuelve sus ids."""
     plan = _bench_plan(pedidos)
@@ -3724,14 +4284,20 @@ def _bench_run(worker, preset, pedidos):
         # solo los de esa máquina: otra prueba en otro equipo sigue viva
         conn.execute("DELETE FROM jobs WHERE kind = 'bench' AND COALESCE(worker, ?) = ?",
                      (LOCAL_WORKER, worker))
+        # por delante de lo que haya en cola: son unos segundos, y detrás de
+        # 1500 conversiones la prueba no llegaba en días
+        frente = conn.execute("SELECT MIN(COALESCE(priority, id)) FROM jobs"
+                              " WHERE status = 'queued'").fetchone()[0] or 0
+        frente -= 10 * (len(prepared) + 1)
         for codec, etiqueta, path, size, dur in prepared:
             nombre = f"Prueba de velocidad {etiqueta} ({BENCH_CODEC_NAMES[codec]})"
+            frente += 10
             cur = conn.execute(
                 "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full, status,"
-                " created, worker, kind, progress) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " created, worker, kind, progress, priority) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (path, f".benchmark/prueba-{codec}-{etiqueta}", nombre,
                  size, dur, hoja, preset, "queued",
-                 time.time(), worker, "bench", 0.0))
+                 time.time(), worker, "bench", 0.0, frente))
             ids.append(cur.lastrowid)
         conn.commit()
     finally:
@@ -3904,16 +4470,17 @@ def _kill_later(pid, seconds=8):
         _signal_group(pid, signal.SIGKILL)
 
 
-def cancel(job_id):
+def cancel(job_id, _again=False):
     with _lock:
-        if _state.get("job_id") == job_id and _state.get("pid"):
-            _state["stop"] = True
+        st = _local.get(job_id)
+        if st and st.get("pid"):
+            st["stop"] = True
             try:
                 open(_cancel_flag(job_id), "w").close()
             except OSError:
                 pass
-            pid = _state["pid"]
-            if _state.get("suspended"):
+            pid = st["pid"]
+            if st.get("suspended"):
                 _signal_group(pid, signal.SIGCONT)  # un proceso parado no recibe SIGTERM
             _signal_group(pid, signal.SIGTERM)
             threading.Thread(target=_kill_later, args=(pid,), daemon=True,
@@ -3929,21 +4496,51 @@ def cancel(job_id):
         conn.close()
         return True
     if row and row["status"] == "queued":
-        _update(conn, job_id, status="canceled", finished=time.time(),
-                message="cancelado antes de empezar")
+        hecho = _update_if(conn, job_id, "queued", status="canceled", finished=time.time(),
+                           message="cancelado antes de empezar")
         conn.close()
-        return True
+        if hecho:
+            return True
+        # justo acaba de arrancar (aquí o en un agente): se cancela como tal
+        return False if _again else cancel(job_id, _again=True)
     conn.close()
     return False
 
 
+def can_retry(job):
+    """Fallido, cancelado o terminado «a revisar» (la verificación no salió
+    bien: duración cortada, sin audio…) y sin sustituir."""
+    st = job.get("status")
+    if st in ("error", "canceled"):
+        return True
+    return st == "done" and job.get("verify_ok") != 1 and not job.get("replaced")
+
+
 def retry(job_id):
     conn = db.connect()
+    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if not row or not can_retry(dict(row)):
+        conn.close()
+        return False
+    job = dict(row)
+    # lo que dejó el intento anterior (la conversión mala, o el trozo de una
+    # que falló o se cortó) se borra: si no, la nueva saldría como «(1)» al
+    # lado y lo viejo quedaría sin trabajo que lo recuerde. Solo dentro de la
+    # carpeta de salida.
+    vieja = output_file(job)
+    if vieja:
+        try:
+            os.remove(vieja)
+        except OSError:
+            pass
     # interrupted a 0: el tope de cortes seguidos es para este intento, no para
     # la vida entera del trabajo (si no, un reintento tras 2 cortes caía al 3.º)
     _update(conn, job_id, status="queued", progress=0.0, message=None, log=None,
             started=None, finished=None, eta=None, fps=None, out_path=None,
-            interrupted=0)
+            out_size=None, verify=None, verify_ok=None, ssim=None, ssim_at=None,
+            ssim_requested=0, tg_msg_id=None, cancel_requested=0, pause_requested=0,
+            pause_manual=0, pause_auto=0, pause_since=None, paused_sec=0,
+            requeue_after_jf=0, interrupted=0, finish_rc=None)
     conn.close()
     start_worker()
     return True
@@ -3995,6 +4592,10 @@ def _removable(conn, jid):
     if row["status"] in ("queued", "running"):
         return None, {"id": jid, "name": row["name"],
                       "error": _T("está en cola o convirtiendo", "queued or encoding")}
+    if _in_batch(jid):
+        return None, {"id": jid, "name": row["name"],
+                      "error": _T("está en la sustitución en curso: espera a que termine o párala",
+                                  "it is part of the running replacement: wait for it or stop it")}
     return dict(row), None
 
 
@@ -4097,8 +4698,8 @@ def prune_finished():
 
 
 def current():
-    with _lock:
-        return {"job_id": _state.get("job_id")}
+    ids = local_running()
+    return {"job_id": ids[0] if ids else None, "job_ids": ids}
 
 
 _jf_cache = {"t": 0.0, "busy": False, "why": None, "method": None, "sessions": None}
@@ -4169,11 +4770,19 @@ def hold_queue(mode="drain"):
 
 
 def release_queue():
-    """Quita la pausa general y reanuda lo que ella congeló."""
+    """Quita la pausa general y reanuda lo que está en pausa: lo que congeló
+    ella y también lo pausado a mano (es lo que se espera de «Reanudar cola»).
+    Lo pausado por Jellyfin/Plex no se toca: se reanuda solo al terminar."""
     data = queue_hold() or {}
     _save_hold(None)
-    reanudados, fallidos = 0, []
-    for jid in data.get("frozen") or []:
+    reanudados, esperando, fallidos = 0, 0, []
+    conn = db.connect()
+    try:
+        a_mano = [r["id"] for r in conn.execute(
+            "SELECT id FROM jobs WHERE status = 'running' AND COALESCE(pause_manual, 0) = 1")]
+    finally:
+        conn.close()
+    for jid in list(dict.fromkeys(list(data.get("frozen") or []) + a_mano)):
         # lo que terminó, se canceló o falló mientras estaba congelado no es un
         # fallo al reanudar: simplemente ya no está en marcha
         conn = db.connect()
@@ -4186,23 +4795,62 @@ def release_queue():
         ok, err = resume(jid)
         if ok:
             reanudados += 1
+        elif _pause_to_auto(jid):
+            # no se puede ahora (Jellyfin/Plex transcodifica): deja de ser una
+            # pausa a mano y se reanuda sola cuando terminen. Antes se quedaba
+            # pausado para siempre, sin la pausa general y sin nadie que lo soltara.
+            esperando += 1
         else:
             fallidos.append(jid)
     start_worker()
-    return {"resumed": reanudados, "failed": fallidos}
+    return {"resumed": reanudados, "waiting": esperando, "failed": fallidos}
+
+
+def _pause_to_auto(job_id):
+    """Convierte la pausa a mano de un trabajo en pausa automática (la de
+    Jellyfin/Plex), si de verdad están transcodificando. Devuelve si lo hizo."""
+    try:
+        if not (jf_pause() and jellyfin_state(2)["busy"]):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT status, worker FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row or row["status"] != "running":
+            return False
+        if (row["worker"] or LOCAL_WORKER) == LOCAL_WORKER:
+            _lset(job_id, manual=False)             # el vigilante la suelta al acabar
+        _update(conn, job_id, pause_manual=0, pause_auto=1,
+                message=f"⏸ pausado: {media_names()} transcodificando; se reanuda solo")
+        return True
+    finally:
+        conn.close()
 
 
 def status():
     with _lock:
+        ids = sorted(_local)
+        pausados = sorted(j for j, x in _local.items() if x.get("suspended"))
+        # el cartel general: lo que diga el reparto (cola en pausa, Jellyfin
+        # antes de arrancar) o, si TODO lo de este servidor está congelado, el
+        # motivo; con parte convirtiendo no hay «en pausa» general
+        cartel = _state.get("paused")
+        if not cartel and ids and len(pausados) == len(ids):
+            cartel = next((x.get("paused") for x in _local.values() if x.get("paused")), None)
+        a_mano = bool(pausados) and all(_local[j].get("manual") for j in pausados)
+    with _lock:
         st = {
-            "job_id": _state.get("job_id"),
-            "paused": _state.get("paused"),
+            "job_id": ids[0] if ids else None,       # compatibilidad: el primero
+            "job_ids": ids,                          # todos los de este servidor
+            "local_paused": pausados,                # los congelados
+            "paused": cartel,
             "ssim_running": bool(_state.get("ssim_running")),
             "jellyfin_pause": jf_pause(),
             "jellyfin_pause_audio": jf_pause_audio(),
             "jellyfin_stop": jf_action(),
-            "suspended": bool(_state.get("suspended")),
-            "pause_manual": bool(_state.get("manual")),
+            "suspended": bool(pausados),
+            "pause_manual": a_mano,
             "jellyfin_api": bool(jf_url() and jf_key()),
             "plex_api": bool(px_url() and px_token()),
             "media_names": media_names(),
@@ -4562,18 +5210,23 @@ def replace_original(job_id):
     """
     started, errors = replace_many([job_id])
     if not started:
-        return False, (errors[0]["error"] if errors else "no se pudo sustituir")
+        return False, (errors[0]["error"] if errors else _T("no se pudo sustituir", "could not replace"))
     return True, None
 
 
 def _valid_replace(ids):
     """Comprueba sin tocar nada qué trabajos se pueden sustituir. (items, errores)."""
-    items, errors = [], []
+    items, errors, vistos = [], [], set()
     for jid in [int(i) for i in ids]:
         item, err = _prepare_replace(jid)
+        if not err and item["job"]["path"] in vistos:
+            # el mismo fichero convertido dos veces: solo se sustituye con uno
+            err = _T("otro trabajo seleccionado sustituye ese mismo fichero: elige solo uno",
+                     "another selected job replaces that same file: pick only one")
         if err:
             errors.append({"id": jid, "error": err})
         else:
+            vistos.add(item["job"]["path"])
             items.append(item)
     return items, errors
 
@@ -4605,7 +5258,8 @@ def replace_many(ids):
     with _lock:
         cur = _state.get("replacing")
         if cur:
-            return [], [{"id": jid, "error": "ya hay una sustitución en curso"} for jid in ids]
+            return [], [{"id": jid, "error": _T("ya hay una sustitución en curso",
+                                                "a replacement is already running")} for jid in ids]
         _state["replacing"] = batch
     try:
         threading.Thread(target=_do_replace_batch, args=(items,), daemon=True,
@@ -4616,18 +5270,108 @@ def replace_many(ids):
     return batch["ids"], errors
 
 
+def stop_replace():
+    """Pide parar el lote en curso (sustituir o deshacer) al acabar el fichero
+    que tiene entre manos. Devuelve si había lote."""
+    with _lock:
+        cur = _state.get("replacing")
+        if isinstance(cur, dict):
+            cur["stop"] = True
+            return True
+    return False
+
+
+def _in_batch(job_id):
+    """¿Ese trabajo está en el lote en curso y aún no le ha tocado?"""
+    with _lock:
+        cur = _state.get("replacing")
+        if not isinstance(cur, dict):
+            return False
+        ids = list(cur.get("ids") or [])
+        return job_id in ids and ids.index(job_id) + 1 >= int(cur.get("index") or 0)
+
+
+def undo_many(ids):
+    """Deshace varias sustituciones en segundo plano, de una en una, con la
+    misma barra y el mismo candado que sustituir: dentro de la petición, 50
+    ficheros entre montajes eran muchos minutos sin progreso, y un segundo
+    toque lanzaba otra pasada sobre los mismos ficheros."""
+    ids = [int(i) for i in ids]
+    conn = db.connect()
+    try:
+        filas = {r["id"]: dict(r) for r in conn.execute(
+            "SELECT id, name, replaced FROM jobs WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)}
+    finally:
+        conn.close()
+    buenos = [i for i in ids if filas.get(i, {}).get("replaced")]
+    errores = [{"id": i, "error": _T("ese trabajo no está sustituido", "that job is not replaced")}
+               for i in ids if i not in buenos]
+    if not buenos:
+        return [], errores
+    batch = {"mode": "undo", "ids": buenos, "total": len(buenos), "index": 0, "done": 0,
+             "ok": 0, "failed": 0, "pct": 0.0, "current": None, "current_name": None,
+             "copied": 0, "bytes": 0, "errors": []}
+    with _lock:
+        if _state.get("replacing"):
+            return [], [{"id": i, "error": _T("ya hay una sustitución en curso",
+                                              "a replacement is already running")} for i in ids]
+        _state["replacing"] = batch
+    threading.Thread(target=_do_undo_batch, args=(buenos, filas), daemon=True,
+                     name="undo").start()
+    return buenos, errores
+
+
+def _do_undo_batch(ids, filas):
+    try:
+        for n, jid in enumerate(ids, start=1):
+            with _lock:
+                cur = _state.get("replacing")
+                if isinstance(cur, dict) and cur.get("stop"):
+                    break
+                if isinstance(cur, dict):
+                    cur.update(index=n, current=jid, current_name=filas[jid]["name"],
+                               pct=100.0 * (n - 1) / len(ids))
+            try:
+                ok, err = undo_replace(jid)
+            except Exception as e:  # noqa: BLE001
+                ok, err = False, f"{type(e).__name__}: {e}"
+            with _lock:
+                cur = _state.get("replacing")
+                if isinstance(cur, dict):
+                    cur["done"] = n
+                    cur["pct"] = 100.0 * n / len(ids)
+                    cur["ok" if ok else "failed"] = cur.get("ok" if ok else "failed", 0) + 1
+                    if not ok:
+                        cur.setdefault("errors", []).append(
+                            {"id": jid, "name": filas[jid]["name"], "error": err})
+            if not ok:
+                conn = db.connect()
+                try:
+                    _update(conn, jid, message=f"no se pudo deshacer: {err}"[:200])
+                finally:
+                    conn.close()
+    finally:
+        _set(replacing=None)
+
+
 def _do_replace_batch(items):
     notify_each = len(items) == 1
-    ok_n = fail_n = 0
+    ok_n = fail_n = sin_hacer = 0
     cambiados = []                 # rutas relativas sustituidas: se avisa a Jellyfin/Plex
     try:
         for n, item in enumerate(items, start=1):
             job = item["job"]
             with _lock:
                 cur = _state.get("replacing")
-                if isinstance(cur, dict):
+                parar = isinstance(cur, dict) and cur.get("stop")
+                if isinstance(cur, dict) and not parar:
                     cur.update(index=n, current=job["id"], current_name=job["name"],
                                pct=0.0, copied=0)
+            if parar:
+                # «Parar»: el que estaba a medias se terminó entero; los demás
+                # se quedan como estaban, sin tocar
+                sin_hacer = len(items) - (n - 1)
+                break
             try:
                 ok, err = _replace_one(item, notify_item=notify_each)
             except Exception as e:  # noqa: BLE001
@@ -4655,9 +5399,11 @@ def _do_replace_batch(items):
                 cambiados.append(job.get("rel") or job["path"][len(LIBRARY_ROOT) + 1:])
         if not notify_each:
             notify_event("replace", _T(f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
-                                       + (f", {fail_n} con error" if fail_n else ""),
+                                       + (f", {fail_n} con error" if fail_n else "")
+                                       + (f"\nParado: {sin_hacer} sin sustituir" if sin_hacer else ""),
                                        f"🔁 <b>Bulk replacements</b>\n{ok_n} done"
-                                       + (f", {fail_n} failed" if fail_n else "")))
+                                       + (f", {fail_n} failed" if fail_n else "")
+                                       + (f"\nStopped: {sin_hacer} not replaced" if sin_hacer else "")))
     finally:
         _set(replacing=None)
         try:
@@ -4684,6 +5430,15 @@ def _replace_one(item, notify_item=True):
     prog = _CopyProgress(total)
     moved_backup = False
     tmp = dest + ".sustituyendo"
+    # la ruta de la copia se calculó al preparar el lote: si entretanto ya hay
+    # algo ahí (otra sustitución), se busca otro nombre. En _Originales no se
+    # pisa nunca nada.
+    if backup:
+        base, ext = os.path.splitext(backup)
+        n = 1
+        while os.path.exists(backup):
+            backup = f"{base} ({n}){ext}"
+            n += 1
     try:
         if backup:
             os.makedirs(os.path.dirname(backup), exist_ok=True)
@@ -4728,12 +5483,14 @@ def _replace_one(item, notify_item=True):
         _update(conn, job["id"], message=f"error al sustituir: {err}"[:200])
         conn.close()
         if notify_item:
-            notify(_T(f"❌ <b>No se pudo sustituir</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}",
-                      f"❌ <b>Could not replace</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}"))
+            notify_event("replace", _T(
+                f"❌ <b>No se pudo sustituir</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}",
+                f"❌ <b>Could not replace</b>\n<i>{_tg(job['name'][:80])}</i>\n{_tg(err)}"))
         return False, err
 
     conn = db.connect()
     _update(conn, job["id"], replaced=1, replaced_at=time.time(),
+            backup_path=backup or None,     # dónde quedó la copia (para deshacer)
             message=("original sustituido (copia en " + ORIGINALS_NAME + ")") if backup
             else "original sustituido (original borrado)")
     conn.commit()
@@ -4754,6 +5511,21 @@ def _replace_one(item, notify_item=True):
     return True, None
 
 
+def job_has_backup(job):
+    """¿Se guardó copia del original al sustituir? True / False / None (no se
+    sabe: trabajos de antes de guardar la ruta)."""
+    if not job.get("replaced"):
+        return None
+    if job.get("backup_path"):
+        return True
+    msg = job.get("message") or ""
+    if "original borrado" in msg:
+        return False
+    if ORIGINALS_NAME in msg:
+        return True
+    return None
+
+
 def undo_replace(job_id):
     conn = db.connect()
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -4761,18 +5533,21 @@ def undo_replace(job_id):
         conn.close()
         return False, _T("ese trabajo no está sustituido", "that job is not replaced")
     job = dict(row)
-    if not keep_originals():
-        conn.close()
-        return False, _T("al sustituir se borró el original: no hay nada que restaurar",
-                     "the original was deleted on replace: nothing to restore")
     try:
         rel, src_rw = _swap_paths(job)
     except ValueError as e:
         conn.close()
         return False, str(e)
-    backup = os.path.join(LIBRARY_RW, ORIGINALS_NAME, rel)
+    # se decide por la copia de ESTE trabajo, no por cómo esté hoy «Guardar
+    # copia del original»: se podía haber sustituido con copia y desmarcarlo
+    # después (y no dejaba deshacer), o al revés. La ruta se guarda al
+    # sustituir; en trabajos anteriores se busca donde se dejaba siempre.
+    backup = job.get("backup_path") or os.path.join(LIBRARY_RW, ORIGINALS_NAME, rel)
     if not os.path.exists(backup):
         conn.close()
+        if job_has_backup(job) is False:
+            return False, _T("al sustituir se borró el original: no hay nada que restaurar",
+                             "the original was deleted on replace: nothing to restore")
         return False, _T("no encuentro la copia de seguridad", "cannot find the backup")
     # la conversión puede tener otra extensión que el original (mp4 → mkv): se
     # devuelve a SU ruta de salida, no a la del original, o el trabajo se queda
@@ -4804,7 +5579,8 @@ def undo_replace(job_id):
     except Exception as e:  # noqa: BLE001
         conn.close()
         return False, f"{type(e).__name__}: {e}"
-    _update(conn, job_id, replaced=0, replaced_at=None, message="sustitución deshecha")
+    _update(conn, job_id, replaced=0, replaced_at=None, backup_path=None,
+            message="sustitución deshecha")
     _media_refresh_async([rel])
     conn.commit()
     conn.close()
@@ -4934,20 +5710,28 @@ def touch_worker(name, host="", version="", job_id=None, reports_jobs=False, enc
         vivos = set()
     if vivos is not None:
         rows = [dict(r) for r in conn.execute(
-            "SELECT id, started, claimed_at FROM jobs WHERE status='running' AND worker = ?",
-            (name,))]
+            "SELECT * FROM jobs WHERE status='running' AND worker = ?"
+            " AND finish_rc IS NULL", (name,))]
         for r in rows:
-            if r["id"] in vivos:
+            if r["id"] in vivos or r["id"] in _closing:
                 continue
             # `started` se escribe con el primer reporte de progreso: hasta
             # entonces el reloj de referencia es el claim, no cero (que daría
             # «se reinició» en el acto).
             desde = r["started"] or r.get("claimed_at") or 0
             if time.time() - desde > 90:   # margen para arrancar
-                _update(conn, r["id"], status="error", finished=time.time(),
-                        message=f"la máquina {name} se reinició y ya no lo estaba convirtiendo")
-                notify_event("error", _T(f"❌ <b>Conversión perdida</b>\n<i>{_tg(name)}</i> se reinició a mitad de un trabajo.",
-                                         f"❌ <b>Conversion lost</b>\n<i>{name}</i> restarted mid-job."))
+                # vuelve a la cola para hacerse entero (antes quedaba en error)
+                sigue = _requeue_interrupted(conn, r, _T(
+                    f"la máquina {name} se reinició a mitad", f"machine {name} restarted mid-job"),
+                    count=True)
+                notify_event("error", _T(
+                    f"🔁 <b>Conversión interrumpida</b>\n<i>{_tg(name)}</i> se reinició a mitad de "
+                    f"<i>{_tg((r.get('name') or '')[:80])}</i>."
+                    + (" Vuelve a la cola." if sigue else " Ya van varias veces: queda en error."),
+                    f"🔁 <b>Conversion interrupted</b>\n<i>{_tg(name)}</i> restarted in the middle of "
+                    f"<i>{_tg((r.get('name') or '')[:80])}</i>."
+                    + (" Back to the queue." if sigue else " Several times now: left as failed.")),
+                    {"name": r.get("name"), "why": _T("máquina reiniciada", "machine restarted")})
         conn.commit()
     conn.close()
 
@@ -4966,7 +5750,8 @@ def workers_status():
     raw_slots = cfg.get("worker_slots") or ""
     out = [{"name": LOCAL_WORKER, "label": "Esta máquina", "host": "",
             "online": True, "current": cur.get(LOCAL_WORKER),
-            "running": n_running.get(LOCAL_WORKER, 0), "slots": 1,
+            "running": n_running.get(LOCAL_WORKER, 0),
+            "slots": worker_slots(LOCAL_WORKER, raw_slots), "slots_cap": SLOTS_MAX,
             "encoders": local_encoders()}]
     now = time.time()
     for w in rows:
@@ -4979,8 +5764,16 @@ def workers_status():
                     "online": (now - seen) < 120, "seen": seen,
                     "current": cur.get(w["name"]), "encoders": encs,
                     "running": n_running.get(w["name"], 0),
-                    "slots": worker_slots(w["name"], raw_slots)})
+                    "version": w.get("version") or "",
+                    # lo configurado y lo que ese agente puede de verdad
+                    "slots_set": worker_slots(w["name"], raw_slots),
+                    "slots_cap": worker_cap(w.get("version")),
+                    "slots": min(worker_slots(w["name"], raw_slots),
+                                 worker_cap(w.get("version")))})
     return out
+
+
+_claim_lock = threading.Lock()
 
 
 def claim(worker_name):
@@ -5006,31 +5799,32 @@ def claim(worker_name):
                 (worker_name,)).fetchone()[0]
             if ocupados >= huecos:
                 return None
-        job = _first_doable(conn, worker_name)       # antes del bloqueo: puede escribir motivos
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT * FROM jobs WHERE id = ? AND status = 'queued'",
-                           (job["id"],)).fetchone() if job else None
-        if not row:
-            conn.rollback()
-            return None
-        job = dict(row)
-        try:
-            cmd, out_path, note = _build_cmd(job)
-        except Exception as e:  # noqa: BLE001
-            _update(conn, job["id"], status="error", finished=time.time(),
-                    message=f"no se pudo preparar: {type(e).__name__}: {e}"[:200])
-            conn.commit()
-            return {"error": "error al preparar el trabajo"}
-        # `started` se deja vacío: el agente puede tardar (descargar presets,
-        # tareas de SSIM antes de arrancar) y contar desde el claim hincha los
-        # segundos → velocidades falsas. Lo pone el primer reporte de progreso,
-        # que es cuando HandBrake está convirtiendo de verdad.
-        _update(conn, job["id"], status="running", started=None,
-                claimed_at=time.time(), progress=0.0, out_path=out_path,
-                cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0,
-                pause_auto=0, pause_manual=0, pause_since=None, pid=None,
-                message=f"en marcha en {worker_name}")
-        conn.commit()
+        # las entregas van de una en una (como antes), pero con un candado
+        # propio: preparar el comando lee las pistas con ffprobe (segundos por
+        # NFS) y hacerlo con la base bloqueada para escritura dejaba en cola
+        # los reportes de progreso de todas las demás conversiones
+        with _claim_lock:
+            job = _first_doable(conn, worker_name)   # puede escribir motivos
+            if not job:
+                return None
+            try:
+                cmd, out_path, note = _build_cmd(job)
+            except Exception as e:  # noqa: BLE001
+                _update_if(conn, job["id"], "queued", status="error", finished=time.time(),
+                           message=f"no se pudo preparar: {type(e).__name__}: {e}"[:200])
+                return {"error": "error al preparar el trabajo"}
+            # `started` se deja vacío: el agente puede tardar (descargar presets,
+            # tareas de SSIM antes de arrancar) y contar desde el claim hincha los
+            # segundos → velocidades falsas. Lo pone el primer reporte de progreso,
+            # que es cuando HandBrake está convirtiendo de verdad.
+            # Solo si sigue en cola: si lo cancelaron mientras se preparaba, no se entrega.
+            if not _update_if(conn, job["id"], "queued", status="running", started=None,
+                              claimed_at=time.time(), progress=0.0, out_path=out_path,
+                              cmd=json.dumps(cmd), cancel_requested=0, pause_requested=0,
+                              pause_auto=0, pause_manual=0, pause_since=None, pid=None,
+                              finish_rc=None,
+                              message=f"en marcha en {worker_name}"):
+                return None
         return {"job_id": job["id"], "name": job["name"], "cmd": cmd,
                 "out_path": out_path, "note": note or "", "preset": job["preset"]}
     finally:
@@ -5038,7 +5832,14 @@ def claim(worker_name):
 
 
 def move_job(job_id, direction):
-    """Sube o baja un trabajo dentro de la cola de su máquina."""
+    """Sube o baja un trabajo un puesto en la cola, tal como se ve en la web.
+
+    La lista enseña los trabajos de todas las máquinas en un solo orden (cada
+    máquina coge los suyos siguiendo ese mismo orden). Antes se intercambiaba
+    con el vecino de la MISMA máquina y se renumeraban solo los de esa máquina:
+    con varias, el trabajo a veces no se movía a la vista, y el resto quedaba
+    barajado respecto a las demás.
+    """
     conn = db.connect()
     try:
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -5046,20 +5847,22 @@ def move_job(job_id, direction):
             return False, _T("no existe", "does not exist")
         if row["status"] != "queued":
             return False, _T("solo se puede mover lo que está en cola", "only queued jobs can be moved")
-        worker = row["worker"] or LOCAL_WORKER
         rows = [dict(r) for r in conn.execute(
-            "SELECT id FROM jobs WHERE status='queued' AND COALESCE(worker, ?) = ?"
-            " ORDER BY COALESCE(priority, id), id", (LOCAL_WORKER, worker))]
-        ids = [r["id"] for r in rows]
-        i = ids.index(job_id)
+            "SELECT id, COALESCE(kind, '') AS kind FROM jobs WHERE status='queued'"
+            " ORDER BY COALESCE(priority, id), id")]
+        # las pruebas de velocidad están en la cola pero no se ven: el vecino
+        # es el siguiente que SÍ se ve
+        visibles = [r["id"] for r in rows if r["kind"] != "bench"]
+        i = visibles.index(job_id)
         j = i - 1 if direction == "up" else i + 1
-        if j < 0 or j >= len(ids):
-            return False, "ya está en un extremo"
-        # se materializa el orden y se intercambian las dos posiciones
-        for k, jid in enumerate(ids):
-            conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (k * 10, jid))
-        conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (j * 10, job_id))
-        conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (i * 10, ids[j]))
+        if j < 0 or j >= len(visibles):
+            return False, _T("ya está en un extremo", "it is already at the end")
+        # se materializa el orden de toda la cola y se intercambian los dos
+        puesto = {r["id"]: k * 10 for k, r in enumerate(rows)}
+        vecino = visibles[j]
+        puesto[job_id], puesto[vecino] = puesto[vecino], puesto[job_id]
+        conn.executemany("UPDATE jobs SET priority = ? WHERE id = ?",
+                         [(p, jid) for jid, p in puesto.items()])
         conn.commit()
         return True, None
     finally:
@@ -5074,10 +5877,11 @@ def set_job_worker(job_id, worker):
         if not row:
             return False, _T("no existe", "does not exist")
         if row["status"] != "queued":
-            return False, "solo se puede cambiar mientras está en cola"
+            return False, _T("solo se puede cambiar mientras está en cola",
+                             "it can only be changed while queued")
         conocidas = {r["name"] for r in conn.execute("SELECT name FROM workers")} | {LOCAL_WORKER}
         if worker not in conocidas:
-            return False, "máquina desconocida"
+            return False, _T("máquina desconocida", "unknown machine")
         preset = conn.execute("SELECT preset_full FROM jobs WHERE id = ?", (job_id,)).fetchone()[0]
         problema = encoder_problem(worker, preset or "")
         if problema:
@@ -5201,48 +6005,164 @@ def _wait_for_output(path, timeout=150):
     return None
 
 
-def worker_finish(job_id, rc, log_text="", requeue=False):
-    conn = db.connect()
-    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
-    if not row:
-        conn.close()
-        return False, _T("no existe ese trabajo", "no such job")
-    job = dict(row)
-    if requeue and job.get("status") == "running":
-        # el agente se está parando (docker stop, actualización): lo ha cortado
-        # y vuelve a la cola para hacerse entero
-        _requeue_interrupted(conn, job, _T(f"{job.get('worker')} se paró",
-                                           f"{job.get('worker')} was stopped"))
-        conn.commit()
-        conn.close()
+# trabajos de agentes que se están cerrando ahora (verificar puede tardar
+# minutos por NFS): el agente reintenta la entrega y no puede cerrarse dos veces
+_closing = set()
+_closing_lock = threading.Lock()
+
+
+def worker_finish(job_id, rc, log_text="", requeue=False, wait=False):
+    """El agente entrega el resultado de un trabajo.
+
+    Se contesta enseguida y el cierre (esperar a ver la salida por NFS,
+    verificarla) va en un hilo: dentro de la petición podían ser minutos, el
+    agente se quedaba esperando con el hueco ocupado y, si se cansaba, el
+    trabajo acababa marcado como perdido aunque estuviera bien. Lo entregado
+    se apunta en la fila (finish_rc) para retomarlo si la app se reinicia a
+    mitad. `wait=True` lo cierra antes de volver (pruebas).
+    """
+    with _closing_lock:
+        if job_id in _closing:
+            return True, None            # ya se está cerrando: entregado
+        _closing.add(job_id)
+    suelta = True
+    try:
+        conn = db.connect()
+        try:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if not row:
+                return False, _T("no existe ese trabajo", "no such job")
+            job = dict(row)
+            if job.get("status") != "running":
+                # entrega repetida (el agente no vio la respuesta de la primera) o
+                # un trabajo que ya se reencoló o canceló: nada que cerrar
+                return True, None
+            if requeue:
+                # el agente se está parando (docker stop, actualización): lo ha
+                # cortado y vuelve a la cola para hacerse entero
+                _requeue_interrupted(conn, job, _T(f"{job.get('worker')} se paró",
+                                                   f"{job.get('worker')} was stopped"))
+                conn.commit()
+                return True, None
+            logs = [ln for ln in (log_text or "").splitlines() if ln.strip()][-25:]
+            campos = {"finish_rc": int(rc) if rc is not None else -1, "log": "\n".join(logs)}
+            if rc == 0 and not job.get("cancel_requested"):
+                campos.update(progress=100.0, eta=0,
+                              message="comprobando la conversión…")
+            _update(conn, job_id, **campos)
+        finally:
+            conn.close()
+        # el instante de cierre es AHORA (el agente acaba de terminar); esperar a
+        # ver la salida por NFS puede tardar minutos y eso hinchaba los segundos
+        fin = time.time()
+        if wait:
+            _finish_close(job_id, fin)
+        else:
+            suelta = False               # lo suelta el hilo al acabar
+            threading.Thread(target=_finish_close, args=(job_id, fin), daemon=True,
+                             name="cierre-%s" % job_id).start()
         return True, None
-    logs = [ln for ln in (log_text or "").splitlines() if ln.strip()][-25:]
-    canceled = bool(job.get("cancel_requested"))
-    # el instante de cierre es AHORA (el agente acaba de terminar); esperar a
-    # ver la salida por NFS puede tardar minutos y eso hinchaba los segundos
-    fin = time.time()
-    if not canceled and rc == 0:
-        _wait_for_output(job.get("out_path"))
-    # tiempo en pausa: el agente no lo cuenta, lo acumula el servidor
-    _close_job(conn, job, rc, job.get("out_path"), "", logs, canceled,
-               bool(job.get("requeue_after_jf")), _sum_paused(job), finished=fin)
-    conn.close()
-    return True, None
+    finally:
+        if suelta:
+            with _closing_lock:
+                _closing.discard(job_id)
 
 
-def _reap_stale(max_age=180):
-    """Trabajos en máquinas que dejaron de dar señales: a error, no colgados."""
+def _finish_close(job_id, fin=None):
+    """Cierra un trabajo ya entregado por su agente (ver worker_finish)."""
+    try:
+        conn = db.connect()
+        try:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if not row or row["status"] != "running" or row["finish_rc"] is None:
+                return
+            job = dict(row)
+            rc = job["finish_rc"]
+            logs = [ln for ln in (job.get("log") or "").splitlines() if ln.strip()]
+            canceled = bool(job.get("cancel_requested"))
+            if not canceled and rc == 0:
+                _wait_for_output(job.get("out_path"))
+            # tiempo en pausa: el agente no lo cuenta, lo acumula el servidor
+            # (_close_job cierra la conexión que recibe)
+            _close_job(conn, job, rc, job.get("out_path"), "", logs, canceled,
+                       bool(job.get("requeue_after_jf")), _sum_paused(job),
+                       finished=fin or time.time())
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception as e:  # noqa: BLE001
+        try:
+            conn = db.connect()
+            _update_if(conn, job_id, "running", status="error", finished=time.time(),
+                       message=f"no se pudo cerrar: {type(e).__name__}: {e}"[:250])
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        try:
+            conn = db.connect()
+            _update(conn, job_id, finish_rc=None)
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        with _closing_lock:
+            _closing.discard(job_id)
+
+
+def _resume_closings():
+    """Al arrancar: lo que un agente entregó y no se llegó a cerrar (la app se
+    reinició mientras se verificaba) se cierra ahora. Sin esto quedaba como
+    «convirtiendo» sin nadie que lo llevara y acababa reencolado y convertido
+    otra vez."""
+    try:
+        conn = db.connect()
+        try:
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM jobs WHERE status = 'running' AND finish_rc IS NOT NULL")]
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return []
+    for jid in ids:
+        with _closing_lock:
+            if jid in _closing:
+                continue
+            _closing.add(jid)
+        threading.Thread(target=_finish_close, args=(jid,), daemon=True,
+                         name="cierre-%s" % jid).start()
+    return ids
+
+
+_BOOT = time.time()
+
+
+def _reap_stale(max_age=180, now=None):
+    """Trabajos en máquinas que dejaron de dar señales: vuelven a la cola
+    (antes quedaban en error) para hacerse enteros cuando la máquina vuelva.
+
+    Recién arrancado el servidor no se da a nadie por muerto: si estuvo caído
+    más de `max_age` (una actualización larga, un reinicio del NAS), el último
+    latido de todos los agentes es de antes de la caída aunque sigan
+    convirtiendo, y se les mataba el trabajo al volver.
+    """
+    now = now or time.time()
+    if now - _BOOT < max_age + 60:
+        return
     try:
         conn = db.connect()
         rows = [dict(r) for r in conn.execute(
-            "SELECT j.id, j.worker, w.last_seen FROM jobs j"
+            "SELECT j.*, w.last_seen AS w_seen FROM jobs j"
             " LEFT JOIN workers w ON w.name = j.worker"
-            " WHERE j.status='running' AND j.worker IS NOT NULL AND j.worker != ?",
+            " WHERE j.status='running' AND j.worker IS NOT NULL AND j.worker != ?"
+            " AND j.finish_rc IS NULL",
             (LOCAL_WORKER,))]
         for job in rows:
-            if time.time() - (job.get("last_seen") or 0) > max_age:
-                _update(conn, job["id"], status="error", finished=time.time(),
-                        message=f"la máquina {job['worker']} dejó de responder")
+            if now - (job.get("w_seen") or 0) > max_age:
+                _requeue_interrupted(conn, job, _T(
+                    f"la máquina {job['worker']} dejó de responder",
+                    f"machine {job['worker']} stopped responding"), count=True)
         conn.commit()
         conn.close()
     except Exception:  # noqa: BLE001

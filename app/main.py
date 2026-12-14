@@ -299,7 +299,7 @@ def browse(
             d["folder"] = d["dir"][len(base) + 1:] if len(d["dir"]) > len(base) else ""
             files.append(d)
 
-        crumbs = [{"name": "Biblioteca", "path": ""}]
+        crumbs = [{"name": jobs._T("Biblioteca", "Library"), "path": ""}]
         acc = []
         for part in ([p for p in rel.split("/") if p] if rel else []):
             acc.append(part)
@@ -480,10 +480,16 @@ def settings_put(body: SettingsIn):
         values.update({"auth_pass": "", "auth_enabled": False})
     elif pw:
         values.update(auth.set_password(user if user is not None else settings.get("auth_user"), pw))
-    elif user is not None and str(user).strip() != (settings.get("auth_user") or ""):
-        # cambia el usuario: el hash viejo deja de valer
-        values.update({"auth_pass": "", "auth_enabled": False})
-    data = settings.update(values)
+    elif user is not None and str(user).strip() != (settings.get("auth_user") or "") \
+            and settings.get("auth_pass"):
+        # la contraseña guardada va atada al usuario: sin reescribirla no se
+        # puede cambiar el nombre. Antes esto borraba la contraseña y apagaba
+        # el acceso sin decir nada, con un «Ajustes guardados».
+        raise HTTPException(400, jobs._T(
+            "para cambiar el usuario hay que escribir también la contraseña (la guardada va unida al nombre)",
+            "to change the user you must also type the password (the saved one is tied to the name)"))
+    notas = []
+    data = settings.update(values, notas)
     data["jellyfin_key"] = ""
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
     data["plex_token"] = ""
@@ -495,17 +501,31 @@ def settings_put(body: SettingsIn):
     data["auth_secret"] = ""
     bot.start()                     # por si se acaba de poner el token del bot
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
-    return {"settings": data}
+    # lo que se descartó o se ajustó, en el idioma de la web
+    return {"settings": data,
+            "notes": [{"key": n["key"], "text": jobs._T(n["es"], n["en"])} for n in notas]}
 
 
 @app.get("/api/presets")
 def presets():
     data = jobs.load_presets()
+    elegido = (settings.get("default_preset") or "").strip()
     return {
         "presets": data,
-        "default": next((p["full"] for p in data if p["mine"]), None)
+        # el de Ajustes → Conversión si sigue existiendo; si no, el primero propio
+        "default": next((p["full"] for p in data if p["full"] == elegido), None)
+        or next((p["full"] for p in data if p["mine"]), None)
         or next((p["full"] for p in data), None),
     }
+
+
+@app.get("/api/worker/presets")
+def worker_presets():
+    """Los perfiles para los agentes, bajo su propia ruta: con «pedir usuario
+    y contraseña» activado, /api/presets/file exige sesión y los agentes (que
+    no tienen navegador) se quedaban sin perfiles y fallaba toda su cola."""
+    return FileResponse(jobs.presets_path(), media_type="application/json",
+                        filename="presets.json")
 
 
 @app.get("/api/presets/file")
@@ -533,7 +553,9 @@ def presets_import(body: PresetImport):
 
 @app.post("/api/presets/import/clear")
 def presets_import_clear():
-    jobs.clear_imported()
+    ok, err = jobs.clear_imported()
+    if not ok:
+        raise HTTPException(409, err)
     return {"ok": True}
 
 
@@ -604,14 +626,15 @@ def presets_stats_clear(body: PresetStats):
 
 
 @app.get("/api/jobs")
-def job_list(filter: str = "", limit: int = 200):
+def job_list(filter: str = "", limit: int = 200, logs: str = ""):
     """Cola por páginas: la web pide más al deslizar. `counts` cuenta todos los
     trabajos de cada filtro (no solo los devueltos) y `total`, los del filtro."""
     if filter not in jobs.JOB_FILTERS:
         filter = ""
     limit = max(1, min(limit, 5000))
     counts = jobs.job_counts()
-    return {"jobs": jobs.list_jobs(limit, filter), "system": jobs.status(),
+    abiertos = {int(x) for x in logs.split(",") if x.strip().isdigit()}
+    return {"jobs": jobs.list_jobs(limit, filter, logs=abiertos), "system": jobs.status(),
             "counts": counts, "total": counts[filter], "filter": filter, "limit": limit}
 
 
@@ -763,9 +786,42 @@ def job_bulk_replace(body: BulkIds):
                 "keep_originals": jobs.keep_originals()}
     started, errors = jobs.replace_many(body.ids)
     if not started:
-        detail = errors[0]["error"] if errors else "no se pudo sustituir"
+        detail = errors[0]["error"] if errors else jobs._T("no se pudo sustituir", "could not replace")
         raise HTTPException(409, detail)
     return {"started": started, "errors": errors}
+
+
+class SelectionIn(BaseModel):
+    filter: str | None = None
+    ids: list[int] | None = None
+
+
+@app.post("/api/jobs/selection")
+def job_selection(body: SelectionIn):
+    """Resumen de todos los trabajos de un filtro (o de unos ids): para que
+    «Seleccionar todo» marque todos, no solo los cargados, y la barra sepa qué
+    acciones admite cada uno."""
+    filt = body.filter if body.filter in jobs.JOB_FILTERS else ""
+    return {"jobs": jobs.job_briefs(filt, body.ids)}
+
+
+class BulkAction(BaseModel):
+    action: str
+    ids: list[int]
+    worker: str | None = None
+
+
+@app.post("/api/jobs/bulk")
+def job_bulk(body: BulkAction):
+    """Cancelar, reintentar, pausar, reanudar, analizar calidad, deshacer la
+    sustitución o cambiar de máquina, para muchos a la vez."""
+    if not body.ids:
+        raise HTTPException(400, jobs._T("sin trabajos seleccionados", "no jobs selected"))
+    try:
+        hechos, errores = jobs.bulk_action(body.action, body.ids, body.worker)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"done": hechos, "errors": errores}
 
 
 @app.post("/api/jobs/bulk-delete")
@@ -783,7 +839,7 @@ def job_bulk_delete(body: BulkIds):
 @app.get("/api/pending")
 def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending",
             include_done: bool = False, target: str = "av1", preset: str = "",
-            worker: str = ""):
+            worker: str = "", folders: int = 60):
     rel = _rel_path(path)
     base = _abs(rel)
     sel = [c for c in (codecs or "").split(",") if c]
@@ -808,6 +864,19 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
             f" FROM files WHERE {' AND '.join(where)}",
             params,
         ).fetchall()
+        # lo que ya está en cola (o convirtiendo) y lo ya convertido que espera
+        # a que lo sustituyas no está «pendiente»: antes se contaba otra vez, y
+        # los totales no bajaban hasta sustituir
+        en_cola, convertidos = set(), set()
+        for j in conn.execute(
+                "SELECT path, status FROM jobs WHERE COALESCE(kind, '') != 'bench'"
+                " AND (status IN ('queued', 'running')"
+                "      OR (status = 'done' AND COALESCE(replaced, 0) = 0))"):
+            (en_cola if j["status"] != "done" else convertidos).add(j["path"])
+        convertidos -= en_cola
+        n_cola = sum(1 for r in rows if r["path"] in en_cola)
+        n_conv = sum(1 for r in rows if r["path"] in convertidos)
+        rows = [r for r in rows if r["path"] not in en_cola and r["path"] not in convertidos]
         est = jobs.estimates(conn, target, preset, worker or None)
         thr_cache = {}
 
@@ -889,8 +958,14 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
     _kwh = jobs.price_kwh()
     _watts = jobs.watts_map().get(worker or jobs.LOCAL_WORKER)
 
+    # con varias conversiones a la vez en esa máquina, el reloj es la suma de
+    # lo que tarda cada una entre las que van en paralelo
+    _slots = jobs.worker_slots(worker or jobs.LOCAL_WORKER)
+
     def enrich(d):
-        d["hours"] = round(d["sec"] / 3600, 1) if d.get("sec_known") and d.get("sec") else None
+        a_la_vez = max(1, min(_slots, d.get("count") or 1))
+        d["hours"] = (round(d["sec"] / 3600 / a_la_vez, 1)
+                      if d.get("sec_known") and d.get("sec") else None)
         # ahorro: se suma lo que está medido y se dice cuántos ficheros quedan
         # fuera. Antes, un solo codec sin ratio (p. ej. mpeg4) dejaba la carpeta
         # y el total en «sin datos» aunque el resto sí estuviera medido.
@@ -923,7 +998,12 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
                          "sec": tot_sec, "sec_known": tot_sec_known,
                          "saving": tot_saving, "known": tot_n - unknown}),
         "by_codec": [enrich(c) for c in sorted(by_codec.values(), key=lambda x: -x["size"])],
-        "by_folder": [enrich(f) for f in sorted(by_folder.values(), key=lambda x: -x["size"])][:60],
+        "by_folder": [enrich(f) for f in sorted(by_folder.values(), key=lambda x: -x["size"])][:max(1, min(folders, 5000))],
+        "folders_total": len(by_folder),
+        # lo que no se cuenta por estar ya en marcha o hecho, y los huecos de la máquina
+        "in_queue": n_cola,
+        "converted": n_conv,
+        "slots": _slots,
         "estimate": est,
         "labels": CODEC_LABELS,
     }
@@ -950,6 +1030,21 @@ def benchmark(req: BenchIn):
         raise HTTPException(502, jobs._T(f"no se pudo preparar el vídeo de prueba: {e}",
                                          f"could not prepare the test video: {e}")) from e
     return {"started": True, "job_ids": ids}
+
+
+class BenchCancel(BaseModel):
+    worker: str = ""
+
+
+@app.post("/api/benchmark/cancel")
+def benchmark_cancel(req: BenchCancel):
+    return {"canceled": jobs.cancel_benchmark(req.worker)}
+
+
+@app.post("/api/jobs/replace/stop")
+def job_replace_stop():
+    """Para el lote de sustitución (o de deshacer) al terminar el fichero en curso."""
+    return {"ok": jobs.stop_replace()}
 
 
 @app.get("/api/benchmark/status")
@@ -1010,23 +1105,18 @@ def scan(force: bool = False):
 
 
 @app.get("/api/export")
-def export(path: str = "", codecs: str = "", q: str = ""):
+def export(path: str = "", codecs: str = "", q: str = "", recursive: bool = True):
+    """CSV de lo que enseña la tabla: con «Ficheros de subcarpetas» desmarcado,
+    solo esta carpeta (antes exportaba siempre el subárbol entero). Sin el
+    parámetro, como siempre."""
     rel = _rel_path(path)
     base = _abs(rel)
     sel = [c for c in (codecs or "").split(",") if c]
-    where = ["path LIKE ? ESCAPE '\\'"]
-    params = [_esc(base) + "/%"]
-    clause, cparams = _codec_clause(sel)
-    if clause:
-        where.append(clause)
-        params.extend(cparams)
-    if q:
-        where.append("name LIKE ? ESCAPE '\\'")
-        params.append("%" + _esc(q) + "%")
+    wsql, params = _files_where(base, sel, q, recursive)
 
     conn = db.connect()
     rows = conn.execute(
-        f"SELECT * FROM files WHERE {' AND '.join(where)} ORDER BY dir, name", params
+        f"SELECT * FROM files WHERE {wsql} ORDER BY dir, name", params
     ).fetchall()
     conn.close()
 

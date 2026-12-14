@@ -32,4 +32,9 @@ os.environ.update({
     "JELLYFIN_API_KEY": "",
     "SCAN_ON_START": "0",
     "CF_NO_WORKER": "1",        # las pruebas no lanzan HandBrake
+    # todo lo que la app escribe va a la carpeta temporal: en la CI no hay
+    # /data (y no se es root), así que una prueba que escribiera ahí pasaba en
+    # un contenedor y fallaba en GitHub
+    "LOGS_DIR": os.path.join(D, "logs"),
+    "STOP_FLAG": os.path.join(D, "stop-app"),
 })
