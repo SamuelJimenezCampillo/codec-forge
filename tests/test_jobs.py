@@ -814,6 +814,86 @@ class TestPrevisualizarPistas(Base):
         self.assertIn("NO tendrá audio", item["warnings"][0])
         self.assertEqual(jobs.list_jobs(), [])             # no se ha encolado nada
 
+    def test_comprueba_todos_y_agrupa_los_que_salen_igual(self):
+        # antes solo se miraban los 10 primeros: el 25 podía quedarse sin audio
+        rutas = [self.write(os.path.join(LIB, "Peliculas", f"m{i:02d}.mkv"), b"A")
+                 for i in range(25)]
+        for r in rutas:
+            self.addCleanup(os.remove, r)
+        sin_es = [{"n": 1, "lang": "eng", "channels": 2, "codec": "aac", "br": 128}]
+
+        def pistas(path):
+            return sin_es if path.endswith("m24.mkv") else self.AUDIO
+        antes = settings.get("audio_fallback")
+        self.addCleanup(settings.update, {"audio_fallback": antes})
+        settings.update({"audio_langs": "", "audio_fallback": "none"})
+        with mock.patch.object(jobs, "_preset_audio_cfg",
+                               return_value=self.perfil(audio_behavior="none")), \
+             mock.patch.object(jobs, "_audio_tracks", side_effect=pistas), \
+             mock.patch.object(jobs, "_sub_tracks", return_value=[]):
+            pv = jobs.preview_many(rutas, PRESET)
+        self.assertEqual(len(pv["items"]), 25)
+        self.assertEqual(pv["unchecked"], 0)
+        claves = {}
+        for it in pv["items"]:
+            claves.setdefault(it["key"], []).append(it["name"])
+        self.assertEqual(len(claves), 2)
+        raro = [v for v in claves.values() if len(v) == 1][0]
+        self.assertEqual(raro, ["m24.mkv"])
+        it = next(i for i in pv["items"] if i["name"] == "m24.mkv")
+        self.assertEqual(it["audio_out"], [])
+
+    def test_la_clave_no_depende_del_fichero(self):
+        a = {"name": "a.mkv", "audio_in": 3, "subs_in": 1,
+             "audio_out": [{"lang": "spa", "codec": "ac3", "channels": 6, "how": "copia ac3"}],
+             "subs_out": [{"lang": "spa", "codec": "subrip", "how": "copia"}], "warnings": []}
+        b = dict(a, name="b.mkv", audio_in=2, subs_in=4)
+        self.assertEqual(jobs.preview_key(a), jobs.preview_key(b))
+        recodifica = [{"lang": "spa", "codec": "dts", "channels": 6, "how": "opus"}]
+        self.assertEqual(jobs.preview_key(dict(a, audio_out=recodifica)),
+                         jobs.preview_key(dict(b, audio_out=[dict(recodifica[0], codec="ac3")])))
+        c = dict(a, subs_out=[])
+        self.assertNotEqual(jobs.preview_key(a), jobs.preview_key(c))
+
+    def test_pasado_el_maximo_por_peticion_lo_dice(self):
+        rutas = [self.write(os.path.join(LIB, "Peliculas", f"n{i}.mkv"), b"A") for i in range(5)]
+        for r in rutas:
+            self.addCleanup(os.remove, r)
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=self.perfil()), \
+             mock.patch.object(jobs, "_audio_tracks", return_value=self.AUDIO), \
+             mock.patch.object(jobs, "_sub_tracks", return_value=[]):
+            pv = jobs.preview_many(rutas, PRESET, limit=3)
+        self.assertEqual((len(pv["items"]), pv["unchecked"]), (3, 2))
+
+    def test_los_mensajes_salen_en_el_idioma_de_la_peticion(self):
+        # los hilos heredan el idioma del navegador (contextvar)
+        self.addCleanup(settings.update, {"lang": settings.get("lang")})
+        settings.update({"lang": ""})
+        path = self.write(os.path.join(LIB, "Peliculas", "a.mkv"), b"A")
+        jobs.set_request_lang("en-US")
+        try:
+            with mock.patch.object(jobs, "_preset_audio_cfg", return_value=self.perfil(audio_list=[])), \
+                 mock.patch.object(jobs, "_audio_tracks", return_value=self.AUDIO), \
+                 mock.patch.object(jobs, "_sub_tracks", return_value=[]):
+                pv = jobs.preview_many([path], PRESET)
+        finally:
+            jobs.set_request_lang("")
+        self.assertIn("NO audio", pv["items"][0]["warnings"][0])
+
+    def test_lectura_de_pistas_en_cache_hasta_que_cambia_el_fichero(self):
+        path = self.write(os.path.join(LIB, "Peliculas", "c.mkv"), b"A")
+        self.addCleanup(os.remove, path)
+        lect = mock.Mock(return_value=[{"n": 1, "lang": "spa"}])
+        jobs._TRACKS_CACHE.clear()
+        self.assertEqual(jobs._tracks_cached("a", path, lect), [{"n": 1, "lang": "spa"}])
+        jobs._tracks_cached("a", path, lect)[0]["lang"] = "xxx"   # una copia: no ensucia
+        self.assertEqual(jobs._tracks_cached("a", path, lect)[0]["lang"], "spa")
+        self.assertEqual(lect.call_count, 1)
+        with open(path, "ab") as f:
+            f.write(b"B")
+        jobs._tracks_cached("a", path, lect)
+        self.assertEqual(lect.call_count, 2)
+
 
 class TestPlex(Base):
     """Plex se vigila igual que Jellyfin: solo cuenta la transcodificación real."""

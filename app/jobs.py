@@ -1808,11 +1808,42 @@ def _audio_bitrate_estimate(path, idx, packets=600):
     return int(size * 8 / dur / 1000)
 
 
+# Lecturas de pistas recientes, por (ruta, mtime, tamaño): la previsualización
+# y _audio_plan leen el mismo fichero varias veces seguidas (y con 1000 ficheros
+# marcados, ffprobe es lo que más tarda). Si el fichero cambia, cambia la clave.
+_TRACKS_CACHE = {}
+_TRACKS_LOCK = threading.Lock()
+_TRACKS_MAX = 5000
+
+
+def _tracks_cached(kind, path, read):
+    try:
+        st = os.stat(path)
+        key = (kind, path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return read(path)
+    with _TRACKS_LOCK:
+        hit = _TRACKS_CACHE.get(key)
+    if hit is not None:
+        return copy.deepcopy(hit)
+    val = read(path)
+    if val is not None:
+        with _TRACKS_LOCK:
+            if len(_TRACKS_CACHE) >= _TRACKS_MAX:
+                _TRACKS_CACHE.clear()
+            _TRACKS_CACHE[key] = copy.deepcopy(val)
+    return val
+
+
 def _audio_tracks(path):
     """Pistas de audio en orden: n (1-based), idioma, canales, códec y kbps.
 
     Devuelve None si ffprobe no pudo leer el fichero.
     """
+    return _tracks_cached("a", path, _read_audio_tracks)
+
+
+def _read_audio_tracks(path):
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "a",
@@ -1953,6 +1984,10 @@ _BITMAP_SUBS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
 
 def _sub_tracks(path):
     """Pistas de subtítulos en orden: n, idioma, códec y si son forzadas. None si falla."""
+    return _tracks_cached("s", path, _read_sub_tracks)
+
+
+def _read_sub_tracks(path):
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "s",
@@ -2115,23 +2150,48 @@ def preview_tracks(path, preset_full):
     return res
 
 
-def preview_many(paths, preset_full, limit=10, worker=None):
-    """Previsualización de varios ficheros (los primeros `limit`: ffprobe no es gratis)."""
-    out = []
+PREVIEW_MAX = 200        # ficheros por petición: la web los pide por tandas
+PREVIEW_THREADS = 6      # ffprobe en paralelo (casi todo es esperar al disco)
+
+
+def preview_key(item):
+    """Lo que sale de un fichero, sin lo que es propio de él (nombre, pistas de
+    entrada): ficheros con la misma clave salen igual y se enseñan juntos."""
+    # sin el códec de entrada: «ac3 → opus» y «aac → opus» salen igual (y si
+    # se copia, `how` ya dice cuál: «copia ac3»)
+    audio = ["%s%s → %s" % (a["lang"],
+                            " %dch" % a["channels"] if a.get("channels") not in (None, 0, 2) else "",
+                            a["how"]) for a in item.get("audio_out") or []]
+    subs = ["%s (%s)" % (t["lang"], t["how"]) if t["how"] != "copia" else t["lang"]
+            for t in item.get("subs_out") or []]
+    return json.dumps([audio, subs, item.get("warnings") or []], ensure_ascii=False)
+
+
+def preview_many(paths, preset_full, limit=PREVIEW_MAX, worker=None):
+    """Previsualización de varios ficheros, en paralelo. Cada uno lleva `key`
+    (ver preview_key) para agruparlos por resultado; si pasan de `limit`, el
+    resto sale en `unchecked` y la web los pide en otra tanda."""
+    from concurrent.futures import ThreadPoolExecutor
+
     problema = encoder_problem(worker or LOCAL_WORKER, preset_full)
-    for path in paths[:limit]:
-        path = library_path(path)
-        if not path:
-            continue
+    if not _preset_audio_cfg(preset_full):
+        raise ValueError(_T("perfil desconocido", "unknown profile"))
+    rutas = [r for r in (library_path(p) for p in paths[:limit]) if r]
+
+    def uno(path):
         item = {"path": path, "name": os.path.basename(path)}
         try:
             item.update(preview_tracks(path, preset_full))
-        except ValueError:
-            raise
         except Exception as e:  # noqa: BLE001
             item.update(audio_in=0, audio_out=[], subs_in=0, subs_out=[], note="",
                         warnings=[f"{type(e).__name__}: {e}"[:200]])
-        out.append(item)
+        item["key"] = preview_key(item)
+        return item
+
+    # cada hilo con el contexto de la petición (idioma de los mensajes)
+    ctx = contextvars.copy_context()
+    with ThreadPoolExecutor(max_workers=PREVIEW_THREADS) as pool:
+        out = list(pool.map(lambda r: ctx.copy().run(uno, r), rutas))
     return {"items": out, "unchecked": max(0, len(paths) - limit), "machine_problem": problema}
 
 
