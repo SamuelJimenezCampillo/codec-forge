@@ -26,6 +26,7 @@ const state = {
   logOpen: new Set(),
   checksOpen: new Set(),
   jobSel: new Set(),
+  jobFilter: localStorage.getItem("jobFilter") || "",   // filtro de la cola por estado
   view: "lib",
   jobs: [],
   system: {},
@@ -859,17 +860,68 @@ function removeConfirmText(jobs, pv) {
   return partes.join("\n\n");
 }
 
+/* ---------- filtros de la cola, como los chips de códec de Biblioteca ---------- */
+const JOB_FILTERS = [
+  { key: "", dot: "#4f9cf9", es: "Todos", en: "All", test: () => true },
+  { key: "running", dot: "#4f9cf9", es: "Convirtiendo", en: "Converting", test: (j) => j.status === "running" },
+  { key: "queued", dot: "#8a94a6", es: "En cola", en: "Queued", test: (j) => j.status === "queued" },
+  { key: "done", dot: "#3fb950", es: "Terminados", en: "Done", test: (j) => j.status === "done" },
+  // terminados cuya verificación no salió bien del todo (el «⚠ revisar»)
+  { key: "review", dot: "#d29922", es: "A revisar", en: "To check", test: (j) => j.status === "done" && j.verify_ok !== 1 },
+  { key: "error", dot: "#f85149", es: "Con error", en: "Failed", test: (j) => j.status === "error" },
+  { key: "canceled", dot: "#6e7681", es: "Cancelados", en: "Canceled", test: (j) => j.status === "canceled" },
+];
+
+function jobFilterDef() {
+  return JOB_FILTERS.find((f) => f.key === state.jobFilter) || JOB_FILTERS[0];
+}
+
+// trabajos que se ven con el filtro puesto (la selección y «seleccionar
+// todo» van solo sobre estos, para no tocar nada que no esté a la vista)
+function visibleJobs() {
+  const f = jobFilterDef();
+  return state.jobs.filter(f.test);
+}
+
+function renderJobChips() {
+  const el = $("#jobchips");
+  el.hidden = state.jobs.length === 0;
+  if (el.hidden) return;
+  const cur = jobFilterDef().key;
+  el.innerHTML = JOB_FILTERS.map((f) => {
+    const n = state.jobs.filter(f.test).length;
+    // los vacíos no estorban, salvo el que está puesto (para poder quitarlo)
+    if (f.key && !n && f.key !== cur) return "";
+    return `<div class="chip ${f.key ? "" : "chip-all"} ${f.key === cur ? "on" : ""}" data-jf="${f.key}">
+      <span class="dot" style="background:${f.dot}"></span>${L(f.es, f.en)} <b>${n}</b></div>`;
+  }).join("");
+}
+
+$("#jobchips").addEventListener("click", (e) => {
+  const c = e.target.closest(".chip");
+  if (!c) return;
+  // pulsar el que ya está puesto lo quita (como en Biblioteca)
+  state.jobFilter = c.dataset.jf && c.dataset.jf !== state.jobFilter ? c.dataset.jf : "";
+  localStorage.setItem("jobFilter", state.jobFilter);
+  renderJobs();
+});
+
 function renderJobs() {
   syncQueueSticky();
   const box = $("#jobs");
-  const jobs = state.jobs;
+  const jobs = visibleJobs();
+  renderJobChips();
   $("#jobsempty").hidden = jobs.length > 0;
+  $("#jobsempty").textContent = state.jobs.length && !jobs.length
+    ? L("Ningún trabajo con este filtro.", "No jobs match this filter.")
+    : t("queue.empty");
   $("#joball").hidden = jobs.length === 0;
-  const act = jobs.filter((j) => j.status === "running" || j.status === "queued").length;
+  const act = state.jobs.filter((j) => j.status === "running" || j.status === "queued").length;
   $("#queuecount").textContent = act;
   $("#queuecount").classList.toggle("hot", act > 0);
 
-  // limpia selecciones de trabajos que ya no están en la lista
+  // limpia selecciones de trabajos que ya no están en la lista (o que el
+  // filtro ha dejado fuera de la vista)
   const alive = new Set(jobs.map((j) => j.id));
   [...state.jobSel].forEach((id) => { if (!alive.has(id)) state.jobSel.delete(id); });
 
@@ -1171,7 +1223,8 @@ function renderJobs() {
       const id = Number(cb.dataset.id);
       if (cb.checked) state.jobSel.add(id); else state.jobSel.delete(id);
       renderJobSelBar(rep);
-      $("#jobselectall").checked = state.jobs.length > 0 && state.jobs.every((j) => state.jobSel.has(j.id));
+      const vis = visibleJobs();
+      $("#jobselectall").checked = vis.length > 0 && vis.every((j) => state.jobSel.has(j.id));
     });
   });
 }
@@ -1228,7 +1281,7 @@ function renderJobSelBar(rep) {
 }
 
 $("#jobselectall").addEventListener("change", (e) => {
-  if (e.target.checked) state.jobs.forEach((j) => state.jobSel.add(j.id));
+  if (e.target.checked) visibleJobs().forEach((j) => state.jobSel.add(j.id));
   else state.jobSel.clear();
   renderJobs();
 });

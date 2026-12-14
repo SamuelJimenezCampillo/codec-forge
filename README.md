@@ -471,9 +471,12 @@ cola conservan el comando con el que se crearon.
 
 ## Conversión a AV1 / H.265 con HandBrake <a id="conversion-av1-h265"></a>
 
-En la tabla, marca ficheros con el checkbox (o "seleccionar los visibles" en la
-cabecera), elige un perfil en la barra inferior y pulsa **Convertir**. Los
-trabajos van a la pestaña **Cola**, que muestra progreso, fps, ETA y log.
+En la tabla, marca ficheros con el checkbox (o todos los de la vista con la
+casilla de la cabecera), elige un perfil en la barra inferior y pulsa
+**Convertir**. Los trabajos van a la pestaña **Cola**, que muestra progreso, fps,
+ETA y log. Arriba tiene filtros por estado, como los de códec de Biblioteca:
+convirtiendo, en cola, terminados, a revisar (terminados con la verificación
+en ⚠), con error y cancelados. El filtro se recuerda.
 
 - Perfiles: se leen de `presets.json` de la GUI de HandBrake (todos los built-in
   + los tuyos, "Mis perfiles" primero). Se ejecutan con el mismo `HandBrakeCLI
@@ -627,7 +630,8 @@ desactivar con la casilla o con `MEDIA_REFRESH=0`.
 En la cola, cada tarjeta tiene una casilla. Al marcar una o varias aparece la
 barra de selección con **Sustituir N originales** y **Quitar N de la cola**.
 Arriba de la lista hay un **Seleccionar todo** alineado con esas casillas, que
-marca o desmarca todas de una vez.
+marca o desmarca todas de una vez (solo las que deja ver el filtro: con «Con
+error» puesto, se quitan de golpe todas las fallidas sin tocar el resto).
 
 - **Sustituir en lote** hace primero una comprobación no destructiva: muestra
   la lista exacta de ficheros que se sustituirían (y los que se omiten y por
