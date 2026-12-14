@@ -2054,6 +2054,15 @@ function renderSettings() {
         <label for="setworkers">${L("Hilos de ffprobe al escanear", "ffprobe workers when scanning")}</label>
         <div><input id="setworkers" type="number" min="1" max="16" value="${Number(st.scan_workers ?? 6)}"></div>
       </div>
+      <div class="setrow">
+        <label for="setscanskip">${L("Carpetas que no se escanean", "Folders not scanned")}</label>
+        <div>
+          <input id="setscanskip" type="text" placeholder="Extras, Series/Viejas" value="${esc(st.scan_skip || "")}">
+          <div class="dim small">${L(
+            "Separadas por comas. Un nombre se salta esté donde esté; una ruta con «/» (desde la biblioteca), solo esa. Las instantáneas y papeleras del NAS (#snapshot, @Recently-Snapshot, .zfs, .snapshots, #recycle…) ya se saltan siempre. Se aplica en el siguiente escaneo.",
+            "Comma separated. A name is skipped wherever it is; a path with «/» (from the library root), only that one. NAS snapshots and recycle bins (#snapshot, @Recently-Snapshot, .zfs, .snapshots, #recycle…) are always skipped. Applies on the next scan.")}</div>
+        </div>
+      </div>
       ${check("setonstart", st.scan_on_start, L("Escanear al arrancar", "Scan on startup"))}
     </div>
     <div class="setgroup">
@@ -2358,6 +2367,7 @@ $("#settingssave").addEventListener("click", async () => {
       .filter((el) => el.checked).map((el) => el.dataset.pausenode).join(","),
     scan_interval_hours: Number($("#setscan").value || 0),
     scan_workers: Number($("#setworkers").value || 6),
+    scan_skip: $("#setscanskip").value,
     scan_on_start: $("#setonstart").checked,
     notify_done: $("#setndone").checked,
     notify_error: $("#setnerror").checked,

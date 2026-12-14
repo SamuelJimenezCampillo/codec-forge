@@ -30,6 +30,9 @@ DEFAULTS = {
     "keep_originals": os.environ.get("KEEP_ORIGINALS", "1") == "1",
     # escaneo
     "scan_workers": int(os.environ.get("SCAN_WORKERS", "6") or 6),
+    # carpetas que no se escanean además de las de sistema (instantáneas,
+    # papeleras…): nombres («Extras») o rutas de la biblioteca («Series/Viejas»)
+    "scan_skip": os.environ.get("SCAN_SKIP", ""),
     "scan_on_start": os.environ.get("SCAN_ON_START", "1") == "1",
     # vídeos con los que se mide una máquina (uno por línea: 720p, 1080p, 4K).
     # "auto" = se genera a partir del de 1080p escalándolo con ffmpeg.
@@ -204,6 +207,12 @@ def update(values):
     finally:
         conn.close()
     return data
+
+
+def scan_skip():
+    """Carpetas que no se escanean: nombres o rutas relativas, sin barras sueltas."""
+    raw = (get("scan_skip") or "").replace(";", ",").replace("\n", ",")
+    return [x.strip().strip("/") for x in raw.split(",") if x.strip().strip("/")]
 
 
 def sub_langs():

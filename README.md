@@ -402,8 +402,13 @@ de HandBrake, sin tocar el compose:
 - **Jellyfin**: URL y clave de API (la clave no se devuelve al navegador),
   pausar si transcodifica vídeo o también audio, y si al pausar se congela
   HandBrake o se devuelve a la cola.
-- **Biblioteca**: cada cuántas horas rescanear, hilos de `ffprobe` y escanear al
-  arrancar.
+- **Biblioteca**: cada cuántas horas rescanear, hilos de `ffprobe`, escanear al
+  arrancar y carpetas que no se escanean (un nombre, como `Extras`, se salta esté
+  donde esté; una ruta, como `Series/Viejas`, solo esa). Las instantáneas y
+  papeleras de los NAS se saltan siempre, sin tener que taparlas en el compose:
+  `#snapshot` (Synology), `@Recently-Snapshot` (QNAP), `.zfs` (TrueNAS, Unraid
+  con ZFS), `.snapshots` (btrfs/snapper), `.snapshot` y `~snapshot` (NetApp),
+  `#recycle`, `@Recycle`, `@eaDir`… y cualquier carpeta que empiece por punto.
 - **Avisos e histórico**: qué eventos mandan mensaje (terminado / error /
   sustitución) y días de retención (0 = siempre). La retención borra **solo**
   las filas cuyo original se sustituyó; los trabajos sin sustituir (errores,
@@ -446,6 +451,7 @@ cola conservan el comando con el que se crearon.
 | `DB_PATH` | `/data/library.db` | SQLite de la caché |
 | `SCAN_WORKERS` | `6` | ffprobe en paralelo (subir en NFS rápido) |
 | `SCAN_ON_START` | `1` | Escanear al arrancar |
+| `SCAN_SKIP` | — | Carpetas que no se escanean, separadas por comas (también en Ajustes) |
 | `SCAN_INTERVAL_HOURS` | `6` | Rescaneo periódico (0 = off) |
 | `OUTPUT_ROOT` | `/output` | Carpeta de las conversiones |
 | `LIBRARY_RW` | `/library` | Vista con escritura de la biblioteca (solo al sustituir) |

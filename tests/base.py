@@ -25,7 +25,7 @@ class Base(unittest.TestCase):
                          "plex_url": "", "plex_token": "", "pause_nodes": "",
                          "jellyfin_url": "", "jellyfin_key": "", "media_refresh": True,
                          "jellyfin_path": "", "plex_path": "",
-                         "sub_langs": "", "sub_mode": "",
+                         "sub_langs": "", "sub_mode": "", "scan_skip": "",
                          "telegram_token": "", "telegram_chat": "", "public_url": "",
                          # listas de vídeos de prueba: las de fábrica ("" = default)
                          "bench_urls": "", "bench_urls_h265": "",
