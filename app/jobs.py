@@ -1324,6 +1324,55 @@ def clear_imported():
     _presets_cache["mtime"] = None
 
 
+def delete_preset(full):
+    """Borra UN perfil de «Importados». Devuelve (ok, error).
+
+    Los de `presets.json` (los de la GUI) son de solo lectura y no se tocan.
+    Si hay trabajos en cola o en marcha con ese perfil no se borra: se
+    quedarían sin perfil al arrancar. Se llevan también sus medidas (tabla
+    `stats`), que con el perfil fuera ya no valen para nada.
+    """
+    full = (full or "").strip().strip("/")
+    if not full:
+        return False, _T("sin perfil", "no profile")
+    if not full.startswith("Importados/"):
+        return False, _T(
+            "solo se pueden borrar los perfiles de «Importados» (los de presets.json son de solo lectura)",
+            "only profiles under «Importados» can be deleted (presets.json ones are read-only)")
+    nombre = full.split("/", 1)[1]
+    importados = {p.get("PresetName"): p for p in imported_nodes()}
+    if nombre not in importados:
+        return False, _T("no existe ese perfil importado", "no such imported profile")
+    conn = db.connect()
+    try:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE preset_full = ? AND status IN ('queued','running')",
+            (full,)).fetchone()[0]
+    finally:
+        conn.close()
+    if n:
+        return False, _T(
+            f"hay {n} trabajo{'s' if n != 1 else ''} en cola o en marcha con ese perfil: "
+            "espera a que termine o cámbialos de perfil antes de borrarlo",
+            f"{n} job{'s' if n != 1 else ''} queued or running use that profile: "
+            "wait for it to finish or switch them before deleting it")
+    importados.pop(nombre)
+    out = {"VersionMajor": 1, "VersionMinor": 0, "VersionMicro": 0,
+           "PresetList": list(importados.values())}
+    tmp = IMPORT_FILE + ".tmp"
+    os.makedirs(os.path.dirname(IMPORT_FILE) or ".", exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    os.replace(tmp, IMPORT_FILE)
+    _merge_cache["key"] = None
+    _presets_cache["mtime"] = None
+    try:
+        clear_preset_stats(full)
+    except Exception:  # noqa: BLE001
+        pass
+    return True, None
+
+
 def load_presets():
     path = presets_path()
     try:
