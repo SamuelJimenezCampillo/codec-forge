@@ -864,6 +864,19 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
             f" FROM files WHERE {' AND '.join(where)}",
             params,
         ).fetchall()
+        # lo que ya está en cola (o convirtiendo) y lo ya convertido que espera
+        # a que lo sustituyas no está «pendiente»: antes se contaba otra vez, y
+        # los totales no bajaban hasta sustituir
+        en_cola, convertidos = set(), set()
+        for j in conn.execute(
+                "SELECT path, status FROM jobs WHERE COALESCE(kind, '') != 'bench'"
+                " AND (status IN ('queued', 'running')"
+                "      OR (status = 'done' AND COALESCE(replaced, 0) = 0))"):
+            (en_cola if j["status"] != "done" else convertidos).add(j["path"])
+        convertidos -= en_cola
+        n_cola = sum(1 for r in rows if r["path"] in en_cola)
+        n_conv = sum(1 for r in rows if r["path"] in convertidos)
+        rows = [r for r in rows if r["path"] not in en_cola and r["path"] not in convertidos]
         est = jobs.estimates(conn, target, preset, worker or None)
         thr_cache = {}
 
@@ -945,8 +958,14 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
     _kwh = jobs.price_kwh()
     _watts = jobs.watts_map().get(worker or jobs.LOCAL_WORKER)
 
+    # con varias conversiones a la vez en esa máquina, el reloj es la suma de
+    # lo que tarda cada una entre las que van en paralelo
+    _slots = jobs.worker_slots(worker or jobs.LOCAL_WORKER)
+
     def enrich(d):
-        d["hours"] = round(d["sec"] / 3600, 1) if d.get("sec_known") and d.get("sec") else None
+        a_la_vez = max(1, min(_slots, d.get("count") or 1))
+        d["hours"] = (round(d["sec"] / 3600 / a_la_vez, 1)
+                      if d.get("sec_known") and d.get("sec") else None)
         # ahorro: se suma lo que está medido y se dice cuántos ficheros quedan
         # fuera. Antes, un solo codec sin ratio (p. ej. mpeg4) dejaba la carpeta
         # y el total en «sin datos» aunque el resto sí estuviera medido.
@@ -981,6 +1000,10 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         "by_codec": [enrich(c) for c in sorted(by_codec.values(), key=lambda x: -x["size"])],
         "by_folder": [enrich(f) for f in sorted(by_folder.values(), key=lambda x: -x["size"])][:max(1, min(folders, 5000))],
         "folders_total": len(by_folder),
+        # lo que no se cuenta por estar ya en marcha o hecho, y los huecos de la máquina
+        "in_queue": n_cola,
+        "converted": n_conv,
+        "slots": _slots,
         "estimate": est,
         "labels": CODEC_LABELS,
     }

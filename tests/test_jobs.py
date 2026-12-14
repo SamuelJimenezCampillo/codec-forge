@@ -3137,5 +3137,47 @@ class TestCierreEnSegundoPlano(Base):
         self.assertIn("código 3", j["message"])
 
 
+class TestPendientesSinLoYaHecho(Base):
+    """Pendientes no cuenta lo que ya está en cola ni lo convertido sin sustituir."""
+
+    def setUp(self):
+        super().setUp()
+        ahora = time.time()
+        self.rutas = [f"{LIB}/Pend/p{i}.mkv" for i in range(6)]
+        self.conn.executemany(
+            "INSERT INTO files (path, name, dir, size, duration, vcodec, width, height, fps,"
+            " mtime, ctime, probe_ok) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)",
+            [(p, os.path.basename(p), f"{LIB}/Pend", 1000, 3600.0, "h264", 1920, 1080, 25.0,
+              ahora, ahora) for p in self.rutas])
+        self.conn.commit()
+
+    def pedir(self, **extra):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        return TestClient(app).get("/api/pending", params={"path": "Pend", **extra}).json()
+
+    def test_descuenta_lo_que_esta_en_cola_y_lo_convertido(self):
+        self.assertEqual(self.pedir()["total"]["count"], 6)
+        self.add_job("p0.mkv", path=self.rutas[0])                                  # en cola
+        self.add_job("p1.mkv", path=self.rutas[1], status="running")
+        self.add_job("p2.mkv", path=self.rutas[2], status="done", verify_ok=1)      # sin sustituir
+        self.add_job("p3.mkv", path=self.rutas[3], status="done", verify_ok=1, replaced=1)
+        self.add_job("p4.mkv", path=self.rutas[4], status="error")
+        d = self.pedir()
+        self.assertEqual(d["total"]["count"], 3)          # p3 (ya sustituido), p4 (falló) y p5
+        self.assertEqual((d["in_queue"], d["converted"]), (2, 1))
+
+    def test_las_horas_cuentan_las_conversiones_a_la_vez(self):
+        est = {"target": "av1", "ratio": 0.5, "ratios": {}, "samples": 3, "preset": True,
+               "worker": True, "speed": 1.0, "throughput": 1920 * 1080 * 25.0}
+        with mock.patch.object(jobs, "estimates", return_value=est):
+            una = self.pedir(worker="nas")["total"]["hours"]
+            settings.update({"worker_slots": "nas=3"})
+            self.addCleanup(settings.update, {"worker_slots": ""})
+            d = self.pedir(worker="nas")
+        self.assertEqual(una, 6.0)                        # 6 ficheros de 1 h a velocidad 1×
+        self.assertEqual((d["total"]["hours"], d["slots"]), (2.0, 3))
+
+
 if __name__ == "__main__":
     unittest.main()

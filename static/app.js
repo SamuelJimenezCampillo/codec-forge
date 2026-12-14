@@ -1985,6 +1985,10 @@ function fillPendingWorker() {
     sel.addEventListener("change", () => {
       state.pendingWorker = sel.value;
       state.worker = sel.value;
+      // la máquina elegida aquí es también la de «Convertir» en Biblioteca:
+      // que su desplegable lo refleje ya (antes tardaba hasta 20 s)
+      const lib = $("#worker");
+      if (lib && [...lib.options].some((o) => o.value === sel.value)) lib.value = sel.value;
       loadPending();
     });
     sel.dataset.bound = "1";
@@ -2046,9 +2050,15 @@ function renderPending(d, other) {
   const faltan = t.partial
     ? L(` (faltan ${t.unknown} sin ratio medido)`, ` (${t.unknown} without a measured ratio)`)
     : "";
+  const aLaVez = (d.slots || 1) > 1 ? L(` (con ${d.slots} a la vez)`, ` (${d.slots} at once)`) : "";
   const tiempo = t.hours == null
     ? L("tiempo: sin datos", "time: no data")
-    : L(`≈${t.hours} h de conversión`, `≈${t.hours} h of conversion`);
+    : L(`≈${t.hours} h de conversión${aLaVez}`, `≈${t.hours} h of conversion${aLaVez}`);
+  // lo que ya está en cola o convertido no cuenta como pendiente: se dice aparte
+  const yaHechos = [
+    d.in_queue ? L(`${d.in_queue} ya en cola`, `${d.in_queue} already queued`) : "",
+    d.converted ? L(`${d.converted} ya convertidos, a falta de sustituir`, `${d.converted} already converted, not yet replaced`) : "",
+  ].filter(Boolean).join(L(" y ", " and "));
   const coste = t.cost == null ? ""
     : L(` · ≈${fmtEur(t.cost)} de luz`, ` · ≈${fmtEur(t.cost)} of power`);
   $("#pendinginfo").textContent = L(
@@ -2063,6 +2073,7 @@ function renderPending(d, other) {
     (d.downscaled > 0 && d.cap
       ? L(` · ${d.downscaled} bajarán a ${d.cap} con este perfil`, ` · ${d.downscaled} will be downscaled to ${d.cap} by this profile`)
       : "") +
+    (yaHechos ? L(` · no se cuentan ${yaHechos}`, ` · not counting ${yaHechos}`) : "") +
     "";
   // el detalle, al pasar el ratón: ahí cabe la explicación que no cabe en la línea
   const tip = d.est_samples && d.est_speed
