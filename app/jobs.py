@@ -1762,8 +1762,11 @@ def _recover():
                 # terminó (o lo cancelaron) mientras la app estaba caída
                 vivos.append((job, None))
             else:
-                _update(conn, job["id"], status="error", finished=time.time(),
-                        message="interrumpido: el proceso de HandBrake ya no existe")
+                # se cortó de golpe (contenedor matado, apagón): a la cola, sin
+                # la salida a medias, en vez de quedarse en error
+                _requeue_interrupted(conn, job, _T(
+                    "se cortó a medias (la app o el contenedor se cerró)",
+                    "cut short (the app or the container went down)"), count=True)
         conn.commit()
         conn.close()
     except Exception:  # noqa: BLE001
@@ -1780,7 +1783,14 @@ def _loop(orphans=()):
     while True:
         job = None
         try:
+            if _state.get("shutting"):
+                time.sleep(1)
+                continue
             _reap_stale()
+            if queue_hold():
+                _set(paused=_T("cola en pausa", "queue paused"))
+                time.sleep(2)
+                continue
             conn = db.connect()
             job = _next_queued(conn)
             conn.close()
@@ -3022,6 +3032,91 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
         time.sleep(0.5)
 
 
+# Marca que deja run.sh al parar el contenedor (no al reiniciar solo la app,
+# que no corta HandBrake). Con ella, al cerrar la app se reencola lo que iba.
+STOP_FLAG = os.environ.get("STOP_FLAG", "/data/stop-app")
+INTERRUPT_MAX = 3      # interrumpido tantas veces seguidas: a error, no en bucle
+
+
+def _requeue_interrupted(conn, job, why, count=False):
+    """Devuelve a la cola un trabajo que se cortó a medias (contenedor parado,
+    apagón): se borra la salida parcial y se convertirá otra vez desde cero.
+
+    `count`: solo los cortes de golpe cuentan para el tope (un fichero que
+    tumba el contenedor no puede reencolarse sin fin); parar el contenedor
+    para actualizar no cuenta, por muchas veces que pase."""
+    _drop_outputs(os.path.splitext(job.get("out_path") or "")[0])
+    for p in list(_job_files(job["id"])[:2]) + [_cancel_flag(job["id"])]:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    veces = int(job.get("interrupted") or 0) + (1 if count else 0)
+    if count and veces >= INTERRUPT_MAX:
+        _update(conn, job["id"], status="error", finished=time.time(), pid=None,
+                interrupted=veces,
+                message=_T(f"se interrumpió {veces} veces seguidas ({why}): revísalo",
+                           f"interrupted {veces} times in a row ({why}): check it"))
+        return False
+    _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
+            started=None, claimed_at=None, out_path=None, pid=None,
+            cancel_requested=0, requeue_after_jf=0, pause_requested=0,
+            pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0,
+            interrupted=veces, message=_T(f"reencolado: {why}", f"re-queued: {why}"))
+    return True
+
+
+def _still_running(pid):
+    """¿Sigue vivo de verdad? Un proceso muerto sin recoger (zombi) responde a
+    kill(0) y haría esperar los 4 s enteros: si es hijo nuestro se recoge, y
+    si no, se mira su estado en /proc."""
+    try:
+        if os.waitpid(int(pid), os.WNOHANG)[0]:
+            return False
+    except (ChildProcessError, OSError, ValueError):
+        pass
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
+            if fh.read().rsplit(b")", 1)[-1].split()[0] == b"Z":
+                return False
+    except (OSError, ValueError, IndexError):
+        pass
+    return _pid_alive(pid)
+
+
+def on_shutdown():
+    """La app se cierra. Si es porque se para el contenedor (marca de run.sh),
+    se corta lo que convierte esta máquina y vuelve a la cola, con la salida a
+    medias borrada. Si solo se reinicia la app, HandBrake sigue (como siempre).
+    Tiene que caber en los 10 s que da Docker antes de matarlo todo."""
+    if not os.path.exists(STOP_FLAG):
+        return False
+    with _lock:
+        _state["shutting"] = True
+        jid, pid = _state.get("job_id"), _state.get("pid")
+    if pid:
+        _signal_group(pid, signal.SIGCONT)      # congelado no atiende a SIGTERM
+        _signal_group(pid, signal.SIGTERM)
+        limite = time.time() + 4
+        while _still_running(pid) and time.time() < limite:
+            time.sleep(0.2)
+        if _still_running(pid):
+            _signal_group(pid, signal.SIGKILL)
+    if not jid:
+        return False
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
+        if row and row["status"] == "running":
+            _requeue_interrupted(conn, dict(row), _T("el contenedor se paró",
+                                                     "the container was stopped"))
+            conn.commit()
+            return True
+    finally:
+        conn.close()
+    return False
+
+
 def _drop_outputs(out_base):
     """Borra la salida parcial (y sus extensiones habituales) de un trabajo."""
     for suffix in ("", ".mkv", ".mp4", ".m4v", ".webm"):
@@ -3190,6 +3285,8 @@ def _watch(job_id, job, pid, out_path, note=""):
                          daemon=True, name="pause-monitor").start()
 
     rc = _tail_log(job_id, pid, log_path, exit_path, conn, keep)
+    if _state.get("shutting"):
+        return              # se para el contenedor: lo reencola on_shutdown
     with _lock:
         _state.update(pid=None, job_id=None)
 
@@ -3343,10 +3440,37 @@ def get_job(job_id):
     return dict(row) if row else None
 
 
-def list_jobs(limit=200):
+# filtros de la cola (los chips de la web): clave -> condición SQL. «review»
+# son los terminados cuya verificación no salió bien del todo (el «⚠ revisar»)
+JOB_FILTERS = {
+    "": "1",
+    "running": "status = 'running'",
+    "queued": "status = 'queued'",
+    "done": "status = 'done'",
+    "review": "status = 'done' AND COALESCE(verify_ok, 0) != 1",
+    "error": "status = 'error'",
+    "canceled": "status = 'canceled'",
+}
+
+
+def job_counts():
+    """Cuántos trabajos hay con cada filtro, contando todos (la lista se pide
+    por páginas y los chips no pueden contar solo lo cargado)."""
     conn = db.connect()
+    try:
+        sel = ", ".join(f"SUM(CASE WHEN {cond} THEN 1 ELSE 0 END) AS \"{k or 'all'}\""
+                        for k, cond in JOB_FILTERS.items())
+        row = conn.execute(f"SELECT {sel} FROM jobs WHERE COALESCE(kind,'') != 'bench'").fetchone()
+        return {k: int(row[k or "all"] or 0) for k in JOB_FILTERS}
+    finally:
+        conn.close()
+
+
+def list_jobs(limit=200, filt=""):
+    conn = db.connect()
+    cond = JOB_FILTERS.get(filt or "", "1")
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM jobs WHERE COALESCE(kind,'') != 'bench'"
+        f"SELECT * FROM jobs WHERE COALESCE(kind,'') != 'bench' AND ({cond})"
         " ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1"
         " ELSE 2 END,"
         # los encolados, en el orden en que van a salir (el mismo que usa el
@@ -3986,6 +4110,74 @@ def jellyfin_state(max_age=8.0):
     return _jf_cache
 
 
+# ------------------------------------------------------------ pausa general
+# «Pausar cola»: no se empieza nada nuevo en ninguna máquina. Se guarda en la
+# base para que, al actualizar y reiniciar, nada arranque hasta reanudar.
+#   drain:  lo que está en marcha termina (lo seguro antes de actualizar)
+#   freeze: además se congela lo que está en marcha (se reanuda donde iba,
+#           pero se pierde si se reinicia el contenedor mientras tanto)
+HOLD_KEY = "queue_hold"
+
+
+def queue_hold():
+    """{mode, since, frozen: [ids]} o None si la cola no está en pausa."""
+    try:
+        conn = db.connect()
+        try:
+            raw = db.get_meta(conn, HOLD_KEY)
+        finally:
+            conn.close()
+        data = json.loads(raw) if raw else None
+        return data if isinstance(data, dict) and data.get("mode") else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _save_hold(data):
+    conn = db.connect()
+    try:
+        db.set_meta(conn, HOLD_KEY, json.dumps(data) if data else "")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def hold_queue(mode="drain"):
+    """Pausa toda la cola. Devuelve el estado guardado."""
+    if mode not in ("drain", "freeze"):
+        raise ValueError(_T("modo de pausa desconocido", "unknown pause mode"))
+    prev = queue_hold() or {}
+    frozen = list(prev.get("frozen") or [])
+    if mode == "freeze":
+        conn = db.connect()
+        try:
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM jobs WHERE status='running' AND COALESCE(pause_requested,0)=0"
+                " ORDER BY id")]
+        finally:
+            conn.close()
+        for jid in ids:
+            ok, _err = pause(jid)
+            if ok and jid not in frozen:
+                frozen.append(jid)          # solo se reanudan luego los que paró esto
+    data = {"mode": mode, "since": prev.get("since") or time.time(), "frozen": frozen}
+    _save_hold(data)
+    return data
+
+
+def release_queue():
+    """Quita la pausa general y reanuda lo que ella congeló."""
+    data = queue_hold() or {}
+    _save_hold(None)
+    fallidos = []
+    for jid in data.get("frozen") or []:
+        ok, err = resume(jid)
+        if not ok:
+            fallidos.append(jid)
+    start_worker()
+    return {"resumed": len(data.get("frozen") or []) - len(fallidos), "failed": fallidos}
+
+
 def status():
     with _lock:
         st = {
@@ -4008,6 +4200,7 @@ def status():
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
+    st["hold"] = queue_hold()
     if jf_pause() or jf_url() or px_url():
         cache = jellyfin_state()
         st["jellyfin_transcoding"] = cache["busy"]
@@ -4778,6 +4971,8 @@ def workers_status():
 
 def claim(worker_name):
     """Entrega a una máquina el siguiente trabajo suyo (atómico)."""
+    if queue_hold():                    # «Pausar cola»: nada nuevo en ninguna
+        return None
     # con Jellyfin transcodificando no se arranca nada nuevo en ninguna máquina:
     # el agente vuelve a preguntar en la siguiente vuelta
     if jf_pause() and pause_hits(worker_name):
@@ -4992,13 +5187,21 @@ def _wait_for_output(path, timeout=150):
     return None
 
 
-def worker_finish(job_id, rc, log_text=""):
+def worker_finish(job_id, rc, log_text="", requeue=False):
     conn = db.connect()
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row:
         conn.close()
         return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
+    if requeue and job.get("status") == "running":
+        # el agente se está parando (docker stop, actualización): lo ha cortado
+        # y vuelve a la cola para hacerse entero
+        _requeue_interrupted(conn, job, _T(f"{job.get('worker')} se paró",
+                                           f"{job.get('worker')} was stopped"))
+        conn.commit()
+        conn.close()
+        return True, None
     logs = [ln for ln in (log_text or "").splitlines() if ln.strip()][-25:]
     canceled = bool(job.get("cancel_requested"))
     # el instante de cierre es AHORA (el agente acaba de terminar); esperar a

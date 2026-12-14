@@ -191,6 +191,15 @@ def _init():
 _init()
 
 
+@app.on_event("shutdown")
+def _al_cerrar():
+    # contenedor parándose: lo que convierte este servidor vuelve a la cola
+    try:
+        jobs.on_shutdown()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @app.middleware("http")
 async def _idioma_peticion(request, call_next):
     """Si en Ajustes el idioma está en automático, los mensajes del servidor
@@ -368,6 +377,7 @@ class WorkerFinish(BaseModel):
     worker: str
     rc: int | None = None
     log: str = ""
+    requeue: bool = False          # agentes 5+: se paraba y lo cortó a medias
 
 
 @app.post("/api/worker/heartbeat")
@@ -416,7 +426,7 @@ def worker_ssim(job_id: int, body: SsimIn):
 @app.post("/api/worker/{job_id}/finish")
 def worker_finish(job_id: int, req: WorkerFinish):
     jobs.touch_worker(req.worker)
-    ok, err = jobs.worker_finish(job_id, req.rc, req.log)
+    ok, err = jobs.worker_finish(job_id, req.rc, req.log, requeue=req.requeue)
     if not ok:
         raise HTTPException(404, err or jobs._T("no existe ese trabajo", "no such job"))
     return {"ok": True}
@@ -594,8 +604,15 @@ def presets_stats_clear(body: PresetStats):
 
 
 @app.get("/api/jobs")
-def job_list():
-    return {"jobs": jobs.list_jobs(), "system": jobs.status()}
+def job_list(filter: str = "", limit: int = 200):
+    """Cola por páginas: la web pide más al deslizar. `counts` cuenta todos los
+    trabajos de cada filtro (no solo los devueltos) y `total`, los del filtro."""
+    if filter not in jobs.JOB_FILTERS:
+        filter = ""
+    limit = max(1, min(limit, 5000))
+    counts = jobs.job_counts()
+    return {"jobs": jobs.list_jobs(limit, filter), "system": jobs.status(),
+            "counts": counts, "total": counts[filter], "filter": filter, "limit": limit}
 
 
 @app.post("/api/jobs")
@@ -658,6 +675,25 @@ def job_cancel(job_id: int):
 @app.post("/api/jobs/{job_id}/retry")
 def job_retry(job_id: int):
     return {"ok": jobs.retry(job_id)}
+
+
+class HoldIn(BaseModel):
+    mode: str = "drain"
+
+
+@app.post("/api/queue/pause")
+def queue_pause(req: HoldIn):
+    """Pausa toda la cola: nada nuevo en ninguna máquina (y, con «freeze»,
+    se congela también lo que está en marcha)."""
+    try:
+        return {"hold": jobs.hold_queue(req.mode)}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.post("/api/queue/resume")
+def queue_resume():
+    return jobs.release_queue()
 
 
 @app.post("/api/jobs/{job_id}/pause")

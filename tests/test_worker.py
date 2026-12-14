@@ -196,8 +196,33 @@ class TestVariasALaVez(unittest.TestCase):
              mock.patch.object(worker.time, "sleep", side_effect=Basta):
             with self.assertRaises(Basta):
                 worker.heartbeat_loop()
-        self.assertEqual((enviado["job_ids"], enviado["job_id"], enviado["version"]), ([3, 5], 3, "4"))
+        self.assertEqual((enviado["job_ids"], enviado["job_id"], enviado["version"]), ([3, 5], 3, worker.VERSION))
+        self.assertGreaterEqual(int(worker.VERSION), 4)
         self.assertEqual(worker.SLOTS["n"], 2)
+
+
+class TestPararElContenedor(unittest.TestCase):
+    """SIGTERM: el agente corta HandBrake y espera a que cada hilo avise al servidor."""
+
+    def tearDown(self):
+        worker.STOPPING["on"] = False
+        worker.PROCS.clear()
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "señales POSIX")
+    def test_corta_los_procesos_y_sale(self):
+        import subprocess
+        import threading
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        worker.PROCS[1] = proc
+        avisado = []
+        t = threading.Thread(target=lambda: (proc.wait(), avisado.append(1)), name="job-1")
+        t.start()
+        with self.assertRaises(SystemExit):
+            worker.stop()
+        self.assertIsNotNone(proc.returncode)
+        self.assertEqual(avisado, [1])              # el hilo terminó antes de salir
+        self.assertTrue(worker.STOPPING["on"])
 
 
 if __name__ == "__main__":

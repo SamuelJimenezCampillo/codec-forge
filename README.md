@@ -476,7 +476,32 @@ casilla de la cabecera), elige un perfil en la barra inferior y pulsa
 **Convertir**. Los trabajos van a la pestaña **Cola**, que muestra progreso, fps,
 ETA y log. Arriba tiene filtros por estado, como los de códec de Biblioteca:
 convirtiendo, en cola, terminados, a revisar (terminados con la verificación
-en ⚠), con error y cancelados. El filtro se recuerda.
+en ⚠), con error y cancelados. El filtro se recuerda. Los números cuentan
+todos los trabajos; la lista se carga de 200 en 200 al ir bajando.
+
+**Al parar o actualizar el contenedor** no hace falta pausar nada: con la
+orden de parar de Docker (`docker stop`, Watchtower, DCB…) el servidor y los
+agentes cortan lo que estén convirtiendo, borran el fichero a medias y lo
+devuelven a la cola, que se vuelve a hacer entero al arrancar. Si se corta de
+golpe (un apagón, `docker kill`), al arrancar se reencola igual; si a un mismo
+trabajo le pasa tres veces seguidas, se queda en error para revisarlo, por si
+es ese fichero el que tumba el contenedor.
+
+**Pausar cola** (arriba a la derecha) para todo: no empieza nada nuevo en
+ninguna máquina, ni en este servidor ni en los agentes. Pregunta qué hacer con
+lo que está convirtiendo:
+
+- **Dejar terminar**: acaba y no se empieza nada más. Es lo que conviene antes de
+  actualizar: cuando el aviso dice que no queda nada convirtiendo, se actualiza
+  sin perder nada.
+- **Congelar también**: lo que está en marcha se congela y al reanudar sigue
+  donde iba. Libera la máquina en el acto, pero si se reinicia el contenedor
+  mientras tanto, esos trabajos se pierden.
+
+La pausa se guarda en la base de datos: tras actualizar y reiniciar, nada
+arranca hasta pulsar **Reanudar cola**. Encolar sigue funcionando mientras
+tanto. Al reanudar solo se descongela lo que congeló la pausa (lo que habías
+pausado tú a mano sigue pausado).
 
 - Perfiles: se leen de `presets.json` de la GUI de HandBrake (todos los built-in
   + los tuyos, "Mis perfiles" primero). Se ejecutan con el mismo `HandBrakeCLI

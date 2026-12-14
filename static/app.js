@@ -27,6 +27,10 @@ const state = {
   checksOpen: new Set(),
   jobSel: new Set(),
   jobFilter: localStorage.getItem("jobFilter") || "",   // filtro de la cola por estado
+  // la cola se pide por páginas: se carga más al llegar al final (scroll infinito)
+  jobLimit: 200,
+  jobCounts: null,   // cuántos hay de cada filtro, contando todos (del servidor)
+  jobTotal: 0,       // cuántos hay con el filtro puesto
   view: "lib",
   jobs: [],
   system: {},
@@ -563,19 +567,36 @@ async function loadWorkers() {
 // Antes de encolar se enseña qué pistas de audio y subtítulos tendrá cada
 // salida con el perfil elegido: un perfil sin audio se descubría al verificar
 // la conversión, horas después.
-// Se comprueban TODOS los ficheros, por tandas (el servidor lee 200 por
-// petición, varios a la vez), y el resultado se agrupa: lo que hace la
+// Se comprueban TODOS los ficheros, por tandas (el servidor lee cada una
+// con varios ffprobe a la vez), y el resultado se agrupa: lo que hace la
 // mayoría y, aparte, los que salen distinto. Con 1000 ficheros marcados no
-// sirve de nada ver solo los 10 primeros.
-const PREVIEW_CHUNK = 200;
+// sirve de nada ver solo los 10 primeros. Tandas pequeñas: la barra avanza
+// a menudo.
+const PREVIEW_CHUNK = 50;
+
+// barra de progreso encima de la de selección (como la del escaneo)
+function previewProgress(done, total) {
+  const bar = $("#selprog");
+  if (done == null) { bar.hidden = true; return; }
+  bar.hidden = false;
+  $("#selprog-fill").style.width = (total ? Math.round(done * 100 / total) : 0) + "%";
+  $("#selprog-text").textContent = L(
+    `Comprobando pistas de audio y subtítulos · ${done}/${total}`,
+    `Checking audio and subtitle tracks · ${done}/${total}`);
+}
 
 async function tracksPreview(paths) {
+  try {
+    return await tracksPreviewRun(paths);
+  } finally {
+    previewProgress(null);
+  }
+}
+
+async function tracksPreviewRun(paths) {
   const res = { items: [], unchecked: 0, machine_problem: "" };
   for (let i = 0; i < paths.length; i += PREVIEW_CHUNK) {
-    if (paths.length > PREVIEW_CHUNK) {
-      toast(L(`Comprobando pistas de audio y subtítulos… ${i}/${paths.length}`,
-              `Checking audio and subtitle tracks… ${i}/${paths.length}`));
-    }
+    previewProgress(i, paths.length);
     const chunk = paths.slice(i, i + PREVIEW_CHUNK);
     try {
       const r = await fetch("/api/jobs/preview", {
@@ -682,7 +703,6 @@ $("#convert").addEventListener("click", async () => {
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
   $("#convert").disabled = true;
   try {
-    toast(L("Comprobando las pistas de audio y subtítulos…", "Checking audio and subtitle tracks…"));
     const pv = await tracksPreview(paths);
     // la máquina elegida no tiene el codificador del perfil: ni se pregunta
     if (pv && pv.machine_problem) { toast(pv.machine_problem, "bad"); return; }
@@ -862,6 +882,60 @@ function removeConfirmText(jobs, pv) {
   return partes.join("\n\n");
 }
 
+/* ---------- pausa general de la cola ---------- */
+function renderHold(sys) {
+  const btn = $("#holdbtn");
+  const on = !!(sys && sys.hold);
+  btn.textContent = on ? L("▶ Reanudar cola", "▶ Resume queue") : L("⏸ Pausar cola", "⏸ Pause queue");
+  btn.classList.toggle("ghost", !on);   // en pausa resalta: lo siguiente es reanudar
+  if (on) $("#holdbox").hidden = true;
+}
+
+$("#holdbtn").addEventListener("click", async () => {
+  if ((state.system || {}).hold) {
+    const r = await fetch("/api/queue/resume", { method: "POST" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.detail || L("No se pudo reanudar", "Could not resume"), "bad"); return; }
+    let msg = L("Cola reanudada", "Queue resumed");
+    if (d.resumed) msg += L(` · ${d.resumed} trabajo(s) siguen donde iban`, ` · ${d.resumed} job(s) carry on`);
+    if ((d.failed || []).length) msg += L(` · ${d.failed.length} no se pudieron reanudar`, ` · ${d.failed.length} could not resume`);
+    toast(msg, (d.failed || []).length ? "bad" : "ok");
+    await pollJobs();
+    return;
+  }
+  const box = $("#holdbox");
+  if (!box.hidden) { box.hidden = true; return; }
+  const n = jobCount("running");
+  box.innerHTML = `
+    <div class="hopt"><button class="btn" data-hold="drain">${L("Dejar terminar", "Let them finish")}</button>
+      <span class="dim small">${n
+        ? L(`Los ${n} que están convirtiendo acaban y no empieza nada más. Lo seguro antes de actualizar: cuando no quede ninguno, actualizas sin perder nada.`,
+            `The ${n} converting now finish and nothing else starts. The safe choice before updating: once none are left, update without losing anything.`)
+        : L("No empieza nada más. Como ahora no hay nada convirtiendo, ya puedes actualizar.",
+            "Nothing else starts. Nothing is converting now, so you can update right away.")}</span></div>
+    ${n ? `<div class="hopt"><button class="btn ghost" data-hold="freeze">${L("Congelar también", "Freeze them too")}</button>
+      <span class="dim small">${L(
+        "Además se congelan los que están convirtiendo y siguen donde iban al reanudar. Libera la máquina ya, pero si reinicias el contenedor mientras tanto esos trabajos se pierden.",
+        "Running jobs are frozen too and carry on where they were when resumed. Frees the machine now, but restarting the container meanwhile loses them.")}</span></div>` : ""}
+    <div><button class="btn ghost tiny" data-hold="">${L("Cancelar", "Cancel")}</button></div>`;
+  box.hidden = false;
+});
+
+$("#holdbox").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-hold]");
+  if (!b) return;
+  $("#holdbox").hidden = true;
+  if (!b.dataset.hold) return;
+  const r = await fetch("/api/queue/pause", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: b.dataset.hold }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(d.detail || L("No se pudo pausar", "Could not pause"), "bad"); return; }
+  toast(L("Cola en pausa", "Queue paused"), "ok");
+  await pollJobs();
+});
+
 /* ---------- filtros de la cola, como los chips de códec de Biblioteca ---------- */
 const JOB_FILTERS = [
   { key: "", dot: "#4f9cf9", es: "Todos", en: "All", test: () => true },
@@ -885,13 +959,27 @@ function visibleJobs() {
   return state.jobs.filter(f.test);
 }
 
+const JOB_PAGE = 200;
+
+function jobsUrl() {
+  return "/api/jobs?" + new URLSearchParams({ filter: state.jobFilter, limit: state.jobLimit });
+}
+
+// cuántos hay de cada filtro: los del servidor (todos), o los cargados si no
+// los manda (servidor antiguo)
+function jobCount(key) {
+  if (state.jobCounts && key in state.jobCounts) return state.jobCounts[key];
+  const f = JOB_FILTERS.find((x) => x.key === key) || JOB_FILTERS[0];
+  return state.jobs.filter(f.test).length;
+}
+
 function renderJobChips() {
   const el = $("#jobchips");
-  el.hidden = state.jobs.length === 0;
+  el.hidden = jobCount("") === 0;
   if (el.hidden) return;
   const cur = jobFilterDef().key;
   el.innerHTML = JOB_FILTERS.map((f) => {
-    const n = state.jobs.filter(f.test).length;
+    const n = jobCount(f.key);
     // los vacíos no estorban, salvo el que está puesto (para poder quitarlo)
     if (f.key && !n && f.key !== cur) return "";
     return `<div class="chip ${f.key ? "" : "chip-all"} ${f.key === cur ? "on" : ""}" data-jf="${f.key}">
@@ -905,8 +993,30 @@ $("#jobchips").addEventListener("click", (e) => {
   // pulsar el que ya está puesto lo quita (como en Biblioteca)
   state.jobFilter = c.dataset.jf && c.dataset.jf !== state.jobFilter ? c.dataset.jf : "";
   localStorage.setItem("jobFilter", state.jobFilter);
-  renderJobs();
+  state.jobLimit = JOB_PAGE;      // cada filtro empieza por su primera página
+  renderJobs();                   // al momento con lo cargado; luego, del servidor
+  pollJobs();
 });
+
+// scroll infinito: al asomar el final de la lista se pide la página siguiente
+function renderJobsMore(shown) {
+  const el = $("#jobsmore");
+  const total = state.jobTotal || shown;
+  el.hidden = !shown || shown >= total;
+  if (el.hidden) return;
+  el.textContent = L(`Mostrando ${shown} de ${total} · cargando más al bajar…`,
+                     `Showing ${shown} of ${total} · scroll for more…`);
+}
+
+const jobsMoreObs = new IntersectionObserver((entries) => {
+  if (!entries.some((e) => e.isIntersecting)) return;
+  if (pollJobs._more || state.view !== "queue") return;
+  if (state.jobs.length >= state.jobTotal || state.jobs.length < state.jobLimit) return;
+  pollJobs._more = true;
+  state.jobLimit += JOB_PAGE;
+  pollJobs().finally(() => { pollJobs._more = false; });
+}, { rootMargin: "600px" });
+jobsMoreObs.observe($("#jobsmore"));
 
 function renderJobs() {
   syncQueueSticky();
@@ -914,11 +1024,12 @@ function renderJobs() {
   const jobs = visibleJobs();
   renderJobChips();
   $("#jobsempty").hidden = jobs.length > 0;
-  $("#jobsempty").textContent = state.jobs.length && !jobs.length
+  $("#jobsempty").textContent = jobCount("") && !jobs.length
     ? L("Ningún trabajo con este filtro.", "No jobs match this filter.")
     : t("queue.empty");
   $("#joball").hidden = jobs.length === 0;
-  const act = state.jobs.filter((j) => j.status === "running" || j.status === "queued").length;
+  renderJobsMore(jobs.length);
+  const act = jobCount("running") + jobCount("queued");
   $("#queuecount").textContent = act;
   $("#queuecount").classList.toggle("hot", act > 0);
 
@@ -935,7 +1046,19 @@ function renderJobs() {
 
   const sessions = sys.sessions || [];
   let banner = "";
-  if (sys.paused) banner = `<div class="pausebar">⏸ En pausa — ${esc(sys.paused)}${sys.pause_manual ? "" : ". Se reanuda sola."}</div>`;
+  renderHold(sys);
+  const hold = sys.hold;
+  if (hold) {
+    const corriendo = jobCount("running");
+    const resto = hold.mode === "freeze"
+      ? L(`${(hold.frozen || []).length} congelado(s) donde iban: no reinicies el contenedor o se perderán.`,
+          `${(hold.frozen || []).length} frozen where they were: don't restart the container or they'll be lost.`)
+      : corriendo
+        ? L(`Quedan ${corriendo} convirtiendo; cuando terminen podrás actualizar sin perder nada.`,
+            `${corriendo} still converting; once they finish you can update without losing anything.`)
+        : L("No queda nada convirtiendo: ya puedes actualizar.", "Nothing is converting: you can update now.");
+    banner = `<div class="pausebar">⏸ ${L("Cola en pausa: no empieza nada nuevo en ninguna máquina.", "Queue paused: nothing new starts on any machine.")} ${resto}</div>`;
+  } else if (sys.paused) banner = `<div class="pausebar">⏸ En pausa — ${esc(sys.paused)}${sys.pause_manual ? "" : ". Se reanuda sola."}</div>`;
   else if (sys.jellyfin_transcoding) banner = `<div class="pausebar">⏸ ${esc(sys.media_names || "Jellyfin")} ${L("está transcodificando…", "is transcoding…")}</div>`;
 
   let watch = "";
@@ -1386,12 +1509,17 @@ async function pollJobs() {
       pollJobs._w = Date.now();
       loadWorkers();
     }
-    const r = await fetch("/api/jobs");
+    // si llega una respuesta vieja (otro filtro, otra página) se descarta
+    const seq = (pollJobs._seq = (pollJobs._seq || 0) + 1);
+    const r = await fetch(jobsUrl());
     const d = await r.json();
-    const prevRunning = state.jobs.some((j) => j.status === "running");
+    if (seq !== pollJobs._seq) return;
+    const prevRunning = jobCount("running") > 0;
     const hadRep = !!(state.system && state.system.replace);
     state.jobs = d.jobs || [];
     state.system = d.system || {};
+    state.jobCounts = d.counts || null;
+    state.jobTotal = d.total ?? state.jobs.length;
     // no se repinta mientras hay un desplegable (máquina, perfil) o un campo
     // en uso: el repintado cada 2 s se llevaba por delante la selección a
     // medio hacer y el cambio se perdía
@@ -1400,14 +1528,14 @@ async function pollJobs() {
       && (ae.tagName === "SELECT" || ae.tagName === "INPUT");
     if (!usando) renderJobs();
     const rep = state.system.replace || null;
-    const running = state.jobs.some((j) => j.status === "running");
+    const running = jobCount("running") > 0;
     if (prevRunning && !running) load();  // refresca la biblioteca al terminar
     if (hadRep && !rep) {
       toast(L("Sustitución terminada", "Replacement finished"), "ok");
       load();
     }
     clearTimeout(pollJobs._t);
-    if (running || state.jobs.some((j) => j.status === "queued") || rep) {
+    if (running || jobCount("queued") > 0 || rep) {
       pollJobs._t = setTimeout(pollJobs, rep ? 800 : 2000);
     } else if (state.view === "queue" && state.system && (state.system.jellyfin_api || state.system.plex_api)) {
       pollJobs._t = setTimeout(pollJobs, 15000);  // refresca las sesiones de Jellyfin/Plex
@@ -1725,9 +1853,11 @@ document.addEventListener("change", async (e) => {
   // foco y el sondeo no repinta para no cortar la interacción, así que la
   // estimación se quedaba con la máquina anterior hasta soltar el foco
   try {
-    const d2 = await (await fetch("/api/jobs")).json();
+    const d2 = await (await fetch(jobsUrl())).json();
     state.jobs = d2.jobs || [];
     state.system = d2.system || {};
+    state.jobCounts = d2.counts || null;
+    state.jobTotal = d2.total ?? state.jobs.length;
     renderJobs();
   } catch (e) { /* si falla, el sondeo lo hará en el siguiente ciclo */ }
 });

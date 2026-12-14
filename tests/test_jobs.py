@@ -2033,5 +2033,194 @@ class TestVariasALaVez(Base):
         self.assertAlmostEqual(jobs.cost_for(3600, "nas"), 0.01)    # 100 W / 2 · 1 h · 0,20
 
 
+class TestColaPorPaginas(Base):
+    """La cola se pide por páginas, pero los chips cuentan todos los trabajos."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        for i in range(450):
+            self.add_job(f"q{i:03d}.mkv", worker="nadie")
+        self.add_job("r.mkv", status="running", worker="nadie")
+        for i in range(30):
+            self.add_job(f"d{i}.mkv", status="done", verify_ok=1 if i < 25 else 0)
+        self.add_job("e.mkv", status="error")
+        self.add_job("b.mkv", kind="bench", status="done")      # las pruebas de velocidad no cuentan
+
+    def test_cuenta_todos_aunque_devuelva_una_pagina(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        d = TestClient(app).get("/api/jobs").json()
+        self.assertEqual(len(d["jobs"]), 200)
+        self.assertEqual(d["counts"], {"": 482, "running": 1, "queued": 450, "done": 30,
+                                       "review": 5, "error": 1, "canceled": 0})
+        self.assertEqual(d["total"], 482)
+        self.assertEqual(d["jobs"][0]["status"], "running")      # el orden de siempre
+
+    def test_filtro_y_pagina_siguiente(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        d = c.get("/api/jobs", params={"filter": "queued", "limit": 400}).json()
+        self.assertEqual((len(d["jobs"]), d["total"]), (400, 450))
+        self.assertTrue(all(j["status"] == "queued" for j in d["jobs"]))
+        self.assertEqual(d["jobs"][0]["name"], "q000.mkv")      # en el orden en que saldrán
+        d = c.get("/api/jobs", params={"filter": "review"}).json()
+        self.assertEqual(sorted(j["name"] for j in d["jobs"]), [f"d{i}.mkv" for i in range(25, 30)])
+        d = c.get("/api/jobs", params={"filter": "raro", "limit": 999999}).json()
+        self.assertEqual((d["filter"], d["limit"], d["total"]), ("", 5000, 482))
+
+
+class TestPausaGeneral(Base):
+    """«Pausar cola»: nada nuevo en ninguna máquina, guardado aunque se reinicie."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        self.addCleanup(jobs._save_hold, None)
+
+    def test_sin_pausa_no_hay_estado(self):
+        self.assertIsNone(jobs.queue_hold())
+        self.assertIsNone(jobs.status()["hold"])
+
+    def test_dejar_terminar_no_entrega_nada_ni_toca_lo_que_corre(self):
+        corre = self.add_job("a.mkv", status="running", worker="nas", started=time.time())
+        self.add_job("b.mkv", worker="nas")
+        jobs.hold_queue("drain")
+        with mock.patch.object(jobs, "_build_cmd", return_value=(["true"], "/tmp/x.mkv", "")):
+            self.assertIsNone(jobs.claim("nas"))
+        self.assertEqual(self.job(corre)["pause_requested"] or 0, 0)   # sigue convirtiendo
+        self.assertEqual(jobs.status()["hold"]["mode"], "drain")
+        jobs.release_queue()
+        with mock.patch.object(jobs, "_build_cmd", return_value=(["true"], "/tmp/x.mkv", "")), \
+             mock.patch.object(jobs, "start_worker"):
+            self.assertIsNotNone(jobs.claim("nas"))
+
+    def test_congelar_y_reanudar_solo_lo_que_ella_paro(self):
+        a = self.add_job("a.mkv", status="running", worker="nas", started=time.time())
+        b = self.add_job("b.mkv", status="running", worker="pc", started=time.time())
+        tuyo = self.add_job("c.mkv", status="running", worker="pc", started=time.time(),
+                            pause_requested=1, pause_manual=1)          # pausado antes, a mano
+        hold = jobs.hold_queue("freeze")
+        self.assertEqual(sorted(hold["frozen"]), [a, b])
+        self.assertEqual([self.job(j)["pause_requested"] for j in (a, b)], [1, 1])
+        with mock.patch.object(jobs, "start_worker"):
+            r = jobs.release_queue()
+        self.assertEqual(r, {"resumed": 2, "failed": []})
+        self.assertEqual([self.job(j)["pause_requested"] for j in (a, b, tuyo)], [0, 0, 1])
+        self.assertIsNone(jobs.queue_hold())
+
+    def test_se_guarda_en_la_base(self):
+        jobs.hold_queue("drain")
+        from app import db
+        conn = db.connect()
+        try:
+            self.assertIn('"drain"', db.get_meta(conn, jobs.HOLD_KEY))
+        finally:
+            conn.close()
+
+    def test_modo_raro(self):
+        with self.assertRaises(ValueError):
+            jobs.hold_queue("tirar")
+
+    def test_api(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        self.assertEqual(c.post("/api/queue/pause", json={"mode": "x"}).status_code, 400)
+        self.assertEqual(c.post("/api/queue/pause", json={}).json()["hold"]["mode"], "drain")
+        self.assertEqual(c.get("/api/jobs").json()["system"]["hold"]["mode"], "drain")
+        with mock.patch.object(jobs, "start_worker"):
+            self.assertEqual(c.post("/api/queue/resume").json()["resumed"], 0)
+        self.assertIsNone(c.get("/api/jobs").json()["system"]["hold"])
+
+
+class TestPararElContenedor(Base):
+    """docker stop / actualización: lo que iba a medias se corta, se borra y vuelve a la cola."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        import tempfile
+        self.flag = os.path.join(tempfile.mkdtemp(prefix="stop-"), "stop-app")
+        p = mock.patch.object(jobs, "STOP_FLAG", self.flag)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(jobs._set, shutting=False, job_id=None, pid=None)
+
+    def salida(self, name):
+        path = os.path.join(OUT, "Peliculas", name)
+        self.write(path, b"a medias")
+        return path
+
+    def test_reencolar_borra_la_salida_y_limpia(self):
+        out = self.salida("a.mkv")
+        jid = self.add_job("a.mkv", status="running", out_path=out, progress=63.0, pid=123)
+        self.assertTrue(jobs._requeue_interrupted(self.conn, self.job(jid), "prueba"))
+        j = self.job(jid)
+        self.assertEqual((j["status"], j["progress"], j["out_path"], j["pid"]), ("queued", 0.0, None, None))
+        self.assertIn("reencolado: prueba", j["message"])
+        self.assertFalse(os.path.exists(out))
+
+    def test_solo_los_cortes_de_golpe_cuentan_para_el_tope(self):
+        jid = self.add_job("a.mkv", status="running")
+        for _ in range(5):                   # parar para actualizar: no cuenta
+            self.conn.execute("UPDATE jobs SET status='running' WHERE id=?", (jid,))
+            jobs._requeue_interrupted(self.conn, self.job(jid), "parado")
+        self.assertEqual(self.job(jid)["status"], "queued")
+        for i in range(jobs.INTERRUPT_MAX):
+            self.conn.execute("UPDATE jobs SET status='running' WHERE id=?", (jid,))
+            jobs._requeue_interrupted(self.conn, self.job(jid), "de golpe", count=True)
+        self.assertEqual(self.job(jid)["status"], "error")
+        self.assertIn("3 veces", self.job(jid)["message"])
+
+    def test_reiniciar_solo_la_app_no_corta_nada(self):
+        jid = self.add_job("a.mkv", status="running")
+        jobs._set(job_id=jid, pid=999999)
+        self.assertFalse(jobs.on_shutdown())
+        self.assertEqual(self.job(jid)["status"], "running")
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "señales POSIX")
+    def test_parar_el_contenedor_corta_handbrake_y_reencola(self):
+        import subprocess
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        out = self.salida("b.mkv")
+        jid = self.add_job("b.mkv", status="running", out_path=out, pid=proc.pid)
+        jobs._set(job_id=jid, pid=proc.pid)
+        open(self.flag, "w").close()
+        self.assertTrue(jobs.on_shutdown())
+        proc.wait(5)
+        self.assertIsNotNone(proc.returncode)            # HandBrake cortado
+        self.assertEqual(self.job(jid)["status"], "queued")
+        self.assertIn("el contenedor se paró", self.job(jid)["message"])
+        self.assertFalse(os.path.exists(out))
+
+    def test_al_arrancar_lo_cortado_de_golpe_vuelve_a_la_cola(self):
+        out = self.salida("c.mkv")
+        jid = self.add_job("c.mkv", status="running", out_path=out, pid=None)
+        with mock.patch.object(jobs, "_find_pid", return_value=None):
+            jobs._recover()
+        j = self.job(jid)
+        self.assertEqual((j["status"], j["interrupted"]), ("queued", 1))
+        self.assertIn("se cortó a medias", j["message"])
+        self.assertFalse(os.path.exists(out))
+
+    def test_un_agente_que_se_para_lo_devuelve_a_la_cola(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        out = self.salida("d.mkv")
+        jid = self.add_job("d.mkv", status="running", worker="nas", out_path=out)
+        r = TestClient(app).post(f"/api/worker/{jid}/finish",
+                                 json={"worker": "nas", "rc": 143, "requeue": True})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.job(jid)["status"], "queued")
+        self.assertIn("nas se paró", self.job(jid)["message"])
+        self.assertFalse(os.path.exists(out))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -122,6 +122,7 @@ MIGRATIONS = [
     ("jobs", "tg_msg_id", "INTEGER"),
     # codificadores de vídeo que ofrece el HandBrake de cada máquina (JSON)
     ("workers", "encoders", "TEXT"),
+    ("jobs", "interrupted", "INTEGER"),
 ]
 
 

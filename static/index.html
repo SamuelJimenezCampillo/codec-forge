@@ -97,7 +97,11 @@
       <h2 data-i18n="queue.title">Cola de conversión</h2>
       <p class="dim" id="queueinfo" data-i18n="queue.subtitle">Cada máquina convierte de uno en uno, salvo los agentes con más «conversiones a la vez» en Ajustes.</p>
     </div>
+    <div class="actions">
+      <button class="btn ghost" id="holdbtn">⏸ Pausar cola</button>
+    </div>
   </div>
+  <div class="holdbox" id="holdbox" hidden></div>
   <section class="chips" id="jobchips" hidden></section>
   <div class="queuebars" id="queuebars" hidden>
     <div class="jobselbar" id="jobselbar" hidden>
@@ -119,6 +123,7 @@
     </label>
   </div>
   <div id="jobs" class="jobs"></div>
+  <div class="jobsmore dim small" id="jobsmore" hidden></div>
   <div class="empty" id="jobsempty" hidden data-i18n="queue.empty">No hay conversiones en la cola.</div>
 </section>
 
@@ -136,6 +141,11 @@
 </section>
 
 <div class="selbar" id="selbar" hidden>
+  <!-- progreso de la comprobación de pistas, pegado encima de la barra -->
+  <div class="selprog" id="selprog" hidden>
+    <div class="scanbar-fill" id="selprog-fill"></div>
+    <span id="selprog-text"></span>
+  </div>
   <span id="selcount">0 seleccionados</span>
   <label class="dim" for="preset" data-i18n="lib.profile">Perfil:</label>
   <select id="preset"></select>
