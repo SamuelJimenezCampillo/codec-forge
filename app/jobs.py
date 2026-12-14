@@ -3491,7 +3491,7 @@ def _watch(job_id, job, pid, out_path, note=""):
             return
         log_lines.append(line)
         if len(log_lines) > 60:
-            del log_lines[-60:]
+            del log_lines[:-60]
 
     suspended = _pid_suspended(pid) if pid else False
     # Si el proceso está congelado hay que saber por qué: una pausa manual se
@@ -4293,15 +4293,16 @@ def retry(job_id):
         conn.close()
         return False
     job = dict(row)
-    if job["status"] == "done":
-        # la conversión que salió mal se borra: si no, la nueva saldría como
-        # «(1)» al lado de la mala (solo dentro de la carpeta de salida)
-        mala = output_file(job)
-        if mala:
-            try:
-                os.remove(mala)
-            except OSError:
-                pass
+    # lo que dejó el intento anterior (la conversión mala, o el trozo de una
+    # que falló o se cortó) se borra: si no, la nueva saldría como «(1)» al
+    # lado y lo viejo quedaría sin trabajo que lo recuerde. Solo dentro de la
+    # carpeta de salida.
+    vieja = output_file(job)
+    if vieja:
+        try:
+            os.remove(vieja)
+        except OSError:
+            pass
     # interrupted a 0: el tope de cortes seguidos es para este intento, no para
     # la vida entera del trabajo (si no, un reintento tras 2 cortes caía al 3.º)
     _update(conn, job_id, status="queued", progress=0.0, message=None, log=None,
@@ -4942,12 +4943,17 @@ def replace_original(job_id):
 
 def _valid_replace(ids):
     """Comprueba sin tocar nada qué trabajos se pueden sustituir. (items, errores)."""
-    items, errors = [], []
+    items, errors, vistos = [], [], set()
     for jid in [int(i) for i in ids]:
         item, err = _prepare_replace(jid)
+        if not err and item["job"]["path"] in vistos:
+            # el mismo fichero convertido dos veces: solo se sustituye con uno
+            err = _T("otro trabajo seleccionado sustituye ese mismo fichero: elige solo uno",
+                     "another selected job replaces that same file: pick only one")
         if err:
             errors.append({"id": jid, "error": err})
         else:
+            vistos.add(item["job"]["path"])
             items.append(item)
     return items, errors
 
@@ -5058,6 +5064,15 @@ def _replace_one(item, notify_item=True):
     prog = _CopyProgress(total)
     moved_backup = False
     tmp = dest + ".sustituyendo"
+    # la ruta de la copia se calculó al preparar el lote: si entretanto ya hay
+    # algo ahí (otra sustitución), se busca otro nombre. En _Originales no se
+    # pisa nunca nada.
+    if backup:
+        base, ext = os.path.splitext(backup)
+        n = 1
+        while os.path.exists(backup):
+            backup = f"{base} ({n}){ext}"
+            n += 1
     try:
         if backup:
             os.makedirs(os.path.dirname(backup), exist_ok=True)

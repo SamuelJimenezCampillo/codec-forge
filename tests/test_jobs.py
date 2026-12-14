@@ -4,12 +4,13 @@ import json
 import os
 import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 import unittest
 from unittest import mock
 
-from app import jobs, settings
+from app import jobs, scanner, settings
 from tests.base import LIB, OUT, PRESET, Base
 
 
@@ -2493,6 +2494,100 @@ class TestAvisosAgrupados(Base):
         self.assertEqual((res, err), ({"message_id": 5}, None))
         self.assertEqual(len(llamadas), 2)
         dormir.assert_called_once()
+
+
+class TestNoPerderDatos(Base):
+    """Casos que perdían el original, la caché o dejaban ficheros huérfanos."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(shutil.rmtree, os.path.join(LIB, jobs.ORIGINALS_NAME), True)
+
+    def test_dos_trabajos_del_mismo_fichero_no_se_sustituyen_juntos(self):
+        settings.update({"keep_originals": True})
+        self.write(os.path.join(LIB, "Peliculas", "Dup.mkv"), b"ORIGINAL")
+        a = self.add_job("Dup.mkv", status="done", verify_ok=1, size=8,
+                         out_path=self.write(os.path.join(OUT, "Peliculas", "Dup.mkv"), b"C1"))
+        b = self.add_job("Dup.mkv", status="done", verify_ok=1, size=8,
+                         out_path=self.write(os.path.join(OUT, "Peliculas", "Dup (1).mkv"), b"C2"))
+        self.addCleanup(lambda: [os.path.exists(p) and os.remove(p) for p in (
+            os.path.join(LIB, "Peliculas", "Dup.mkv"), os.path.join(OUT, "Peliculas", "Dup.mkv"),
+            os.path.join(OUT, "Peliculas", "Dup (1).mkv"))])
+        ok, errores = jobs.validate_replace([a, b])
+        self.assertEqual([o["id"] for o in ok], [a])
+        self.assertEqual(errores[0]["id"], b)
+        self.assertIn("mismo fichero", errores[0]["error"])
+
+    def test_la_copia_en_originales_no_se_pisa_nunca(self):
+        settings.update({"keep_originals": True})
+        src = self.write(os.path.join(LIB, "Peliculas", "Pisa.mkv"), b"CONVERSION-1")
+        out = self.write(os.path.join(OUT, "Peliculas", "Pisa.mkv"), b"CONVERSION-2")
+        jid = self.add_job("Pisa.mkv", status="done", verify_ok=1, size=12, out_path=out)
+        self.addCleanup(lambda: os.path.exists(src) and os.remove(src))
+        item, err = jobs._prepare_replace(jid)
+        self.assertIsNone(err)
+        # entre preparar y mover, otra sustitución dejó ahí el original de verdad
+        self.write(item["backup"], b"ORIGINAL-DE-VERDAD")
+        with mock.patch.object(jobs.scanner, "scan", lambda **k: None), \
+             mock.patch.object(jobs, "notify_event", lambda *a, **k: None):
+            ok, err = jobs._replace_one(item, notify_item=False)
+        self.assertTrue(ok, err)
+        d = os.path.dirname(item["backup"])
+        with open(item["backup"], "rb") as fh:
+            self.assertEqual(fh.read(), b"ORIGINAL-DE-VERDAD")
+        with open(os.path.join(d, "Pisa (1).mkv"), "rb") as fh:
+            self.assertEqual(fh.read(), b"CONVERSION-1")
+
+    def test_reintentar_un_error_borra_el_trozo_que_dejo(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "trozo.mkv"), b"a medias")
+        self.addCleanup(lambda: os.path.exists(out) and os.remove(out))
+        jid = self.add_job("trozo.mkv", status="error", out_path=out)
+        with mock.patch.object(jobs, "start_worker"):
+            self.assertTrue(jobs.retry(jid))
+        self.assertFalse(os.path.exists(out))
+        self.assertIsNone(self.job(jid)["out_path"])
+
+
+class TestEscaneoSinMontaje(Base):
+    """Con la biblioteca sin montar, un escaneo no puede vaciar la caché."""
+
+    def escanear(self, base):
+        with mock.patch.object(scanner, "ROOT", base):
+            scanner.state["running"] = False
+            scanner.scan(force=False)
+            limite = time.time() + 20          # el escaneo va en su hilo
+            while scanner.state["running"] and time.time() < limite:
+                time.sleep(0.02)
+        return scanner.state.get("error")
+
+    def filas(self):
+        return {r["path"] for r in self.conn.execute("SELECT path FROM files")}
+
+    def meter(self, path):
+        self.conn.execute("INSERT INTO files (path, name, dir, size, mtime, ctime, vcodec, probe_ok)"
+                          " VALUES (?,?,?,?,?,?,?,1)",
+                          (path, os.path.basename(path), os.path.dirname(path), 5, 1.0, 1.0, "h264"))
+        self.conn.commit()
+
+    def test_raiz_vacia_conserva_todo(self):
+        base = tempfile.mkdtemp(prefix="nomontada-")
+        self.addCleanup(shutil.rmtree, base, True)
+        self.meter(f"{base}/Peliculas/a.mkv")
+        err = self.escanear(base)
+        self.assertEqual(self.filas(), {f"{base}/Peliculas/a.mkv"})
+        self.assertIn("sin montar", err)
+
+    def test_un_montaje_caido_no_borra_lo_suyo_pero_lo_borrado_de_verdad_si(self):
+        base = tempfile.mkdtemp(prefix="medio-")
+        self.addCleanup(shutil.rmtree, base, True)
+        os.makedirs(f"{base}/SSD")                       # montaje caído: carpeta vacía
+        os.makedirs(f"{base}/HDD/Peliculas")
+        open(f"{base}/HDD/Peliculas/sigue.mkv", "wb").close()
+        self.meter(f"{base}/SSD/Series/x.mkv")
+        self.meter(f"{base}/HDD/Peliculas/sigue.mkv")
+        self.meter(f"{base}/HDD/Peliculas/borrado.mkv")
+        self.escanear(base)
+        self.assertEqual(self.filas(), {f"{base}/SSD/Series/x.mkv", f"{base}/HDD/Peliculas/sigue.mkv"})
 
 
 if __name__ == "__main__":
