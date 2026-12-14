@@ -608,6 +608,126 @@ class TestCosteElectrico(Base):
         self.assertIsNone(row["cost"])               # ni empezó
 
 
+class TestPrevisualizarPistas(Base):
+    """Antes de encolar se sabe qué audio y subtítulos tendrá la salida."""
+
+    AUDIO = [
+        {"n": 1, "lang": "eng", "channels": 6, "codec": "truehd", "br": 3000},
+        {"n": 2, "lang": "spa", "channels": 6, "codec": "ac3", "br": 640},
+    ]
+    SUBS = [
+        {"n": 1, "lang": "spa", "codec": "subrip", "forced": False},
+        {"n": 2, "lang": "eng", "codec": "hdmv_pgs_subtitle", "forced": False},
+    ]
+
+    def perfil(self, **extra):
+        base = {"full": "X", "format": "av_mkv", "audio_langs": ["spa"],
+                "audio_list": ["copy"], "audio_copy_mask": [], "audio_fallback": "av_aac",
+                "audio_behavior": "first", "audio_encoder": "copy",
+                "sub_langs": [], "sub_behavior": "none", "sub_burn": "none"}
+        base.update(extra)
+        return base
+
+    def prever(self, perfil, audio=None, subs=None):
+        settings.update({"audio_langs": ""})        # manda el perfil
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=perfil), \
+             mock.patch.object(jobs, "_audio_tracks", return_value=self.AUDIO if audio is None else audio), \
+             mock.patch.object(jobs, "_sub_tracks", return_value=self.SUBS if subs is None else subs):
+            return jobs.preview_tracks(os.path.join(LIB, "Peliculas", "a.mkv"), "X")
+
+    def test_perfil_normal_copia_el_idioma_elegido(self):
+        r = self.prever(self.perfil())
+        self.assertEqual(r["audio_in"], 2)
+        self.assertEqual([(a["lang"], a["how"]) for a in r["audio_out"]], [("spa", "copia ac3")])
+        self.assertEqual(r["warnings"], [])
+
+    def test_audiolist_vacia_avisa_de_que_no_habra_audio(self):
+        r = self.prever(self.perfil(audio_list=[]))
+        self.assertEqual(r["audio_out"], [])
+        self.assertIn("NO tendrá audio", r["warnings"][0])
+        self.assertTrue(any("AudioList" in w for w in r["warnings"]))
+
+    def test_passthru_sin_fallback_recodifica_a_aac(self):
+        # comprobado con HandBrake 1.9: con «none» no quita la pista, la pasa a AAC
+        r = self.prever(self.perfil(audio_list=["copy:aac"], audio_fallback="none"))
+        self.assertEqual([a["how"] for a in r["audio_out"]], ["av_aac"])
+        self.assertEqual(r["warnings"], [])
+
+    def test_las_pistas_secundarias_solo_llevan_el_primer_codec(self):
+        # AudioSecondaryEncoderMode (por defecto): la 1.ª elegida, todos; el resto, el primero
+        r = self.prever(self.perfil(audio_langs=[], audio_behavior="all", audio_list=["copy", "av_aac"]))
+        self.assertEqual([(a["lang"], a["how"]) for a in r["audio_out"]],
+                         [("eng", "copia truehd"), ("eng", "av_aac"), ("spa", "copia ac3")])
+        r = self.prever(self.perfil(audio_langs=[], audio_behavior="all", audio_list=["copy", "av_aac"],
+                                    audio_secondary_first=False))
+        self.assertEqual(len(r["audio_out"]), 4)
+
+    def test_lista_de_idiomas_de_la_app_ignora_ninguna_del_perfil(self):
+        settings.update({"audio_langs": "spa", "audio_prefer_lightest": False})
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=self.perfil(audio_behavior="none")), \
+             mock.patch.object(jobs, "_audio_tracks", return_value=self.AUDIO), \
+             mock.patch.object(jobs, "_sub_tracks", return_value=[]):
+            r = jobs.preview_tracks(os.path.join(LIB, "Peliculas", "a.mkv"), "X")
+        self.assertEqual([a["lang"] for a in r["audio_out"]], ["spa"])
+
+    def test_passthru_con_fallback_recodifica(self):
+        r = self.prever(self.perfil(audio_list=["copy:aac"], audio_fallback="av_aac"))
+        self.assertEqual([a["how"] for a in r["audio_out"]], ["av_aac"])
+        self.assertEqual(r["warnings"], [])
+
+    def test_seleccion_none_deja_sin_audio(self):
+        # sin idiomas ni en el perfil ni en Ajustes: la app no pasa lista y manda «ninguna»
+        r = self.prever(self.perfil(audio_behavior="none", audio_langs=[]))
+        self.assertEqual(r["audio_out"], [])
+        self.assertIn("NO tendrá audio", r["warnings"][0])
+
+    def test_sin_coincidencia_manda_el_ajuste_de_la_app(self):
+        # Ajustes → Audio «si no hay ninguno de esos idiomas» = todas
+        r = self.prever(self.perfil(audio_langs=["jpn"]))
+        self.assertEqual([a["lang"] for a in r["audio_out"]], ["eng", "spa"])
+
+    def test_regla_de_handbrake_sin_coincidencia(self):
+        self.assertEqual(jobs._hb_select(self.AUDIO, ["jpn"], "first", True), self.AUDIO[:1])
+        self.assertEqual(jobs._hb_select(self.SUBS, ["jpn"], "all", False), [])
+
+    def test_todas_y_dos_codificadores(self):
+        r = self.prever(self.perfil(audio_langs=[], audio_behavior="all",
+                                    audio_list=["copy", "av_aac"]))
+        self.assertEqual(len(r["audio_out"]), 3)          # 1.ª pista x2 + la otra x1
+
+    def test_sin_audio_en_el_original_no_avisa(self):
+        r = self.prever(self.perfil(audio_list=[]), audio=[], subs=[])
+        self.assertEqual((r["audio_in"], r["audio_out"], r["warnings"]), (0, [], []))
+
+    def test_subtitulos_por_defecto_no_se_conservan(self):
+        r = self.prever(self.perfil())
+        self.assertEqual((r["subs_in"], r["subs_out"]), (2, []))
+
+    def test_subtitulos_todos_y_quemado(self):
+        r = self.prever(self.perfil(sub_behavior="all", sub_burn="first"))
+        self.assertEqual([(t["lang"], t["how"]) for t in r["subs_out"]],
+                         [("spa", "quemado"), ("eng", "copia")])
+
+    def test_mp4_pierde_los_subtitulos_de_imagen(self):
+        r = self.prever(self.perfil(format="av_mp4", sub_behavior="all"))
+        self.assertEqual([t["lang"] for t in r["subs_out"]], ["spa"])
+        self.assertTrue(any("MP4" in w for w in r["warnings"]))
+
+    def test_api_previsualiza_sin_encolar(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        path = self.write(os.path.join(LIB, "Peliculas", "a.mkv"), b"A")
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=self.perfil(audio_list=[])), \
+             mock.patch.object(jobs, "_audio_tracks", return_value=self.AUDIO), \
+             mock.patch.object(jobs, "_sub_tracks", return_value=[]):
+            r = TestClient(app).post("/api/jobs/preview", json={"paths": [path], "preset": PRESET})
+        self.assertEqual(r.status_code, 200)
+        item = r.json()["items"][0]
+        self.assertEqual(item["name"], "a.mkv")
+        self.assertIn("NO tendrá audio", item["warnings"][0])
+        self.assertEqual(jobs.list_jobs(), [])             # no se ha encolado nada
+
+
 class TestPlex(Base):
     """Plex se vigila igual que Jellyfin: solo cuenta la transcodificación real."""
 

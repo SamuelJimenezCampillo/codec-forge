@@ -965,6 +965,16 @@ def load_presets():
                 "audio_fallback": p.get("AudioEncoderFallback"),
                 "audio_bitrate": ((p.get("AudioList") or [{}])[0] or {}).get("AudioBitrate"),
                 "audio_mixdown": ((p.get("AudioList") or [{}])[0] or {}).get("AudioMixdown"),
+                # lista completa de codificadores y reglas de selección: con
+                # ellos se predice qué pistas tendrá la salida antes de encolar
+                "audio_list": [str((a or {}).get("AudioEncoder") or "").lower()
+                               for a in (p.get("AudioList") or [])],
+                "audio_secondary_first": p.get("AudioSecondaryEncoderMode", True) is not False,
+                "audio_behavior": (p.get("AudioTrackSelectionBehavior") or "first").lower(),
+                "sub_langs": [str(x).strip().lower()
+                              for x in (p.get("SubtitleLanguageList") or [])],
+                "sub_behavior": (p.get("SubtitleTrackSelectionBehavior") or "none").lower(),
+                "sub_burn": (p.get("SubtitleBurnBehavior") or "none").lower(),
                 "type": p.get("Type"),
                 "codec": _encoder_codec(p.get("VideoEncoder")),
                 "mine": bool(path) and path[0] == "My Presets",
@@ -1423,6 +1433,173 @@ def _audio_plan(path, preset_full):
         for t in sorted(chosen, key=lambda t: t["n"])
     )
     return args, " (audio más ligero — %s)" % desc
+
+
+# ---------------------------------------------------------------- previsualización de pistas
+# Qué pistas tendrá la salida, calculado ANTES de encolar con las mismas reglas
+# que HandBrake (selección por idioma + lista de codificadores + passthru). Un
+# perfil con AudioList vacía o un passthru sin fallback dejaba la conversión sin
+# audio y solo se sabía al verificarla, después de horas convirtiendo.
+
+# códec de ffprobe -> nombre de passthru de HandBrake (copy:<nombre>)
+_HB_COPY = {"aac": "aac", "ac3": "ac3", "eac3": "eac3", "dts": "dts",
+            "truehd": "truehd", "mp3": "mp3", "mp2": "mp2", "flac": "flac", "opus": "opus"}
+# subtítulos de imagen: MP4 no los admite salvo quemados
+_BITMAP_SUBS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
+
+
+def _sub_tracks(path):
+    """Pistas de subtítulos en orden: n, idioma, códec y si son forzadas. None si falla."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "s",
+             "-show_entries", "stream=index,codec_name:stream_tags=language:stream_disposition=forced",
+             "-of", "json", path],
+            capture_output=True, text=True, timeout=90,
+        )
+        data = json.loads(r.stdout or "{}")
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return None
+    out = []
+    for st in data.get("streams", []):
+        lang = ((st.get("tags") or {}).get("language") or "").strip().lower()
+        out.append({"n": len(out) + 1, "lang": _LANG_ALIAS.get(lang, lang) or "und",
+                    "codec": (st.get("codec_name") or "").lower(),
+                    "forced": bool((st.get("disposition") or {}).get("forced"))})
+    return out
+
+
+def _hb_select(tracks, langs, behavior, first_if_none):
+    """Pistas que elige HandBrake por idioma (AudioTrackSelectionBehavior y similares)."""
+    if behavior == "none" or not tracks:
+        return []
+    if not langs or "any" in langs:
+        return list(tracks) if behavior == "all" else tracks[:1]
+    sel = []
+    for lang in langs:
+        match = [t for t in tracks if t["lang"] == lang and t not in sel]
+        sel += match if behavior == "all" else match[:1]
+    if not sel and first_if_none:
+        sel = tracks[:1]           # ninguna casa: HandBrake se queda con la primera
+    return sel
+
+
+def _hb_encode(enc, codec, mask, fallback):
+    """Cómo sale una pista con ese codificador: 'copia ac3', 'av_aac'…
+
+    Si no se puede copiar se usa el códec de reserva; con «none» o sin él,
+    HandBrake (1.9) recodifica a AAC: no descarta la pista (comprobado).
+    """
+    enc = (enc or "").lower()
+    if not enc.startswith("copy"):
+        return enc or "av_aac"
+    if ":" in enc:
+        allowed = [enc.split(":", 1)[1]]
+    else:
+        # passthru automático: lo que permita AudioCopyMask (vacía = todo)
+        allowed = [m.split(":", 1)[1] for m in mask if ":" in m] or list(_HB_COPY.values()) + ["dtshd"]
+    hb = _HB_COPY.get(codec)
+    if hb and (hb in allowed or (hb == "dts" and "dtshd" in allowed)):
+        return f"copia {hb}"
+    fb = (fallback or "").lower()
+    return fb if fb not in ("", "none") else "av_aac"
+
+
+
+
+
+def preview_tracks(path, preset_full):
+    """Pistas de audio y subtítulos previstas para la salida. No toca nada.
+
+    Devuelve {audio_in, audio_out, subs_in, subs_out, warnings, note}. Cada pista de
+    salida: {lang, codec, how}. `how` dice si se copia, se recodifica o se quema.
+    """
+    pcfg = _preset_audio_cfg(preset_full)
+    if not pcfg:
+        raise ValueError(_T("perfil desconocido", "unknown profile"))
+    a_src = _audio_tracks(path)
+    s_src = _sub_tracks(path)
+    res = {"audio_in": len(a_src or []), "audio_out": [], "subs_in": len(s_src or []),
+           "subs_out": [], "warnings": [], "note": ""}
+    if a_src is None:
+        res["warnings"].append(_T("ffprobe no pudo leer el fichero", "ffprobe could not read the file"))
+        return res
+
+    mask = pcfg.get("audio_copy_mask") or []
+    fallback = pcfg.get("audio_fallback")
+    args, note = _audio_plan(path, preset_full) if a_src else ([], "")
+    res["note"] = note.strip(" ()")
+    if "--audio" in args:
+        # pistas concretas elegidas por la app, todas con el mismo codificador
+        idx = [int(x) for x in args[args.index("--audio") + 1].split(",")]
+        enc = args[args.index("-E") + 1] if "-E" in args else (pcfg.get("audio_encoder") or "")
+        fb = args[args.index("--audio-fallback") + 1] if "--audio-fallback" in args else fallback
+        chosen = [t for t in a_src if t["n"] in idx]
+        encoders = [enc]
+
+    else:
+        langs = pcfg.get("audio_langs") or []
+        if "--audio-lang-list" in args:
+            langs = args[args.index("--audio-lang-list") + 1].split(",")
+        behavior = pcfg.get("audio_behavior") or "first"
+        if "--audio-lang-list" in args and behavior == "none":
+            behavior = "first"     # con la lista de idiomas de la app HandBrake elige igualmente
+        chosen = _hb_select(a_src, langs, behavior, True)
+        encoders = pcfg.get("audio_list") or []
+
+        fb = fallback
+        if a_src and chosen and not encoders:
+            res["warnings"].append(_T(
+                "el perfil no tiene ningún codificador de audio (AudioList vacía)",
+                "the profile has no audio encoder (empty AudioList)"))
+    # AudioSecondaryEncoderMode (activado por defecto en HandBrake): solo la
+    # primera pista elegida sale con todos los códecs de AudioList; las demás,
+    # solo con el primero. Comprobado con HandBrake 1.9.
+    solo_primero = bool(pcfg.get("audio_secondary_first", True))
+    for n, t in enumerate(chosen):
+        for enc in (encoders if n == 0 or not solo_primero else encoders[:1]):
+            res["audio_out"].append({"lang": t["lang"], "codec": t["codec"],
+                                     "how": _hb_encode(enc, t["codec"], mask, fb),
+                                     "channels": t["channels"]})
+    if a_src and not res["audio_out"]:
+        res["warnings"].insert(0, _T("la salida NO tendrá audio", "the output will have NO audio"))
+
+    if s_src:
+        subs = _hb_select(s_src, pcfg.get("sub_langs") or [], pcfg.get("sub_behavior") or "none", False)
+        burn = pcfg.get("sub_burn") or "none"
+        quemar = subs[0] if subs and burn in ("first", "foreign_first") else None
+        mp4 = (pcfg.get("format") or "").endswith("mp4")
+        sin_sitio = []
+        for t in subs:
+            if t is quemar:
+                res["subs_out"].append({"lang": t["lang"], "codec": t["codec"], "how": "quemado"})
+            elif mp4 and t["codec"] in _BITMAP_SUBS:
+                sin_sitio.append(t)
+            else:
+                res["subs_out"].append({"lang": t["lang"], "codec": t["codec"], "how": "copia"})
+        if sin_sitio:
+            res["warnings"].append(_T(
+                "MP4 no admite subtítulos de imagen: se pierden %d" % len(sin_sitio),
+                "MP4 cannot hold image subtitles: %d dropped" % len(sin_sitio)))
+    return res
+
+
+def preview_many(paths, preset_full, limit=10):
+    """Previsualización de varios ficheros (los primeros `limit`: ffprobe no es gratis)."""
+    out = []
+    for path in paths[:limit]:
+        if not path.startswith(LIBRARY_ROOT + "/"):
+            continue
+        item = {"path": path, "name": os.path.basename(path)}
+        try:
+            item.update(preview_tracks(path, preset_full))
+        except ValueError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            item.update(audio_in=0, audio_out=[], subs_in=0, subs_out=[], note="",
+                        warnings=[f"{type(e).__name__}: {e}"[:200]])
+        out.append(item)
+    return {"items": out, "unchecked": max(0, len(paths) - limit)}
 
 
 # ISO 639-1 -> 639-2/B: HandBrake compara con los códigos B, así que una pista

@@ -514,12 +514,59 @@ async function loadWorkers() {
 }
 
 /* ---------------- convertir ---------------- */
+// Antes de encolar se enseña qué pistas de audio y subtítulos tendrá cada
+// salida con el perfil elegido: un perfil sin audio se descubría al verificar
+// la conversión, horas después.
+async function tracksPreview(paths) {
+  try {
+    const r = await fetch("/api/jobs/preview", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
+    });
+    return r.ok ? await r.json() : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function tracksPreviewText(pv, total) {
+  const how = (h) => h === "quemado" ? L("quemado", "burned in")
+    : h.startsWith("copia ") ? L(h, h.replace("copia", "copy")) : h;
+  const pista = (t) => `${t.lang} ${t.codec}${t.channels && t.channels !== 2 ? ` ${t.channels}ch` : ""} → ${how(t.how)}`;
+  const items = pv.items || [];
+  const sinAudio = items.filter((i) => i.audio_in > 0 && !(i.audio_out || []).length);
+  const partes = [];
+  if (sinAudio.length) {
+    partes.push(L(`⚠ ATENCIÓN: ${sinAudio.length === 1 ? "1 fichero se quedará" : `${sinAudio.length} ficheros se quedarán`} SIN AUDIO con este perfil.`,
+                  `⚠ WARNING: ${sinAudio.length === 1 ? "1 file will have" : `${sinAudio.length} files will have`} NO AUDIO with this profile.`));
+  }
+  partes.push(L("Salida prevista:", "Expected output:"));
+  items.forEach((i) => {
+    const a = i.audio_out || [], sb = i.subs_out || [];
+    const lineas = [`· ${i.name}`];
+    lineas.push(`   ${L("Audio", "Audio")} ${i.audio_in} → ${a.length}${a.length ? ": " + a.map(pista).join(", ") : ""}`);
+    lineas.push(`   ${L("Subtítulos", "Subtitles")} ${i.subs_in} → ${sb.length}${sb.length ? ": " + sb.map((t) => t.how === "quemado" ? `${t.lang} (${how(t.how)})` : t.lang).join(", ") : ""}`);
+    (i.warnings || []).forEach((w) => lineas.push(`   ⚠ ${w}`));
+    partes.push(lineas.join("\n"));
+  });
+  if (pv.unchecked) {
+    partes.push(L(`(y ${pv.unchecked} más sin revisar: se comprueban solo los 10 primeros)`,
+                  `(and ${pv.unchecked} more not checked: only the first 10 are)`));
+  }
+  partes.push(L(`¿Encolar ${total} conversión${total === 1 ? "" : "es"}?`, `Queue ${total} job${total === 1 ? "" : "s"}?`));
+  return partes.join("\n\n");
+}
+
 $("#convert").addEventListener("click", async () => {
   const paths = [...state.selected];
   if (!paths.length) return;
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
   $("#convert").disabled = true;
   try {
+    toast(L("Comprobando las pistas de audio y subtítulos…", "Checking audio and subtitle tracks…"));
+    const pv = await tracksPreview(paths);
+    // si la comprobación falla (sin ffprobe, red…) se encola como antes
+    if (pv && (pv.items || []).length && !confirm(tracksPreviewText(pv, paths.length))) return;
     const r = await fetch("/api/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

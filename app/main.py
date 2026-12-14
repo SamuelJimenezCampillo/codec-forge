@@ -542,6 +542,17 @@ def job_create(req: JobRequest):
     return {"created": len(ids), "ids": ids, "skipped": skipped}
 
 
+@app.post("/api/jobs/preview")
+def job_preview(req: JobRequest):
+    """Pistas de audio y subtítulos que tendrá cada salida, antes de encolar."""
+    if not req.paths:
+        raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
+    try:
+        return jobs.preview_many(req.paths, req.preset)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
 class MoveIn(BaseModel):
     dir: str = "up"
 
