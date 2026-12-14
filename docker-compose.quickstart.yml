@@ -9,7 +9,11 @@
 # Ajustes de la web y se guarda en ./data.
 services:
   codec-forge:
-    build: .
+    build:
+      context: .
+      # versión que anuncia la imagen (etiqueta OCI); a mano: VERSION=1.1.2
+      args:
+        VERSION: ${VERSION:-dev}
     container_name: ${NAME:-codec-forge}
     restart: unless-stopped
     ports:

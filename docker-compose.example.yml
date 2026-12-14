@@ -8,7 +8,11 @@
 # conversión cuando lo apruebas en la web).
 services:
   codec-forge:
-    build: .
+    build:
+      context: .
+      # versión que anuncia la imagen (etiqueta OCI): VERSION=1.1.2 docker compose build
+      args:
+        VERSION: ${VERSION:-dev}
     container_name: codec-forge
     environment:
       - LIBRARY_ROOT=/media

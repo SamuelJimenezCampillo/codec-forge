@@ -3,6 +3,11 @@ name: imagen
 # Publica la imagen en GitHub Container Registry al empujar una etiqueta (v1.0.0
 # → ghcr.io/samueljimenezcampillo/codec-forge:1.0.0) y deja :latest.
 # También se puede lanzar a mano desde la pestaña Actions.
+#
+# Las etiquetas OCI (org.opencontainers.image.*) viven en los Dockerfile; aquí
+# solo se les pasan los valores. La versión sale del tag y se compara con
+# app/version.py: si no cuadran, el build falla antes de publicar una imagen que
+# diga una versión y contenga otra.
 
 on:
   push:
@@ -30,8 +35,20 @@ jobs:
       - name: Etiquetas
         id: etiquetas
         run: |
-          etiqueta="${GITHUB_REF_NAME#v}"
+          version="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' app/version.py)"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "${GITHUB_REF_NAME#v}" ]; then
+            etiqueta="${GITHUB_REF_NAME#v}"
+            if [ "${etiqueta}" != "${version}" ]; then
+              echo "::error::el tag ${GITHUB_REF_NAME} no coincide con app/version.py (${version})"
+              exit 1
+            fi
+          else
+            # lanzado a mano, sin tag: versión de la app + commit corto
+            etiqueta="${version}-$(echo "${GITHUB_SHA}" | cut -c1-7)"
+          fi
           echo "tag=${etiqueta}" >> "$GITHUB_OUTPUT"
+          echo "fecha=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "versión de la imagen: ${etiqueta} (app/version.py: ${version})"
 
       - uses: docker/build-push-action@v6
         with:
@@ -41,11 +58,10 @@ jobs:
           tags: |
             ghcr.io/samueljimenezcampillo/codec-forge:${{ steps.etiquetas.outputs.tag }}
             ghcr.io/samueljimenezcampillo/codec-forge:latest
-          labels: |
-            org.opencontainers.image.title=Codec Forge
-            org.opencontainers.image.description=Auditoría de codecs y conversión de la biblioteca con HandBrake (AV1/H.265)
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.licenses=MIT
+          build-args: |
+            VERSION=${{ steps.etiquetas.outputs.tag }}
+            BUILD_DATE=${{ steps.etiquetas.outputs.fecha }}
+            VCS_REF=${{ github.sha }}
 
   # agente de conversión (la otra máquina), mismo trato
   publicar-agente:
@@ -67,7 +83,19 @@ jobs:
 
       - name: Etiquetas
         id: etiquetas
-        run: echo "tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          version="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' app/version.py)"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "${GITHUB_REF_NAME#v}" ]; then
+            etiqueta="${GITHUB_REF_NAME#v}"
+            if [ "${etiqueta}" != "${version}" ]; then
+              echo "::error::el tag ${GITHUB_REF_NAME} no coincide con app/version.py (${version})"
+              exit 1
+            fi
+          else
+            etiqueta="${version}-$(echo "${GITHUB_SHA}" | cut -c1-7)"
+          fi
+          echo "tag=${etiqueta}" >> "$GITHUB_OUTPUT"
+          echo "fecha=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/build-push-action@v6
         with:
@@ -78,8 +106,7 @@ jobs:
           tags: |
             ghcr.io/samueljimenezcampillo/codec-forge-worker:${{ steps.etiquetas.outputs.tag }}
             ghcr.io/samueljimenezcampillo/codec-forge-worker:latest
-          labels: |
-            org.opencontainers.image.title=Codec Forge · agente
-            org.opencontainers.image.description=Agente de conversión de Codec Forge
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.licenses=MIT
+          build-args: |
+            VERSION=${{ steps.etiquetas.outputs.tag }}
+            BUILD_DATE=${{ steps.etiquetas.outputs.fecha }}
+            VCS_REF=${{ github.sha }}
