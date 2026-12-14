@@ -274,6 +274,7 @@ async function load(append = false, keep = false) {
     renderRows(d, append);
     renderFooter(d);
     syncUrl();
+    syncQueueSticky();     // la miga de pan puede cambiar el alto de la cabecera
   } catch (e) {
     console.error(e);
   } finally {
@@ -781,12 +782,18 @@ const STATUS_LABEL = {
 };
 const statusLabel = (st) => (STATUS_LABEL[LANG] || STATUS_LABEL.es)[st] || st;
 
+// Lo que va fijo bajo la cabecera (títulos de la tabla, barras de la cola)
+// se coloca según lo que la cabecera mide de verdad: en una tablet se parte en
+// dos líneas, y con una altura fija quedaba tapado.
 function syncQueueSticky() {
   const top = document.querySelector(".top");
-  const bars = $("#queuebars");
-  if (top && bars) bars.style.top = top.offsetHeight + "px";
+  if (top) document.documentElement.style.setProperty("--top-h", top.offsetHeight + "px");
 }
 window.addEventListener("resize", syncQueueSticky);
+window.addEventListener("orientationchange", syncQueueSticky);
+if (window.ResizeObserver) {
+  new ResizeObserver(syncQueueSticky).observe(document.querySelector(".top"));
+}
 
 // los mensajes de estado los escribe el servidor en español; aquí se traducen
 const MSGS = [
@@ -1988,6 +1995,7 @@ function setView(v) {
   if (v === "settings") renderSettings();
   renderSelbar();
   syncUrl();
+  syncQueueSticky();       // cada vista deja la cabecera con otro alto
 }
 $("#tab-lib").addEventListener("click", () => setView("lib"));
 $("#tab-queue").addEventListener("click", () => setView("queue"));
