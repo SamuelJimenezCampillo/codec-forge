@@ -20,12 +20,19 @@ jobs:
 
       # el creador de perfiles genera un vídeo de prueba con ffmpeg
       # El runner de GitHub se ha quedado colgado en apt (16 min en ffmpeg):
-      # cada orden va con timeout y se reintenta; el paso entero, acotado.
+      # apt va bajo timeout (y sudo por fuera para que la señal le llegue a él,
+      # no a sudo), con sus propios timeouts de red y reintento; el paso, 8 min.
       - name: ffmpeg
         timeout-minutes: 8
         run: |
+          export DEBIAN_FRONTEND=noninteractive
+          APT="sudo timeout --kill-after=10 90 apt-get"
           for intento in 1 2; do
-            if timeout 100 sudo apt-get update -qq && timeout 100 sudo apt-get install -y -qq ffmpeg; then
+            if $APT -o Acquire::Retries=2 -o Acquire::http::Timeout=30 \
+                   -o Acquire::https::Timeout=30 update -qq && \
+               $APT -o DPkg::Lock::Timeout=60 -o Acquire::Retries=2 \
+                   -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
+                   install -y -qq ffmpeg; then
               exit 0
             fi
             echo "apt falló o se colgó (intento $intento); reintento en 5 s"
