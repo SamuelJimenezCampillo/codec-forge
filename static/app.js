@@ -1178,7 +1178,7 @@ function setView(v) {
   $("#tab-settings").classList.toggle("on", v === "settings");
   $("#search").style.display = v === "lib" ? "" : "none";
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
-  $("reclabel").style.display = v === "lib" ? "flex" : "none";
+  $("#reclabel").style.display = v === "lib" ? "flex" : "none";
   if (v === "queue") pollJobs();
   if (v === "pending") { updateScopeLabels(); loadPending(); }
   if (v === "settings") renderSettings();
