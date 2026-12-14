@@ -62,7 +62,7 @@ const I18N = {
     "pending.machine": "Máquina:",
     "pending.machine.title": "Dónde se ejecutará: la velocidad estimada depende de la máquina",
     "pending.enqueueAll": "Encolar todo",
-    "queue.title": "Cola de conversión", "queue.subtitle": "Los trabajos se ejecutan de uno en uno.",
+    "queue.title": "Cola de conversión", "queue.subtitle": "Cada máquina convierte de uno en uno, salvo los agentes con más «conversiones a la vez» en Ajustes.",
     "queue.selectall": "Seleccionar todo", "queue.selectall.title": "Marcar o desmarcar todos los trabajos de la lista",
     "queue.empty": "No hay conversiones en la cola.",
     "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
@@ -96,7 +96,7 @@ const I18N = {
     "pending.machine": "Machine:",
     "pending.machine.title": "Where it will run: the estimated speed depends on the machine",
     "pending.enqueueAll": "Enqueue all",
-    "queue.title": "Conversion queue", "queue.subtitle": "Jobs run one at a time.",
+    "queue.title": "Conversion queue", "queue.subtitle": "Each machine converts one job at a time, unless an agent has more «jobs at once» in Settings.",
     "queue.selectall": "Select all", "queue.selectall.title": "Check or uncheck every job in the list",
     "queue.empty": "The queue is empty.",
     "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
@@ -543,7 +543,9 @@ async function loadWorkers() {
   sel.innerHTML = state.workers.map((w) => {
     const st = w.online ? "" : L(" (sin conexión)", " (offline)");
     const cur = "";   // el % vive en la cola y en el tooltip; aquí solo estorba
-    const title = w.current
+    const title = (w.running || 0) > 1
+      ? L(`Convirtiendo ${w.running} de ${w.slots} a la vez`, `Converting ${w.running} of ${w.slots} at once`)
+      : w.current
       ? L(`Convirtiendo ${w.current.name} (${Math.round(w.current.progress || 0)} %)`,
           `Converting ${w.current.name} (${Math.round(w.current.progress || 0)} %)`)
       : (w.online ? L("Sin trabajo ahora mismo", "Idle right now") : L("Sin conexión", "Offline"));
@@ -2026,6 +2028,30 @@ function renderSettings() {
         <select id="setpreset">${opts}</select>
       </div>
       ${check("setkeep", st.keep_originals, L("Guardar copia del original al sustituir", "Keep a backup of the original when replacing"))}
+      <div class="setrow">
+        <label>${L("Conversiones a la vez", "Jobs at once")}</label>
+        <div id="setslots">
+          ${(() => {
+            const guardados = {};
+            String(st.worker_slots || "").split("\n").forEach((ln) => {
+              const i = ln.indexOf("=");
+              if (i > 0) guardados[ln.slice(0, i).trim()] = ln.slice(i + 1).trim();
+            });
+            const agentes = [...new Set([...(state.workers || []).map((w) => w.name).filter((n) => n !== "local"),
+                                         ...Object.keys(guardados)])];
+            return `<div class="wrow">
+              <span class="wlabel">${L("este servidor", "this server")}</span>
+              <input type="number" value="1" disabled>
+            </div>` + agentes.map((m) => `<div class="wrow">
+              <span class="wlabel">${esc(m)}</span>
+              <input data-slots="${esc(m)}" type="number" min="1" max="8" step="1" value="${esc(guardados[m] ?? "1")}">
+            </div>`).join("");
+          })()}
+          <div class="dim small">${L(
+            "Cuántos trabajos convierte cada agente en paralelo. Con una GPU (QSV, NVENC) o muchos núcleos suele compensar 2: cada uno va algo más lento, pero salen más por hora. Este servidor hace uno cada vez; para más en esa máquina, arranca también un agente en ella y elígelo al encolar.",
+            "How many jobs each agent converts in parallel. With a GPU (QSV, NVENC) or many cores 2 usually pays off: each one is a bit slower, but more finish per hour. This server does one at a time; for more on that machine, also run an agent on it and pick it when queueing.")}</div>
+        </div>
+      </div>
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Calidad", "Quality")}</div>
@@ -2438,6 +2464,9 @@ $("#settingssave").addEventListener("click", async () => {
     if (v > 0) wattsOff.push(`${el.dataset.watts}=${v}`);
   });
   values.worker_watts = wattsOff.join("\n");
+  values.worker_slots = [...document.querySelectorAll("#setslots [data-slots]")]
+    .map((el) => [el.dataset.slots, Math.round(Number(el.value) || 1)])
+    .filter(([, n]) => n > 1).map(([m, n]) => `${m}=${Math.min(8, n)}`).join("\n");
   const key = $("#setjfkey").value.trim();
   if (key) values.jellyfin_key = key;
   const tgtoken = $("#settgtoken").value.trim();

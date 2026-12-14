@@ -130,6 +130,76 @@ class TestSsimAgente(unittest.TestCase):
         self.assertEqual(float(cmds[0][cmds[0].index("-ss") + 1]), 0.0)
 
 
+class TestVariasALaVez(unittest.TestCase):
+    """Con más huecos, el agente pide trabajos hasta llenarlos, cada uno en su hilo."""
+
+    def setUp(self):
+        worker.RUNNING.clear()
+        worker.SLOTS["n"] = 1
+        self.addCleanup(worker.RUNNING.clear)
+
+    def test_pide_hasta_llenar_los_huecos(self):
+        import threading
+        suelta = threading.Event()
+        pedidos = []
+
+        def post(path, payload, timeout=30):
+            if path == "/api/worker/claim":
+                pedidos.append(payload)
+                return {"slots": 2, "job": {"job_id": 10 + len(pedidos), "cmd": [], "out_path": "/output/x.mkv"}}
+            return {}
+
+        class Basta(Exception):
+            pass
+
+        def sleep(_s):
+            raise Basta
+
+        with mock.patch.object(worker, "SERVER", "http://srv"), \
+             mock.patch.object(worker, "heartbeat_loop", lambda: None), \
+             mock.patch.object(worker, "library_ready", return_value=True), \
+             mock.patch.object(worker, "do_tasks"), \
+             mock.patch.object(worker, "encoders", return_value=None), \
+             mock.patch.object(worker, "post", side_effect=post), \
+             mock.patch.object(worker, "run_job", side_effect=lambda job: suelta.wait(5)), \
+             mock.patch.object(worker.time, "sleep", side_effect=sleep):
+            with self.assertRaises(Basta):       # lleno: espera en vez de pedir otro
+                worker.main()
+            self.assertEqual(len(pedidos), 2)
+            self.assertEqual(worker.running_ids(), [11, 12])
+            suelta.set()
+        for t in [t for t in threading.enumerate() if t.name.startswith("job-")]:
+            t.join(5)
+        self.assertEqual(worker.running_ids(), [])          # al terminar dejan el hueco
+
+    def test_comando_rechazado_libera_el_hueco_y_avisa(self):
+        worker.RUNNING.add(7)
+        enviados = []
+        with mock.patch.object(worker, "run_job", side_effect=ValueError("no es HandBrake")), \
+             mock.patch.object(worker, "post", side_effect=lambda p, d, timeout=30: enviados.append((p, d))):
+            worker._run_slot({"job_id": 7})
+        self.assertEqual(worker.running_ids(), [])
+        self.assertEqual(enviados[0][0], "/api/worker/7/finish")
+
+    def test_el_latido_manda_todos_los_trabajos(self):
+        worker.RUNNING.update({3, 5})
+        enviado = {}
+
+        class Basta(Exception):
+            pass
+
+        def post(path, payload, timeout=30):
+            enviado.update(payload)
+            return {"slots": 2}
+        with mock.patch.object(worker, "post", side_effect=post), \
+             mock.patch.object(worker, "encoders", return_value=None), \
+             mock.patch.object(worker.time, "sleep", side_effect=Basta):
+            with self.assertRaises(Basta):
+                worker.heartbeat_loop()
+        self.assertEqual((enviado["job_ids"], enviado["job_id"], enviado["version"]), ([3, 5], 3, "4"))
+        self.assertEqual(worker.SLOTS["n"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
 

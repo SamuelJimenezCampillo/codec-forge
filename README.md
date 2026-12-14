@@ -942,6 +942,27 @@ Tres detalles que cuestan tiempo si no se saben:
 Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
 (`gpus: all` con NVIDIA, o `/dev/dri` con Intel).
 
+### Varias conversiones a la vez <a id="varias-a-la-vez"></a>
+
+Un agente puede convertir varios trabajos en paralelo: **Ajustes → Conversión →
+Conversiones a la vez**, un número por agente (de 1 a 8; por defecto 1). El
+agente pide trabajos hasta llenar sus huecos y cada uno va con su HandBrake, su
+progreso, su pausa y su cancelación, igual que si fuera solo. Con una GPU (QSV,
+NVENC) o un procesador con muchos núcleos suele compensar 2: cada conversión va
+algo más lenta, pero salen más por hora. Si la máquina va justa, mejor 1.
+
+- **Este servidor** convierte de uno en uno (su pausa por Jellyfin, el
+  reenganche tras reiniciar y la sustitución están hechos para un trabajo).
+  Para tener varios en esa máquina, arranca también un agente en ella (como en
+  [Agente en otra máquina](#4-agente-en-otra-maquina), apuntando al propio
+  servidor) y elígelo al encolar.
+- Hace falta el agente nuevo (versión 4): los antiguos siguen funcionando, de
+  uno en uno.
+- Las velocidades medidas son por trabajo: con 2 a la vez cada uno sale más
+  lento, y así lo verás en las estimaciones. El coste eléctrico de cada trabajo
+  reparte el consumo de la máquina entre sus huecos.
+- El análisis de calidad (SSIM) se sigue haciendo con la máquina libre.
+
 ### Qué codificadores tiene cada máquina <a id="codificadores-por-maquina"></a>
 
 Cada máquina dice qué codificadores de vídeo ofrece su HandBrake (los de

@@ -20,7 +20,7 @@ class Base(unittest.TestCase):
                          "auth_secret": "", "retention_days": 0,
                          "keep_originals": False, "lang": "es",
                          # coste eléctrico: sin configurar, cada prueba decide
-                         "price_kwh": 0, "worker_watts": "",
+                         "price_kwh": 0, "worker_watts": "", "worker_slots": "",
                          # Plex y máquinas que se pausan: sin configurar
                          "plex_url": "", "plex_token": "", "pause_nodes": "",
                          "jellyfin_url": "", "jellyfin_key": "", "media_refresh": True,

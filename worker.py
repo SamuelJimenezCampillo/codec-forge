@@ -38,7 +38,7 @@ PRESETS_LOCAL = os.environ.get("PRESETS_FILE", "/data/presets.json")
 # dueño de la salida (igual que en el servidor) para que Jellyfin pueda leerla
 FILE_UID = int(os.environ.get("FILE_UID", "0") or 0)
 FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
-VERSION = "3"          # 3: informa de los codificadores de su HandBrake
+VERSION = "4"          # 3: codificadores de su HandBrake; 4: varios trabajos a la vez
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 
@@ -82,7 +82,7 @@ def fetch_presets():
     """Descarga el presets.json efectivo del servidor (incluye importados)."""
     try:
         os.makedirs(os.path.dirname(PRESETS_LOCAL) or ".", exist_ok=True)
-        tmp = PRESETS_LOCAL + ".tmp"
+        tmp = "%s.%d.tmp" % (PRESETS_LOCAL, threading.get_ident())
         with urllib.request.urlopen(SERVER + "/api/presets/file", timeout=60) as r, \
                 open(tmp, "wb") as fh:
             shutil.copyfileobj(r, fh)
@@ -179,18 +179,36 @@ def encoders():
     return ENCODERS["list"]
 
 
-# trabajo que se está convirtiendo ahora mismo (None = ninguno); el servidor lo
-# usa para detectar que el agente se reinició a mitad y el trabajo quedó muerto
-CURRENT = {"job_id": None}
+# trabajos que se están convirtiendo ahora mismo; el servidor lo usa para
+# detectar que el agente se reinició a mitad y el trabajo quedó muerto
+RUNNING = set()
+RUNNING_LOCK = threading.Lock()
+# cuántos a la vez: lo decide el servidor (Ajustes → Conversiones a la vez)
+SLOTS = {"n": 1}
+
+
+def running_ids():
+    with RUNNING_LOCK:
+        return sorted(RUNNING)
+
+
+def _slots_from(ans):
+    try:
+        SLOTS["n"] = max(1, min(8, int(ans.get("slots") or 1)))
+    except (TypeError, ValueError, AttributeError):
+        pass
 
 
 def heartbeat_loop():
     while True:
         try:
-            post("/api/worker/heartbeat",
-                 {"worker": NAME, "host": HOST, "version": VERSION,
-                  "job_id": CURRENT["job_id"], "encoders": encoders()},
-                 timeout=15)
+            ids = running_ids()
+            ans = post("/api/worker/heartbeat",
+                       {"worker": NAME, "host": HOST, "version": VERSION,
+                        "job_id": ids[0] if ids else None, "job_ids": ids,
+                        "encoders": encoders()},
+                       timeout=15)
+            _slots_from(ans)
         except Exception:  # noqa: BLE001
             pass
         time.sleep(20)
@@ -469,7 +487,12 @@ def main():
                 log("biblioteca sin montar en /media; no pido trabajo")
             time.sleep(POLL)
             continue
-        do_tasks()
+        # el análisis de calidad, solo con la máquina libre (como antes)
+        if not running_ids():
+            do_tasks()
+        if len(running_ids()) >= SLOTS["n"]:
+            time.sleep(2)
+            continue
         try:
             ans = post("/api/worker/claim",
                        {"worker": NAME, "host": HOST, "version": VERSION,
@@ -478,22 +501,34 @@ def main():
             log("sin conexión con el servidor:", e)
             time.sleep(POLL)
             continue
+        _slots_from(ans)
         job = ans.get("job")
         if not job or job.get("error"):
             time.sleep(POLL)
             continue
-        CURRENT["job_id"] = job.get("job_id")
+        with RUNNING_LOCK:
+            RUNNING.add(job.get("job_id"))
+        # cada trabajo en su hilo; si queda hueco se pide otro en la vuelta
+        # siguiente, sin esperar
+        threading.Thread(target=_run_slot, args=(job,), daemon=True,
+                         name="job-%s" % job.get("job_id")).start()
+
+
+def _run_slot(job):
+    try:
+        run_job(job)
+    except ValueError as e:            # comando rechazado
+        log("trabajo %s rechazado: %s" % (job.get("job_id"), e))
         try:
-            run_job(job)
-        except ValueError as e:            # comando rechazado
-            log("trabajo %s rechazado: %s" % (job.get("job_id"), e))
-            try:
-                post("/api/worker/%s/finish" % job.get("job_id"),
-                     {"worker": NAME, "rc": -1, "log": "comando rechazado: %s" % e})
-            except Exception:  # noqa: BLE001
-                pass
-        finally:
-            CURRENT["job_id"] = None
+            post("/api/worker/%s/finish" % job.get("job_id"),
+                 {"worker": NAME, "rc": -1, "log": "comando rechazado: %s" % e})
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as e:  # noqa: BLE001
+        log("trabajo %s: fallo inesperado: %s" % (job.get("job_id"), e))
+    finally:
+        with RUNNING_LOCK:
+            RUNNING.discard(job.get("job_id"))
 
 
 if __name__ == "__main__":

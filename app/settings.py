@@ -77,6 +77,7 @@ DEFAULTS = {
     # consumo eléctrico: precio de la luz y vatios por máquina
     "price_kwh": 0.0,                  # €/kWh; 0 = sin configurar (no se enseña coste)
     "worker_watts": "",                # una línea por máquina: "local=45"
+    "worker_slots": "",                # conversiones a la vez por agente: "nas=2"
     # trabajos terminados: 0 = no borrar nunca
     "retention_days": 0,
     # qué avisa por Telegram
@@ -151,6 +152,21 @@ def _clean(values):
                     val = DEFAULTS["bench_url"]
                 elif not val.lower().startswith(("http://", "https://")):
                     continue           # no es una URL: se queda la anterior
+            if key == "worker_slots":
+                # "agente=N", una por línea; 1 (lo de siempre) no hace falta
+                # guardarlo. «Este servidor» siempre hace una.
+                buenas = []
+                for ln in str(val).splitlines():
+                    nombre, _, n = ln.partition("=")
+                    nombre = nombre.strip()
+                    try:
+                        n = int(n.strip())
+                    except ValueError:
+                        continue
+                    if nombre and nombre != "local" and 2 <= n <= 8:
+                        buenas.append(f"{nombre}={n}")
+                out[key] = "\n".join(buenas)
+                continue
             if key == "worker_watts":
                 # "máquina=vatios", una por línea. Vacío = ninguna configurada
                 # (y entonces no se enseña coste). Una línea mala se descarta

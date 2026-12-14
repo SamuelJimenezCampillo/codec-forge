@@ -1942,5 +1942,96 @@ class TestBorrarPerfil(Base):
         self.assertIn("no existe", err)
 
 
+class TestVariasALaVez(Base):
+    """Un agente puede convertir varios trabajos en paralelo; el servidor, uno."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM workers")
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        settings.update({"worker_slots": ""})
+        self.addCleanup(settings.update, {"worker_slots": ""})
+
+    def test_ajuste_por_maquina(self):
+        settings.update({"worker_slots": "nas=2\nlocal=4\npc=99\nmalo=x\nuno=1"})
+        # «local» no se guarda (el servidor hace una), 99 se descarta, 1 sobra
+        self.assertEqual(settings.get("worker_slots"), "nas=2")
+        self.assertEqual(jobs.worker_slots("nas"), 2)
+        self.assertEqual(jobs.worker_slots("local"), 1)
+        self.assertEqual(jobs.worker_slots("otro"), 1)
+        self.assertEqual(jobs.worker_slots("pc", raw="pc=50"), jobs.SLOTS_MAX)
+
+    def test_claim_entrega_hasta_llenar_los_huecos(self):
+        settings.update({"worker_slots": "nas=2"})
+        jobs.touch_worker("nas", encoders=["svt_av1"])
+        ids = [self.add_job(f"p{i}.mkv", worker="nas") for i in range(3)]
+        with mock.patch.object(jobs, "_build_cmd", return_value=(["true"], "/tmp/x.mkv", "")):
+            a, b, c = jobs.claim("nas"), jobs.claim("nas"), jobs.claim("nas")
+        self.assertEqual([a["job_id"], b["job_id"]], ids[:2])
+        self.assertIsNone(c)                                 # los dos huecos ocupados
+        self.assertEqual(self.job(ids[2])["status"], "queued")
+
+    def test_con_un_hueco_no_cambia_nada(self):
+        # el agente solo pide con el hueco libre; el servidor no pone tope (uno
+        # que se reinició puede seguir aunque su trabajo perdido aún conste)
+        jobs.touch_worker("nas", encoders=["svt_av1"])
+        self.add_job("perdido.mkv", status="running", worker="nas", started=time.time())
+        self.add_job("a.mkv", worker="nas")
+        with mock.patch.object(jobs, "_build_cmd", return_value=(["true"], "/tmp/x.mkv", "")):
+            self.assertIsNotNone(jobs.claim("nas"))
+
+    def test_latido_con_la_lista_marca_solo_los_que_ya_no_lleva(self):
+        viejo = time.time() - 600
+        vivo = self.add_job("a.mkv", status="running", worker="nas", started=viejo)
+        muerto = self.add_job("b.mkv", status="running", worker="nas", started=viejo)
+        jobs.touch_worker("nas", version="4", job_ids=[vivo])
+        self.assertEqual(self.job(vivo)["status"], "running")
+        self.assertEqual(self.job(muerto)["status"], "error")
+        self.assertIn("se reinició", self.job(muerto)["message"])
+
+    def test_agente_antiguo_sigue_igual(self):
+        viejo = time.time() - 600
+        jid = self.add_job("a.mkv", status="running", worker="nas", started=viejo)
+        jobs.touch_worker("nas", version="3", job_id=jid, reports_jobs=True)
+        self.assertEqual(self.job(jid)["status"], "running")
+        jobs.touch_worker("nas", version="3", job_id=None, reports_jobs=True)
+        self.assertEqual(self.job(jid)["status"], "error")
+
+    def test_la_api_dice_cuantos_huecos_tiene(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        settings.update({"worker_slots": "nas=3"})
+        c = TestClient(app)
+        r = c.post("/api/worker/heartbeat", json={"worker": "nas", "version": "4", "job_ids": []})
+        self.assertEqual(r.json()["slots"], 3)
+        r = c.post("/api/worker/claim", json={"worker": "nas", "version": "4"})
+        self.assertEqual(r.json(), {"job": None, "slots": 3})
+        st = {w["name"]: w for w in jobs.workers_status()}
+        self.assertEqual((st["nas"]["slots"], st["local"]["slots"]), (3, 1))
+
+    def test_jellyfin_pausa_todos_los_de_la_maquina_elegida(self):
+        settings.update({"worker_slots": "nas=2", "pause_nodes": "nas"})
+        self.addCleanup(settings.update, {"pause_nodes": ""})
+        a = self.add_job("a.mkv", status="running", worker="nas", started=time.time())
+        b = self.add_job("b.mkv", status="running", worker="nas", started=time.time())
+        otro = self.add_job("c.mkv", status="running", worker="pc", started=time.time())
+        self.add_job("d.mkv", worker="nas")
+        avisos = jobs._jellyfin_auto(self.conn, True, "x", "suspend")
+        self.assertEqual(len(avisos), 2)
+        self.assertEqual([self.job(j)["pause_requested"] for j in (a, b, otro)], [1, 1, 0])
+        # y mientras dure no se le entrega otro aunque tenga hueco
+        with mock.patch.object(jobs, "jf_pause", return_value=True), \
+             mock.patch.object(jobs, "jellyfin_state", return_value={"busy": True}):
+            self.assertIsNone(jobs.claim("nas"))
+        jobs._jellyfin_auto(self.conn, False, None, "suspend")
+        self.assertEqual([self.job(j)["pause_requested"] for j in (a, b)], [0, 0])
+
+    def test_el_coste_se_reparte_entre_los_huecos(self):
+        settings.update({"worker_slots": "nas=2", "price_kwh": 0.2, "worker_watts": "nas=100"})
+        self.addCleanup(settings.update, {"price_kwh": 0, "worker_watts": ""})
+        self.assertAlmostEqual(jobs.cost_for(3600, "nas"), 0.01)    # 100 W / 2 · 1 h · 0,20
+
+
 if __name__ == "__main__":
     unittest.main()
