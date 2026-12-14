@@ -700,8 +700,9 @@ error» puesto, se quitan de golpe todas las fallidas sin tocar el resto).
   sustitución es un `rename` instantáneo. Aquí están en dos *bind mounts*
   distintos del mismo NFS, así que Linux devuelve `EXDEV` y se copia a unos
   50 MB/s (una película de 3,7 GB tarda ~75 s, con su barra).
-- Mientras un trabajo está **en cola** se puede **subir o bajar** dentro de la
-  cola de su máquina y **cambiar de máquina** con el desplegable de su tarjeta.
+- Mientras un trabajo está **en cola** se puede **subir o bajar** un puesto en
+  la lista (el orden es uno solo para todas las máquinas; cada una coge los
+  suyos siguiéndolo) y **cambiar de máquina** con el desplegable de su tarjeta.
   En cuanto empieza, ambas cosas desaparecen.
 - **Quitar de la cola** (en la tarjeta o en lote) solo saca el trabajo de la
   lista: no borra ningún fichero. **Borrar convertido** borra además su
@@ -717,6 +718,10 @@ error» puesto, se quitan de golpe todas las fallidas sin tocar el resto).
 Pendientes **solo informa**: dice qué falta por convertir, cuánto pesa y qué se
 ahorraría. Para convertir se usa la biblioteca (seleccionar ficheros o
 carpetas y pulsar Convertir). No hay botones de encolar aquí.
+
+Lo que ya está en cola o convirtiendo, y lo ya convertido que espera a que lo
+sustituyas, **no cuenta como pendiente**: se dice aparte cuántos son. Las horas
+tienen en cuenta las conversiones a la vez de la máquina elegida.
 
 Arriba hay tres selectores:
 
@@ -1163,7 +1168,8 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **344 pruebas**.
+chat ajeno). Ahora mismo son **356 pruebas**. La CI las pasa sin root y sin
+`/data`: todo lo que escriben va a una carpeta temporal.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación
 `tests` en verde (no se puede mergear con pruebas fallando).
