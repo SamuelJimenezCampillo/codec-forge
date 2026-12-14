@@ -480,10 +480,16 @@ def settings_put(body: SettingsIn):
         values.update({"auth_pass": "", "auth_enabled": False})
     elif pw:
         values.update(auth.set_password(user if user is not None else settings.get("auth_user"), pw))
-    elif user is not None and str(user).strip() != (settings.get("auth_user") or ""):
-        # cambia el usuario: el hash viejo deja de valer
-        values.update({"auth_pass": "", "auth_enabled": False})
-    data = settings.update(values)
+    elif user is not None and str(user).strip() != (settings.get("auth_user") or "") \
+            and settings.get("auth_pass"):
+        # la contraseña guardada va atada al usuario: sin reescribirla no se
+        # puede cambiar el nombre. Antes esto borraba la contraseña y apagaba
+        # el acceso sin decir nada, con un «Ajustes guardados».
+        raise HTTPException(400, jobs._T(
+            "para cambiar el usuario hay que escribir también la contraseña (la guardada va unida al nombre)",
+            "to change the user you must also type the password (the saved one is tied to the name)"))
+    notas = []
+    data = settings.update(values, notas)
     data["jellyfin_key"] = ""
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
     data["plex_token"] = ""
@@ -495,15 +501,20 @@ def settings_put(body: SettingsIn):
     data["auth_secret"] = ""
     bot.start()                     # por si se acaba de poner el token del bot
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
-    return {"settings": data}
+    # lo que se descartó o se ajustó, en el idioma de la web
+    return {"settings": data,
+            "notes": [{"key": n["key"], "text": jobs._T(n["es"], n["en"])} for n in notas]}
 
 
 @app.get("/api/presets")
 def presets():
     data = jobs.load_presets()
+    elegido = (settings.get("default_preset") or "").strip()
     return {
         "presets": data,
-        "default": next((p["full"] for p in data if p["mine"]), None)
+        # el de Ajustes → Conversión si sigue existiendo; si no, el primero propio
+        "default": next((p["full"] for p in data if p["full"] == elegido), None)
+        or next((p["full"] for p in data if p["mine"]), None)
         or next((p["full"] for p in data), None),
     }
 

@@ -211,13 +211,24 @@ const codecLabel = (c, labels) => (labels && labels[c]) || (c ? c.toUpperCase() 
 const dotColor = (c) =>
   c === "av1" ? "var(--av1)" : c === "h265" ? "var(--h265)" : c === "h264" ? "var(--h264)" : "var(--other)";
 
-function toast(msg, kind = "") {
+// `ms`: lo que dura; los avisos con motivos (qué no se pudo hacer y por qué)
+// necesitan más de 4 s para leerse
+function toast(msg, kind = "", ms = 4000) {
   const t = $("#toast");
   t.textContent = msg;
   t.className = "toast " + kind;
   t.hidden = false;
   clearTimeout(t._t);
-  t._t = setTimeout(() => { t.hidden = true; }, 4000);
+  t._t = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+// motivos agrupados («3: no está en cola · 1: máquina desconocida»)
+function reasonsText(errs, max = 3) {
+  const veces = new Map();
+  errs.forEach((e) => veces.set(e.error, (veces.get(e.error) || 0) + 1));
+  const partes = [...veces.entries()].slice(0, max).map(([m, c]) => `${c}: ${m}`);
+  if (veces.size > max) partes.push("…");
+  return partes.join(" · ");
 }
 
 function params(extra = {}) {
@@ -234,16 +245,25 @@ function params(extra = {}) {
   }).toString();
 }
 
-async function load(append = false) {
+// `keep`: recarga en segundo plano (acabó la cola, un escaneo, una
+// sustitución). Tras «Cargar más» hay que volver a pedir todas las filas que
+// ya estaban a la vista: pedir solo la última página dejaba la tabla
+// empezando en la fila 301.
+async function load(append = false, keep = false) {
   // si ya hay una carga en curso, se encola otra en vez de perder el clic
   // (antes, pulsar una carpeta mientras cargaba parecía no hacer nada)
-  if (state.loading) { state.reloadPending = true; return; }
+  if (state.loading) { state.reloadPending = keep ? "keep" : true; return; }
   state.loading = true;
   document.body.classList.add("browsing");
   try {
-    const r = await fetch("/api/browse?" + params());
+    const todas = keep && !append && state.offset > 0;
+    const r = await fetch("/api/browse?" + (todas
+      ? params({ offset: 0, limit: Math.min(2000, state.offset + state.limit) })
+      : params()));
+    if (!r.ok) throw new Error(r.status);
     const d = await r.json();
     state.data = d;
+    if (todas) state.offset = Math.max(0, d.files.length - state.limit);
     if (!append) {
       renderCrumbs(d);
       renderChips(d);
@@ -259,8 +279,9 @@ async function load(append = false) {
     state.loading = false;
     document.body.classList.remove("browsing");
     if (state.reloadPending) {
+      const k = state.reloadPending === "keep";
       state.reloadPending = false;
-      load();
+      load(false, k);
     }
   }
 }
@@ -388,7 +409,7 @@ function renderRows(d, append) {
   });
 
   $("#empty").hidden = d.files.length > 0;
-  const shown = state.offset + d.files.length;
+  const shown = append ? state.offset + d.files.length : $$("input.pick").length;
   $("#more").hidden = shown >= d.total;
   syncSelectAll();
 }
@@ -513,7 +534,9 @@ async function loadPresets() {
   const r = await fetch("/api/presets");
   const d = await r.json();
   state.presets = d.presets || [];
-  state.preset = d.default;
+  // el que tenías elegido se conserva mientras exista; el de por defecto solo
+  // al entrar (antes, crear o editar un perfil te lo cambiaba sin avisar)
+  if (!state.presets.some((p) => p.full === state.preset)) state.preset = d.default;
   const sel = $("#preset");
   const groups = {};
   for (const p of state.presets) {
@@ -529,7 +552,7 @@ async function loadPresets() {
     }
     html += "</optgroup>";
   }
-  sel.innerHTML = html || '<option value="">(sin perfiles)</option>';
+  sel.innerHTML = html || `<option value="">${L("(sin perfiles)", "(no profiles)")}</option>`;
   if (!sel.dataset.bound) {
     sel.addEventListener("change", () => { state.preset = sel.value; });
     sel.dataset.bound = "1";
@@ -847,7 +870,8 @@ const JOB_CAN = {
   replace: (j) => j.status === "done" && j.verify_ok === 1 && !j.replaced,
   undo: (j) => j.status === "done" && j.verify_ok === 1 && j.replaced
     && !!(state.system && state.system.keep_originals),
-  ssim: (j) => j.status === "done" && !j.ssim && !j.ssim_requested && j.out_path,
+  // lo sustituido ya no tiene la conversión en la carpeta de salida
+  ssim: (j) => j.status === "done" && !j.ssim && !j.ssim_requested && j.out_path && !j.replaced,
   worker: (j) => j.status === "queued",
   top: (j) => j.status === "queued",
   bottom: (j) => j.status === "queued",
@@ -1107,9 +1131,7 @@ function renderJobs() {
     : t("queue.empty");
   $("#joball").hidden = jobs.length === 0;
   renderJobsMore(jobs.length);
-  const act = jobCount("running") + jobCount("queued");
-  $("#queuecount").textContent = act;
-  $("#queuecount").classList.toggle("hot", act > 0);
+  renderQueueBadge();
 
   // limpia selecciones de trabajos que ya no están en la lista (o que el
   // filtro ha dejado fuera de la vista)
@@ -1220,9 +1242,13 @@ function renderJobs() {
           ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
               "Similitud entre el original y la conversión, de 0 a 1: no es un porcentaje. Media de cinco tramos repartidos por la película. Por encima de 0,98 no se nota; entre 0,95 y 0,98 la pérdida es fina; por debajo de 0,95 conviene revisar el perfil.",
               "Similarity between the original and the conversion, 0 to 1: it is not a percentage. Average of five windows spread across the film. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile."))}">SSIM ${Number(j.ssim).toFixed(4)}</span>`
-          : `<button class="btn tiny ghost tip-up" data-tip="${esc(L(
+          : (j.ssim_requested
+            ? `<span class="tag tipper tip-up" data-tip="${esc(L(
+                "El análisis de calidad está pedido: lo hace la máquina que convirtió el fichero en cuanto puede.",
+                "The quality check is requested: the machine that converted the file runs it as soon as it can."))}">${L("calidad: en cola", "quality: queued")}</span>`
+            : (j.replaced || !j.out_path ? "" : `<button class="btn tiny ghost tip-up" data-tip="${esc(L(
               "Compara el original con la conversión en cinco tramos repartidos por la duración (60 s en total) y calcula su similitud (SSIM). Lo hace la máquina que convirtió el fichero, en cuanto queda libre.",
-              "Compares the original with the conversion in five windows spread across the runtime (60 s in total) and scores their similarity (SSIM). It runs on the machine that converted the file, as soon as it is free."))}" data-act="ssim" data-id="${j.id}">${L("Analizar calidad", "Check quality")}</button>`}
+              "Compares the original with the conversion in five windows spread across the runtime (60 s in total) and scores their similarity (SSIM). It runs on the machine that converted the file, as soon as it is free."))}" data-act="ssim" data-id="${j.id}">${L("Analizar calidad", "Check quality")}</button>`))}
       </div>
       <div class="checks" id="checks-${j.id}"${state.checksOpen.has(j.id) ? "" : " hidden"}>
         ${checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
@@ -1257,7 +1283,7 @@ function renderJobs() {
         <div class="jobname" title="${esc(j.name)}">${esc(j.name)}</div>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
-      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : L("este servidor", "this server")}${offWorkers.has(j.worker || "local") && j.status === "running" ? ` <b class="jfoff">${L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
+      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : L("este servidor", "this server")}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
       <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
       ${j.status === "queued" ? `<div class="qmove">
         <button class="btn tiny ghost" data-act="jup" data-id="${j.id}" title="${L("Subir en la cola", "Move up")}">↑</button>
@@ -1376,7 +1402,7 @@ function renderJobs() {
         }
         toast(L("Sustitución deshecha", "Replacement undone"), "ok");
         await pollJobs();
-        await load();
+        await load(false, true);
         return;
       }
       if (act === "pause" || act === "resume") {
@@ -1422,7 +1448,15 @@ function renderJobs() {
         await pollJobs();
         return;
       }
-      if (act === "cancel") await fetch(`/api/jobs/${id}/cancel`, { method: "POST" });
+      if (act === "cancel") {
+        const job = state.jobs.find((x) => String(x.id) === String(id));
+        if (job && job.status === "running" && !confirm(L(
+          `¿Cancelar «${job.name}»? Se corta la conversión y se pierde lo que llevaba (${Math.round(job.progress || 0)} %).`,
+          `Cancel “${job.name}”? The conversion stops and its progress (${Math.round(job.progress || 0)} %) is lost.`))) return;
+        const r = await fetch(`/api/jobs/${id}/cancel`, { method: "POST" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.ok === false) toast(L("No se pudo cancelar: ya no está en cola ni convirtiendo", "Could not cancel: it is no longer queued or converting"), "bad");
+      }
       if (act === "retry") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
         if (job && job.status === "done" && !confirm(L(
@@ -1545,26 +1579,52 @@ $("#jobselectall").addEventListener("change", async (e) => {
 
 // acción en bloque: se refresca lo seleccionado, se filtra lo que la admite,
 // se confirma si hace falta y la hace el servidor uno a uno
-async function runBulk(action, can, confirmText, extra) {
+// mientras una acción en bloque está en marcha (con 1500 trabajos son
+// segundos) la barra se apaga: un segundo toque no lanza otra pasada
+async function bulkBusy(fn) {
+  if (state.bulkBusy) return;
+  state.bulkBusy = true;
+  const bar = $("#jobselbar");
+  bar.classList.add("busy");
+  const antes = $("#jobselcount").textContent;
+  $("#jobselcount").textContent = L("Trabajando…", "Working…");
   try {
-    await refreshSelection();
-  } catch (e) { /* se actúa con lo que se sabe; el servidor comprueba cada uno */ }
-  const jobs = selectedBriefs().filter(can);
-  if (!jobs.length) { renderJobs(); return; }
-  const aviso = confirmText ? confirmText(jobs) : null;   // null = no hace falta preguntar
-  if (aviso && !confirm(aviso)) return;
-  const r = await fetch("/api/jobs/bulk", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, ids: jobs.map((j) => j.id), ...(extra || {}) }),
+    await fn();
+  } catch (e) {
+    console.error(e);
+    toast(L("No se pudo hablar con el servidor: no se sabe si se hizo. Mira la lista antes de repetirlo.",
+            "Could not reach the server: it is unknown whether it was done. Check the list before retrying."), "bad", 9000);
+    $("#jobselcount").textContent = antes;
+  } finally {
+    state.bulkBusy = false;
+    bar.classList.remove("busy");
+    renderJobSelBar(state.system && state.system.replace);
+  }
+}
+
+async function runBulk(action, can, confirmText, extra) {
+  return bulkBusy(async () => {
+    try {
+      await refreshSelection();
+    } catch (e) { /* se actúa con lo que se sabe; el servidor comprueba cada uno */ }
+    const jobs = selectedBriefs().filter(can);
+    if (!jobs.length) { renderJobs(); return; }
+    const aviso = confirmText ? confirmText(jobs) : null;   // null = no hace falta preguntar
+    if (aviso && !confirm(aviso)) return;
+    const r = await fetch("/api/jobs/bulk", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, ids: jobs.map((j) => j.id), ...(extra || {}) }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.detail || L("No se pudo", "Could not"), "bad", 8000); return; }
+    const hechos = (d.done || []).length, errs = d.errors || [];
+    let msg = L(`${hechos} hecho(s)`, `${hechos} done`);
+    if (errs.length) msg += L(` · ${errs.length} no se pudieron (siguen marcados) — `, ` · ${errs.length} could not (still selected) — `) + reasonsText(errs);
+    toast(msg, errs.length ? "bad" : "ok", errs.length ? 10000 : 4000);
+    // lo que no se pudo se queda seleccionado, para verlo y decidir
+    state.jobSel = new Set(errs.map((e) => e.id).filter((id) => state.jobInfo.has(id)));
+    await pollJobs();
   });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) { toast(d.detail || L("No se pudo", "Could not"), "bad"); return; }
-  const hechos = (d.done || []).length, errs = d.errors || [];
-  let msg = L(`${hechos} hecho(s)`, `${hechos} done`);
-  if (errs.length) msg += L(` · ${errs.length} no: ${errs[0].error}`, ` · ${errs.length} not: ${errs[0].error}`);
-  toast(msg, errs.length && !hechos ? "bad" : "ok");
-  state.jobSel.clear();
-  await pollJobs();
 }
 
 $("#bulkcancel").addEventListener("click", () => runBulk("cancel", JOB_CAN.cancel, (jobs) => {
@@ -1588,8 +1648,16 @@ $("#bulkundo").addEventListener("click", () => runBulk("undo", JOB_CAN.undo, (jo
     `Undo ${jobs.length} replacement(s)? The original goes back in place and the conversion back to the output folder.`)));
 $("#bulktop").addEventListener("click", () => runBulk("top", JOB_CAN.top));
 $("#bulkbottom").addEventListener("click", () => runBulk("bottom", JOB_CAN.bottom));
-$("#bulkworkergo").addEventListener("click", () =>
-  runBulk("worker", JOB_CAN.worker, null, { worker: $("#bulkworker").value }));
+$("#bulkworkergo").addEventListener("click", () => {
+  const sel = $("#bulkworker");
+  const destino = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : sel.value;
+  runBulk("worker", JOB_CAN.worker, (jobs) => {
+    const otros = jobs.filter((j) => j.worker !== sel.value).length;
+    if (!otros) return null;
+    return L(`¿Mover ${otros} trabajo(s) en cola a «${destino}»? Dejarán la máquina en la que estaban.`,
+             `Move ${otros} queued job(s) to “${destino}”? They will leave the machine they were on.`);
+  }, { worker: sel.value });
+});
 
 $("#bulkclear").addEventListener("click", () => {
   state.jobSel.clear();
@@ -1619,12 +1687,14 @@ $("#bulkreplace").addEventListener("click", async () => {
     const aviso = p.keep_originals
       ? L("Se moverán los originales a _Originales (se puede deshacer):", "Originals will be moved to _Originales (can be undone):")
       : L("Se BORRARÁN estos originales definitivamente (no se puede deshacer):", "These originals will be PERMANENTLY DELETED (cannot be undone):");
-    const lineas = okList.slice(0, 100).map((o) => "· " + o.name);
-    if (okList.length > 100) lineas.push(L(`… y ${okList.length - 100} más`, `… and ${okList.length - 100} more`));
+    // con cientos, 100 nombres dejaban la pregunta fuera de la pantalla
+    const lineas = okList.slice(0, 12).map((o) => "· " + o.name);
+    if (okList.length > 12) lineas.push(L(`… y ${okList.length - 12} más`, `… and ${okList.length - 12} more`));
     const omit = errs.length
-      ? L(`\n\nNo se tocarán (${errs.length}):\n`, `\n\nSkipped (${errs.length}):\n`) + errs.slice(0, 10).map((e) => "· " + e.error).join("\n")
+      ? L(`\n\nNo se tocarán ${errs.length}: `, `\n\n${errs.length} will be skipped: `) + reasonsText(errs)
       : "";
-    if (!confirm(`${aviso}\n\n${lineas.join("\n")}${omit}\n\n${L(`¿Sustituir ${okList.length} original${okList.length === 1 ? "" : "es"}?`, `Replace ${okList.length} original${okList.length === 1 ? "" : "s"}?`)}`)) return;
+    const pregunta = L(`¿Sustituir ${okList.length} original${okList.length === 1 ? "" : "es"}?`, `Replace ${okList.length} original${okList.length === 1 ? "" : "s"}?`);
+    if (!confirm(`${pregunta}\n\n${aviso}\n${lineas.join("\n")}${omit}`)) return;
     // 2) ejecutar
     const r = await fetch("/api/jobs/bulk-replace", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -1648,17 +1718,20 @@ $("#bulkdel").addEventListener("click", async () => {
   const jobs = selectedBriefs().filter(JOB_CAN.dequeue);
   if (!jobs.length) return;
   if (!confirm(dequeueConfirmText(jobs))) return;
-  const r = await fetch("/api/jobs/bulk-delete", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ids: jobs.map((j) => j.id), keep_output: true }),
+  await bulkBusy(async () => {
+    const r = await fetch("/api/jobs/bulk-delete", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: jobs.map((j) => j.id), keep_output: true }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.detail || L("No se pudo quitar", "Could not remove"), "bad", 8000); return; }
+    const sk = d.skipped || [];
+    state.jobSel = new Set(sk.map((s) => s.id).filter((id) => state.jobInfo.has(id)));
+    toast(L(`${(d.deleted || []).length} quitado(s) de la cola`, `${(d.deleted || []).length} removed from queue`)
+          + (sk.length ? L(` · ${sk.length} no (siguen marcados) — `, ` · ${sk.length} not (still selected) — `) + reasonsText(sk) : ""),
+          sk.length ? "bad" : "ok", sk.length ? 10000 : 4000);
+    await pollJobs();
   });
-  const d = await r.json().catch(() => ({}));
-  state.jobSel.clear();
-  toast(L(`${(d.deleted || []).length} quitado(s) de la cola`
-          + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} omitidos` : ""),
-          `${(d.deleted || []).length} removed from queue`
-          + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} skipped` : "")), "ok");
-  await pollJobs();
 });
 
 $("#bulkdelout").addEventListener("click", async () => {
@@ -1667,32 +1740,57 @@ $("#bulkdelout").addEventListener("click", async () => {
   if (!jobs.length) return;
   const pv = await removePreview(jobs.map((j) => j.id));
   if (!confirm(removeConfirmText(jobs, pv))) return;
-  const r = await fetch("/api/jobs/bulk-delete", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ids: jobs.map((j) => j.id) }),
+  await bulkBusy(async () => {
+    const r = await fetch("/api/jobs/bulk-delete", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: jobs.map((j) => j.id) }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.detail || L("No se pudo borrar", "Could not delete"), "bad", 8000); return; }
+    const sk = d.skipped || [];
+    state.jobSel = new Set(sk.map((s) => s.id).filter((id) => state.jobInfo.has(id)));
+    const nfiles = (d.files || []).length;
+    toast(L(`${(d.deleted || []).length} quitado(s)` + (nfiles ? ` · ${nfiles} conversión(es) borrada(s)` : ""),
+            `${(d.deleted || []).length} removed` + (nfiles ? ` · ${nfiles} conversion(s) deleted` : ""))
+          + (sk.length ? L(` · ${sk.length} no (siguen marcados) — `, ` · ${sk.length} not (still selected) — `) + reasonsText(sk) : ""),
+          sk.length ? "bad" : "ok", sk.length ? 10000 : 4000);
+    await pollJobs();
   });
-  const d = await r.json().catch(() => ({}));
-  state.jobSel.clear();
-  const nfiles = (d.files || []).length;
-  toast(L(`${(d.deleted || []).length} quitado(s)` + (nfiles ? ` · ${nfiles} conversión(es) borrada(s)` : "")
-          + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} omitidos` : ""),
-          `${(d.deleted || []).length} removed` + (nfiles ? ` · ${nfiles} conversion(s) deleted` : "")
-          + (d.skipped && d.skipped.length ? ` · ${d.skipped.length} skipped` : "")), "ok");
-  await pollJobs();
 });
 
+function netState(ok) {
+  pollJobs._fail = ok ? 0 : (pollJobs._fail || 0) + 1;
+  const bar = $("#netbar");
+  // un fallo suelto no se anuncia; dos seguidos, sí, hasta que vuelva
+  bar.hidden = pollJobs._fail < 2;
+  if (!bar.hidden) {
+    bar.textContent = L("Sin conexión con el servidor: lo que ves puede estar desfasado. Reintentando…",
+                        "No connection to the server: what you see may be stale. Retrying…");
+  }
+}
+
+function renderQueueBadge() {
+  const act = jobCount("running") + jobCount("queued");
+  $("#queuecount").textContent = act;
+  $("#queuecount").classList.toggle("hot", act > 0);
+}
+
 async function pollJobs() {
+  // si llega una respuesta vieja (otro filtro, otra página) se descarta
+  const seq = (pollJobs._seq = (pollJobs._seq || 0) + 1);
+  let rep = null, running = false;
   try {
     // el estado de las máquinas cambia aunque no haya trabajos
     if (!pollJobs._w || Date.now() - pollJobs._w > 20000) {
       pollJobs._w = Date.now();
       loadWorkers();
     }
-    // si llega una respuesta vieja (otro filtro, otra página) se descarta
-    const seq = (pollJobs._seq = (pollJobs._seq || 0) + 1);
     const r = await fetch(jobsUrl());
+    if (r.status === 401) { location.href = "/login"; return; }   // la sesión caducó
+    if (!r.ok) throw new Error(r.status);
     const d = await r.json();
     if (seq !== pollJobs._seq) return;
+    netState(true);
     const prevRunning = jobCount("running") > 0;
     const hadRep = !!(state.system && state.system.replace);
     state.jobs = d.jobs || [];
@@ -1709,25 +1807,43 @@ async function pollJobs() {
     // no se repinta mientras hay un desplegable (máquina, perfil) o un campo
     // en uso: el repintado cada 2 s se llevaba por delante la selección a
     // medio hacer y el cambio se perdía
+    // (una casilla marcada no cuenta: en Chrome se queda con el foco y la
+    // cola dejaba de repintarse hasta hacer clic en otro sitio)
     const ae = document.activeElement;
-    const usando = ae && ae.closest && ae.closest("#jobs")
-      && (ae.tagName === "SELECT" || ae.tagName === "INPUT");
-    if (!usando) renderJobs();
-    const rep = state.system.replace || null;
-    const running = jobCount("running") > 0;
-    if (prevRunning && !running) load();  // refresca la biblioteca al terminar
+    const usando = ae && ae.closest && ae.closest("#jobs, #jobselbar")
+      && (ae.tagName === "SELECT" || (ae.tagName === "INPUT" && ae.type !== "checkbox"));
+    // con la Cola oculta no se repintan cientos de tarjetas cada 2 s: basta
+    // con el contador de la pestaña
+    if (state.view !== "queue") renderQueueBadge();
+    else if (!usando) renderJobs();
+    rep = state.system.replace || null;
+    running = jobCount("running") > 0;
+    if (prevRunning && !running) load(false, true);  // refresca la biblioteca al terminar
     if (hadRep && !rep) {
       toast(L("Sustitución terminada", "Replacement finished"), "ok");
-      load();
+      load(false, true);
     }
-    clearTimeout(pollJobs._t);
-    if (running || jobCount("queued") > 0 || rep) {
-      pollJobs._t = setTimeout(pollJobs, rep ? 800 : 2000);
-    } else if (state.view === "queue" && state.system && (state.system.jellyfin_api || state.system.plex_api)) {
-      pollJobs._t = setTimeout(pollJobs, 15000);  // refresca las sesiones de Jellyfin/Plex
-    }
-  } catch (e) { /* red caída: reintenta */ }
+  } catch (e) {
+    // red caída o servidor reiniciándose: antes el sondeo moría aquí y la cola
+    // se quedaba congelada hasta cambiar de pestaña
+    if (seq !== pollJobs._seq) return;
+    netState(false);
+  }
+  if (seq !== pollJobs._seq) return;
+  clearTimeout(pollJobs._t);
+  let espera;
+  if (pollJobs._fail) espera = Math.min(30000, 2000 * 2 ** (pollJobs._fail - 1));
+  else if (running || jobCount("queued") > 0 || rep) espera = rep ? 800 : 2000;
+  // en reposo también: lo encolado desde otro dispositivo (o el bot) tiene
+  // que aparecer sin recargar
+  else espera = state.view === "queue" ? 15000 : 60000;
+  pollJobs._t = setTimeout(pollJobs, espera);
 }
+
+// al volver a la pestaña (el iPad la duerme en segundo plano), ponerse al día ya
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { pollJobs(); pollScan(); }
+});
 
 async function testNotify(btn) {
   if (btn) btn.disabled = true;
@@ -2065,8 +2181,17 @@ $("#pendingpreset").addEventListener("change", (e) => {
 let scanTimer = null;
 
 async function pollScan() {
-  const r = await fetch("/api/scan/status");
-  const s = await r.json();
+  let s;
+  try {
+    const r = await fetch("/api/scan/status");
+    if (!r.ok) throw new Error(r.status);
+    s = await r.json();
+  } catch (e) {
+    // sin esto, un fallo de red dejaba la barra parada y «Rescanear» apagado
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(pollScan, 5000);
+    return;
+  }
   const bar = $("#scanbar");
   if (s.running) {
     bar.hidden = false;
@@ -2078,7 +2203,11 @@ async function pollScan() {
   } else {
     if (scanTimer) { clearTimeout(scanTimer); scanTimer = null; }
     $("#rescan").disabled = false;
-    if (!bar.hidden) { bar.hidden = true; load(); }
+    if (!bar.hidden) {
+      bar.hidden = true;
+      load(false, true);
+      if (s.error) toast(L("Escaneo: ", "Scan: ") + s.error, "bad");
+    }
   }
 }
 
@@ -2177,6 +2306,13 @@ document.addEventListener("focusin", (e) => {
   if (el) showTip(el);
 });
 document.addEventListener("focusout", hideTip);
+// en el iPad no hay «pasar el ratón»: tocar un texto con ayuda la enseña (y
+// tocar fuera la quita). Los botones y campos siguen haciendo lo suyo.
+document.addEventListener("click", (e) => {
+  const el = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
+  if (el && !el.matches("button, a, input, select, textarea, label")) showTip(el);
+  else if (!el) hideTip();
+});
 window.addEventListener("scroll", hideTip, { passive: true });
 window.addEventListener("resize", hideTip);
 
@@ -2358,10 +2494,21 @@ function renderSettings() {
             return `<div class="wrow">
               <span class="wlabel">${L("este servidor", "this server")}</span>
               <input type="number" value="1" disabled>
-            </div>` + agentes.map((m) => `<div class="wrow">
+            </div>` + agentes.map((m) => {
+              // un agente sin actualizar tiene su propio tope: se dice aquí,
+              // que si no «10» se queda en 8 (o en 1) sin que nada lo explique
+              const w = (state.workers || []).find((x) => x.name === m) || {};
+              const pedido = Number(guardados[m] ?? 1);
+              const corto = w.slots_cap && pedido > w.slots_cap
+                ? `<span class="rangehint">${L(
+                    `este agente (versión ${esc(w.version || "?")}) hace como mucho ${w.slots_cap}: actualiza su imagen para llegar a ${pedido}`,
+                    `this agent (version ${esc(w.version || "?")}) does at most ${w.slots_cap}: update its image to reach ${pedido}`)}</span>`
+                : "";
+              return `<div class="wrow">
               <span class="wlabel">${esc(m)}</span>
-              <input data-slots="${esc(m)}" type="number" min="1" max="16" step="1" value="${esc(guardados[m] ?? "1")}">
-            </div>`).join("");
+              <input data-slots="${esc(m)}" type="number" min="1" max="16" step="1" value="${esc(guardados[m] ?? "1")}">${corto}
+            </div>`;
+            }).join("");
           })()}
           <div class="dim small">${L(
             "Cuántos trabajos convierte cada agente en paralelo. Con una GPU (QSV, NVENC) o muchos núcleos suele compensar 2: cada uno va algo más lento, pero salen más por hora. Este servidor hace uno cada vez; para más en esa máquina, arranca también un agente en ella y elígelo al encolar.",
@@ -2387,6 +2534,7 @@ function renderSettings() {
         <label for="setjfkey">${L("Clave de API", "API key")}</label>
         <div>
           <input id="setjfkey" type="text" autocomplete="off" placeholder="${st.jellyfin_key_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("opcional", "optional")}">
+          ${st.jellyfin_key_set ? `<button class="btn tiny ghost" data-clearsecret="jellyfin_key">${L("Quitar", "Remove")}</button>` : ""}
           <div class="dim small">${L("La clave no se envía al navegador. Déjalo vacío para no cambiarla.", "The key is never sent to the browser. Leave empty to keep it.")}</div>
         </div>
       </div>
@@ -2398,6 +2546,7 @@ function renderSettings() {
         <label for="setpxtoken">${L("Token de Plex", "Plex token")}</label>
         <div>
           <input id="setpxtoken" type="text" autocomplete="off" placeholder="${st.plex_token_set ? L("(guardado — escribe para cambiarlo)", "(saved — type to change)") : L("opcional", "optional")}">
+          ${st.plex_token_set ? `<button class="btn tiny ghost" data-clearsecret="plex_token">${L("Quitar", "Remove")}</button>` : ""}
           <div class="dim small">${L("X-Plex-Token. No se envía al navegador. Déjalo vacío para no cambiarlo.", "X-Plex-Token. Never sent to the browser. Leave empty to keep it.")}</div>
         </div>
       </div>
@@ -2559,6 +2708,7 @@ function renderSettings() {
         <label for="settgtoken">${L("Token del bot de Telegram", "Telegram bot token")}</label>
         <div>
           <input id="settgtoken" type="text" autocomplete="off" placeholder="${st.telegram_token_set ? L("(guardado — escribe para cambiarlo)", "(saved — type to change)") : "123456:ABC-…"}">
+          ${st.telegram_token_set ? `<button class="btn tiny ghost" data-clearsecret="telegram_token">${L("Quitar", "Remove")}</button>` : ""}
           <div class="dim small">${L("Lo da @BotFather. No se envía al navegador. Déjalo vacío para no cambiarlo.", "Get it from @BotFather. Never sent to the browser. Leave empty to keep it.")}</div>
         </div>
       </div>
@@ -2796,7 +2946,7 @@ $("#settingssave").addEventListener("click", async () => {
   values.worker_watts = wattsOff.join("\n");
   values.worker_slots = [...document.querySelectorAll("#setslots [data-slots]")]
     .map((el) => [el.dataset.slots, Math.round(Number(el.value) || 1)])
-    .filter(([, n]) => n > 1).map(([m, n]) => `${m}=${Math.min(16, n)}`).join("\n");
+    .filter(([, n]) => n > 1).map(([m, n]) => `${m}=${n}`).join("\n");
   const key = $("#setjfkey").value.trim();
   if (key) values.jellyfin_key = key;
   const tgtoken = $("#settgtoken").value.trim();
@@ -2820,7 +2970,14 @@ $("#settingssave").addEventListener("click", async () => {
   updateScopeLabels();
   renderJobs();
   renderSettings();
-  toast(L("Ajustes guardados", "Settings saved"), "ok");
+  // lo que el servidor ajustó o descartó se dice (y con tiempo para leerlo):
+  // antes salía «Ajustes guardados» aunque un valor se hubiera cambiado
+  const notas = d.notes || [];
+  if (notas.length) {
+    toast(L("Guardado, pero con cambios: ", "Saved, but with changes: ") + notas.map((n) => n.text).join(" · "), "bad", 14000);
+  } else {
+    toast(L("Ajustes guardados", "Settings saved"), "ok");
+  }
 });
 
 async function loadSettings() {
@@ -3321,10 +3478,12 @@ $("#presetsclear").addEventListener("click", async () => {
   else if (p.get("v") === "pending") setView("pending");
 })();
 
-/* ---------- campos numéricos: fuera de rango se ajustan y se dice ---------- */
-// Antes, un 10 en un campo de máximo 8 se guardaba como 8 sin avisar. Ahora,
-// al salir del campo, se ajusta al límite y se explica al lado; así lo que se
-// guarda es lo que se ve.
+/* ---------- campos numéricos fuera de rango: se dice al salir del campo ---------- */
+// En Ajustes el valor se ajusta a su límite y se explica al lado (y al
+// guardar, el servidor confirma en el aviso qué ajustó). En los formularios
+// de perfil NO se toca el valor: solo se marca, y Guardar lo rechaza con su
+// rango; recortar ahí convertía un 220 tecleado por error en un CRF 63
+// guardado sin que nadie lo pidiera.
 function fmtNum(n) {
   return String(n).replace(".", LANG === "en" ? "." : ",");
 }
@@ -3332,6 +3491,7 @@ function fmtNum(n) {
 document.addEventListener("change", (e) => {
   const el = e.target;
   if (!(el instanceof HTMLInputElement) || el.type !== "number" || el.disabled) return;
+  const soloAvisar = !!el.closest("#presetsmodal");
   const raw = String(el.value).trim();
   let hint = el.nextElementSibling && el.nextElementSibling.classList.contains("rangehint")
     ? el.nextElementSibling : null;
@@ -3343,13 +3503,17 @@ document.addEventListener("change", (e) => {
     el.classList.remove("invalid");
   } else if (!Number.isFinite(v)) {
     msg = L("No es un número", "Not a number");
-    el.value = el.defaultValue;
+    if (!soloAvisar) el.value = el.defaultValue;
   } else if (max != null && v > max) {
-    msg = L(`El máximo es ${fmtNum(max)}: se queda en ${fmtNum(max)}`, `The maximum is ${fmtNum(max)}: set to ${fmtNum(max)}`);
-    el.value = max;
+    msg = soloAvisar
+      ? L(`Fuera de rango: el máximo es ${fmtNum(max)}`, `Out of range: the maximum is ${fmtNum(max)}`)
+      : L(`El máximo es ${fmtNum(max)}: se queda en ${fmtNum(max)}`, `The maximum is ${fmtNum(max)}: set to ${fmtNum(max)}`);
+    if (!soloAvisar) el.value = max;
   } else if (min != null && v < min) {
-    msg = L(`El mínimo es ${fmtNum(min)}: se queda en ${fmtNum(min)}`, `The minimum is ${fmtNum(min)}: set to ${fmtNum(min)}`);
-    el.value = min;
+    msg = soloAvisar
+      ? L(`Fuera de rango: el mínimo es ${fmtNum(min)}`, `Out of range: the minimum is ${fmtNum(min)}`)
+      : L(`El mínimo es ${fmtNum(min)}: se queda en ${fmtNum(min)}`, `The minimum is ${fmtNum(min)}: set to ${fmtNum(min)}`);
+    if (!soloAvisar) el.value = min;
   }
   el.classList.toggle("invalid", !!msg);
   if (!msg) { if (hint) hint.remove(); return; }
@@ -3360,5 +3524,24 @@ document.addEventListener("change", (e) => {
   }
   hint.textContent = msg;
   clearTimeout(hint._t);
-  hint._t = setTimeout(() => { hint.remove(); el.classList.remove("invalid"); }, 6000);
+  if (!soloAvisar) hint._t = setTimeout(() => { hint.remove(); el.classList.remove("invalid"); }, 6000);
 }, true);
+
+/* ---------- Ajustes: quitar una clave o token guardado ---------- */
+// el servidor admitía borrarlos, pero la web no tenía cómo pedirlo: una vez
+// puesto un token de Telegram, Plex o Jellyfin no había forma de quitarlo
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("[data-clearsecret]");
+  if (!b) return;
+  if (!confirm(L("¿Quitar el valor guardado? Lo que dependa de él dejará de funcionar hasta que pongas otro.",
+                 "Remove the saved value? Whatever depends on it stops working until you set another."))) return;
+  const r = await fetch("/api/settings", {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ values: { [b.dataset.clearsecret]: "__clear__" } }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(d.detail || L("No se pudo quitar", "Could not remove"), "bad"); return; }
+  state.settings = d.settings || state.settings;
+  renderSettings();
+  toast(L("Quitado", "Removed"), "ok");
+});

@@ -2688,5 +2688,75 @@ class TestCarrerasAlCancelar(Base):
         self.assertEqual((j["status"], j["cancel_requested"]), ("running", 1))   # se lo pide al agente
 
 
+class TestAjustesAvisan(Base):
+    """Lo que Ajustes descarta o cambia se devuelve para que la web lo diga."""
+
+    def guardar(self, **values):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        r = TestClient(app).put("/api/settings", json={"values": values})
+        return r, {n["key"]: n["text"] for n in (r.json().get("notes") or [])}
+
+    def test_sin_cambios_raros_no_hay_notas(self):
+        r, notas = self.guardar(scan_workers=4, ssim_min=0.9, audio_langs="spa, ENG")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(notas, {})
+        self.assertEqual(settings.get("audio_langs"), "spa,eng")
+
+    def test_numeros_fuera_de_rango_se_ajustan_y_se_dice(self):
+        _r, notas = self.guardar(scan_workers=99, scan_interval_hours=0.5, ssim_min=3,
+                                 worker_slots="nas=20", worker_watts="nas=9000")
+        self.addCleanup(settings.update, {"scan_workers": 6, "scan_interval_hours": 6,
+                                          "ssim_min": 0.95})
+        self.assertEqual(settings.get("scan_workers"), 16)
+        self.assertEqual(settings.get("scan_interval_hours"), 1)     # no 0, que lo apagaría
+        self.assertEqual(settings.get("worker_slots"), "nas=16")
+        self.assertEqual(settings.get("worker_watts"), "nas=5000")
+        self.assertEqual(set(notas), {"scan_workers", "scan_interval_hours", "ssim_min",
+                                      "worker_slots", "worker_watts"})
+        self.assertIn("16", notas["worker_slots"])
+
+    def test_textos_que_no_valen_se_dicen(self):
+        settings.update({"public_url": "http://antes", "telegram_chat": "111"})
+        _r, notas = self.guardar(public_url="midominio.com", telegram_chat="mi grupo",
+                                 audio_langs="spa, español, 123", bench_urls="no-es-url\nhttp://a/b.mkv")
+        self.assertEqual(settings.get("public_url"), "http://antes")
+        self.assertEqual(settings.get("telegram_chat"), "111")
+        self.assertEqual(settings.get("audio_langs"), "spa")
+        self.assertEqual(set(notas), {"public_url", "telegram_chat", "audio_langs", "bench_urls"})
+        self.assertIn("español", notas["audio_langs"])
+
+    def test_cambiar_el_usuario_sin_contrasena_no_apaga_el_acceso(self):
+        from app import auth
+        settings.update({"auth_enabled": True})
+        settings.update(auth.set_password("yo", "clave1234"))
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        c.post("/api/login", json={"user": "yo", "password": "clave1234"})
+        r = c.put("/api/settings", json={"values": {"auth_user": "otro"}})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("contraseña", r.json()["detail"])
+        self.assertTrue(settings.get("auth_enabled"))
+        self.assertTrue(auth.check("yo", "clave1234"))
+        r = c.put("/api/settings", json={"values": {"auth_user": "otro", "auth_pass": "nueva12345"}})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(auth.check("otro", "nueva12345"))
+
+    def test_perfil_por_defecto_de_ajustes(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        todos = c.get("/api/presets").json()
+        otro = [p["full"] for p in todos["presets"] if p["full"] != todos["default"]]
+        if not otro:
+            self.skipTest("solo hay un perfil de prueba")
+        settings.update({"default_preset": otro[0]})
+        self.addCleanup(settings.update, {"default_preset": ""})
+        self.assertEqual(c.get("/api/presets").json()["default"], otro[0])
+        settings.update({"default_preset": "No/Existe"})
+        self.assertEqual(c.get("/api/presets").json()["default"], todos["default"])
+
+
 if __name__ == "__main__":
     unittest.main()
