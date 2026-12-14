@@ -1,4 +1,5 @@
 """Pruebas del agente (worker.py): reescritura del comando y biblioteca montada."""
+import json
 import os
 import unittest
 from unittest import mock
@@ -89,6 +90,44 @@ class TestEta(unittest.TestCase):
 
     def test_sin_eta(self):
         self.assertIsNone(worker.parse_eta("Encoding: task 1 of 1, 3.21 %"))
+
+
+class TestSsimAgente(unittest.TestCase):
+    """run_ssim del agente mide igual que el servidor: 5 tramos repartidos."""
+
+    def llamadas(self, duracion, pix_fmt="yuv420p10le", valores=None):
+        def falso_run(cmd, **kw):
+            if cmd[0] == "ffprobe":
+                return mock.Mock(stdout=json.dumps({
+                    "streams": [{"width": 1920, "height": 1080, "pix_fmt": pix_fmt}],
+                    "format": {"duration": str(duracion)}}), stderr="")
+            falso_run.cmd.append(cmd)
+            v = (valores or [0.97])[min(len(falso_run.cmd) - 1,
+                                        len(valores or [0.97]) - 1)]
+            return mock.Mock(stderr=f"SSIM Y:0.9 All:{v:.4f} (12.0)\n")
+
+        falso_run.cmd = []
+        with mock.patch.object(worker.subprocess, "run", side_effect=falso_run):
+            res = worker.run_ssim({"path": "orig.mkv", "out_path": "out.mkv"})
+        return res, falso_run.cmd
+
+    def test_cinco_tramos_repartidos(self):
+        res, cmds = self.llamadas(3600)
+        self.assertEqual(len(cmds), 5)
+        ini = [float(c[c.index("-ss") + 1]) for c in cmds]
+        self.assertEqual(ini, [354.0, 1074.0, 1794.0, 2514.0, 3234.0])
+        self.assertEqual(cmds[0].count("-t"), 2)
+        self.assertAlmostEqual(res, 0.97, places=6)
+
+    def test_media_y_formato_del_original(self):
+        res, cmds = self.llamadas(3600, valores=[0.90, 0.94, 0.96, 0.98, 1.0])
+        self.assertAlmostEqual(res, 0.956, places=6)
+        self.assertIn("format=yuv420p10le", cmds[0][cmds[0].index("-lavfi") + 1])
+
+    def test_pelicula_corta_entera(self):
+        _, cmds = self.llamadas(30)
+        self.assertEqual(len(cmds), 1)
+        self.assertEqual(float(cmds[0][cmds[0].index("-ss") + 1]), 0.0)
 
 
 if __name__ == "__main__":

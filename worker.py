@@ -327,31 +327,61 @@ def _hard_kill(pid):
         pass
 
 
-def _video_size(path):
-    """Resolución del vídeo (ffmpeg -i y a leer lo que escupe)."""
-    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", path],
-                       capture_output=True, text=True, timeout=180)
-    m = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", r.stderr or "", re.S)
-    return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+def _video_info(path):
+    """(ancho, alto, duración en s, es_10bit) del primer vídeo."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height,pix_fmt:format=duration", "-of", "json", path],
+            capture_output=True, text=True, timeout=180)
+        d = json.loads(r.stdout or "{}")
+        v = (d.get("streams") or [{}])[0]
+        w = int(v.get("width") or 0) or None
+        h = int(v.get("height") or 0) or None
+        dur = float((d.get("format") or {}).get("duration") or 0)
+        diez = "10" in str(v.get("pix_fmt") or "")
+        return w, h, dur, diez
+    except Exception:  # noqa: BLE001
+        return None, None, 0.0, False
 
 
 def run_ssim(task):
-    """Compara los primeros 60 s del original y de la conversión."""
+    """SSIM entre original y conversión: media de 5 tramos repartidos.
+
+    Como en el servidor: medir solo los primeros 60 s da falsos positivos
+    (el arranque de una película suele ser el peor trozo) y bajar el 10-bit a
+    8-bit penaliza el número sin motivo.
+    """
     src, out = task.get("path"), task.get("out_path")
-    w, h = _video_size(src)
+    w, h, total, diez = _video_info(src)
     if not (w and h):
         raise RuntimeError("no pude leer la resolución del original")
-    lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format=yuv420p[a];"
-             f"[1:v]scale={w}:{h}:flags=bicubic,format=yuv420p[b];[a][b]ssim")
-    r = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-nostats", "-t", "60", "-i", src,
-         "-t", "60", "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
-        capture_output=True, text=True, timeout=3600,
-    )
-    m = re.findall(r"All:([\d.]+)", r.stderr or "")
-    if not m:
-        raise RuntimeError("SSIM no disponible: " + (r.stderr or "")[-160:])
-    return float(m[-1])
+    fmt = "yuv420p10le" if diez else "yuv420p"
+    n, presupuesto = 5, 60.0
+    if total <= 0 or total <= presupuesto:
+        tramos = [(0.0, total if total > 0 else presupuesto)]
+    else:
+        trozo = presupuesto / n
+        tramos = []
+        for i in range(n):
+            centro = total * (i + 0.5) / n
+            ini = min(max(0.0, centro - trozo / 2), total - trozo)
+            tramos.append((ini, trozo))
+    valores = []
+    for ini, dur in tramos:
+        lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
+                 f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b];[a][b]ssim")
+        busca = ["-ss", f"{ini:.3f}", "-t", f"{dur:.3f}"]
+        r = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostats", *busca, "-i", src,
+             *busca, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
+            capture_output=True, text=True, timeout=3600,
+        )
+        m = re.findall(r"All:([\d.]+)", r.stderr or "")
+        if not m:
+            raise RuntimeError("SSIM no disponible: " + (r.stderr or "")[-160:])
+        valores.append(float(m[-1]))
+    return sum(valores) / len(valores)
 
 
 def do_tasks():
