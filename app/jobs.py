@@ -1596,6 +1596,33 @@ def _hb_encode(enc, codec, mask, fallback):
 
 
 
+def _sub_cfg(pcfg):
+    """(idiomas, comportamiento, ¿lo fija Ajustes?) de subtítulos para un perfil.
+
+    Ajustes → Subtítulos manda sobre el perfil: con idiomas y sin modo se
+    conservan todas las pistas de esos idiomas (si el perfil tenía «ninguno», los
+    idiomas no servirían de nada).
+    """
+    langs = [_LANG_ALIAS.get(x, x) for x in cfg.sub_langs()]
+    mode = cfg.get("sub_mode") or ""
+    if mode == "none":
+        return [], "none", True
+    if langs or mode:
+        return langs, mode or "all", True
+    return pcfg.get("sub_langs") or [], pcfg.get("sub_behavior") or "none", False
+
+
+def _sub_args(preset_full):
+    """Argumentos de subtítulos para HandBrakeCLI según Ajustes (vacío = el perfil)."""
+    langs, behavior, propio = _sub_cfg(_preset_audio_cfg(preset_full))
+    if not propio:
+        return []
+    if behavior == "none":
+        return ["--subtitle", "none"]
+    return ["--subtitle-lang-list", ",".join(langs) or "any",
+            "--all-subtitles" if behavior == "all" else "--first-subtitle"]
+
+
 def preview_tracks(path, preset_full):
     """Pistas de audio y subtítulos previstas para la salida. No toca nada.
 
@@ -1653,7 +1680,8 @@ def preview_tracks(path, preset_full):
         res["warnings"].insert(0, _T("la salida NO tendrá audio", "the output will have NO audio"))
 
     if s_src:
-        subs = _hb_select(s_src, pcfg.get("sub_langs") or [], pcfg.get("sub_behavior") or "none", False)
+        s_langs, s_behavior, _propio = _sub_cfg(pcfg)
+        subs = _hb_select(s_src, s_langs, s_behavior, False)
         burn = pcfg.get("sub_burn") or "none"
         quemar = subs[0] if subs and burn in ("first", "foreign_first") else None
         mp4 = (pcfg.get("format") or "").endswith("mp4")
@@ -2308,6 +2336,7 @@ def _build_cmd(job):
     ]
     audio_args, note = _audio_plan(job["path"], job["preset_full"] or "")
     cmd += audio_args
+    cmd += _sub_args(job["preset_full"] or "")
     return cmd, out_base + ext, note
 
 

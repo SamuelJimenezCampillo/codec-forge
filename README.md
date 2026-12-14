@@ -393,6 +393,11 @@ de HandBrake, sin tocar el compose:
   para usar los del perfil), qué hacer si no hay ninguna pista en esos idiomas
   (todas las del fichero / solo la primera, que suele ser el audio original /
   ninguna) y si se prefiere la pista más ligera entre las del mismo idioma.
+- **Subtítulos**: idiomas a conservar (`spa,eng`, vacío = los del perfil) y qué
+  pistas: todas las de esos idiomas, solo la primera de cada uno o ninguna. Con
+  idiomas puestos mandan sobre el perfil aunque este no conserve subtítulos. Los
+  subtítulos quemados siguen dependiendo del perfil. Antes de encolar, la
+  previsualización enseña cuántas pistas de audio y subtítulos tendrá cada salida.
 - **Conversión**: perfil por defecto y guardar copia del original al sustituir.
 - **Calidad**: analizar SSIM automáticamente al terminar y umbral para avisar.
 - **Estimaciones**: precio de la luz (€/kWh) y vatios de cada máquina, para

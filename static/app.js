@@ -1823,6 +1823,30 @@ function renderSettings() {
       ${check("setlightest", st.audio_prefer_lightest, L("Preferir la pista más ligera", "Prefer the lightest track"))}
     </div>
     <div class="setgroup">
+      <div class="settitle">${L("Subtítulos", "Subtitles")}</div>
+      <div class="setrow">
+        <label for="setsublangs">${L("Idiomas a conservar", "Languages to keep")}</label>
+        <div>
+          <input id="setsublangs" type="text" value="${esc(st.sub_langs || "")}" placeholder="spa,eng">
+          <div class="dim small">${L("Códigos ISO 639-2 separados por comas. Vacío = los del perfil de HandBrake.", "Comma-separated ISO 639-2 codes. Empty = use the HandBrake profile's list.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="setsubmode">${L("Qué pistas", "Which tracks")}</label>
+        <div>
+          <select id="setsubmode">
+            ${[["", ["Como el perfil (o todas si pones idiomas)", "As the profile (or all if you set languages)"]],
+               ["all", ["Todas las de esos idiomas", "All tracks in those languages"]],
+               ["first", ["Solo la primera de cada idioma", "Only the first per language"]],
+               ["none", ["Ninguna (quitar subtítulos)", "None (drop subtitles)"]]].map(([k, v]) =>
+              `<option value="${k}" ${(st.sub_mode || "") === k ? "selected" : ""}>${L(v[0], v[1])}</option>`).join("")}
+          </select>
+          <div class="dim small">${L("Sin idiomas, «Todas» conserva todas las pistas del fichero. Los subtítulos quemados siguen dependiendo del perfil.",
+                                     "With no languages, “All” keeps every track in the file. Burned-in subtitles still depend on the profile.")}</div>
+        </div>
+      </div>
+    </div>
+    <div class="setgroup">
       <div class="settitle">${L("Conversión", "Conversion")}</div>
       <div class="setrow">
         <label for="setpreset">${L("Perfil por defecto", "Default profile")}</label>
@@ -2174,6 +2198,8 @@ $("#settingssave").addEventListener("click", async () => {
     theme: $("#settheme").value,
     audio_langs: $("#setaudio").value,
     audio_fallback: $("#setfallback").value,
+    sub_langs: $("#setsublangs").value,
+    sub_mode: $("#setsubmode").value,
     audio_prefer_lightest: $("#setlightest").checked,
     default_preset: $("#setpreset").value,
     keep_originals: $("#setkeep").checked,

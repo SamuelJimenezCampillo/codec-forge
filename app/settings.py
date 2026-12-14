@@ -18,6 +18,9 @@ DEFAULTS = {
     "audio_langs": "",                 # "spa,eng" (orden de preferencia); vacío = las del perfil
     "audio_fallback": "all",           # all = todas las del fichero | first = solo la primera | none = sin audio
     "audio_prefer_lightest": True,     # elegir la pista más ligera del idioma
+    # subtítulos: vacío = manda el perfil de HandBrake
+    "sub_langs": "",                   # "spa,eng"; vacío = los del perfil
+    "sub_mode": "",                    # "" = como el perfil | all | first | none
     # conversión / biblioteca
     "default_preset": "",              # perfil preseleccionado (vacío = el primero de "Mis perfiles")
     "scan_interval_hours": int(os.environ.get("SCAN_INTERVAL_HOURS", "6") or 6),
@@ -84,6 +87,7 @@ DEFAULTS = {
 _ALLOWED = {
     "lang": {"", "es", "en"},
     "audio_fallback": {"all", "first", "none"},
+    "sub_mode": {"", "all", "first", "none"},
     "jellyfin_action": {"suspend", "requeue"},
     "theme": {"dark", "light"},
 }
@@ -186,6 +190,12 @@ def update(values):
     finally:
         conn.close()
     return data
+
+
+def sub_langs():
+    """Idiomas de subtítulos a conservar (ISO 639-2), en orden. Vacío = los del perfil."""
+    raw = (get("sub_langs") or "").replace(";", ",")
+    return [x.strip().lower() for x in raw.split(",") if x.strip()]
 
 
 def audio_langs():

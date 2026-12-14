@@ -25,6 +25,7 @@ class Base(unittest.TestCase):
                          "plex_url": "", "plex_token": "", "pause_nodes": "",
                          "jellyfin_url": "", "jellyfin_key": "", "media_refresh": True,
                          "jellyfin_path": "", "plex_path": "",
+                         "sub_langs": "", "sub_mode": "",
                          # listas de vídeos de prueba: las de fábrica ("" = default)
                          "bench_urls": "", "bench_urls_h265": "",
                          # los avisos no se tocan entre pruebas: cada una parte

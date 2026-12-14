@@ -738,6 +738,49 @@ class TestPrevisualizarPistas(Base):
         self.assertEqual([t["lang"] for t in r["subs_out"]], ["spa"])
         self.assertTrue(any("MP4" in w for w in r["warnings"]))
 
+    def test_ajustes_de_subtitulos_mandan_sobre_el_perfil(self):
+        settings.update({"sub_langs": "eng"})      # perfil: ninguno
+        r = self.prever(self.perfil())
+        self.assertEqual([t["lang"] for t in r["subs_out"]], ["eng"])
+
+    def test_ajustes_quitar_subtitulos(self):
+        settings.update({"sub_mode": "none"})
+        r = self.prever(self.perfil(sub_behavior="all"))
+        self.assertEqual(r["subs_out"], [])
+
+    def test_ajustes_todas_sin_idiomas(self):
+        settings.update({"sub_mode": "all"})
+        r = self.prever(self.perfil())
+        self.assertEqual([t["lang"] for t in r["subs_out"]], ["spa", "eng"])
+
+    def test_argumentos_de_subtitulos_para_handbrake(self):
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value=self.perfil()):
+            self.assertEqual(jobs._sub_args("X"), [])                       # manda el perfil
+            settings.update({"sub_langs": "es, eng", "sub_mode": ""})
+            self.assertEqual(jobs._sub_args("X"),
+                             ["--subtitle-lang-list", "spa,eng", "--all-subtitles"])
+            settings.update({"sub_mode": "first"})
+            self.assertEqual(jobs._sub_args("X"),
+                             ["--subtitle-lang-list", "spa,eng", "--first-subtitle"])
+            settings.update({"sub_langs": "", "sub_mode": "all"})
+            self.assertEqual(jobs._sub_args("X"),
+                             ["--subtitle-lang-list", "any", "--all-subtitles"])
+            settings.update({"sub_mode": "none"})
+            self.assertEqual(jobs._sub_args("X"), ["--subtitle", "none"])
+
+    def test_el_comando_lleva_los_subtitulos(self):
+        settings.update({"sub_langs": "spa"})
+        job = {"rel": "Peliculas/a.mkv", "path": os.path.join(LIB, "Peliculas", "a.mkv"),
+               "preset": PRESET, "preset_full": PRESET}
+        with mock.patch.object(jobs, "_audio_plan", return_value=([], "")):
+            cmd, _out, _note = jobs._build_cmd(job)
+        self.assertIn("--subtitle-lang-list", cmd)
+        self.assertEqual(cmd[cmd.index("--subtitle-lang-list") + 1], "spa")
+
+    def test_modo_no_permitido_se_ignora(self):
+        settings.update({"sub_mode": "raro"})
+        self.assertEqual(settings.get("sub_mode"), "")
+
     def test_api_previsualiza_sin_encolar(self):
         from fastapi.testclient import TestClient
         from app.main import app
