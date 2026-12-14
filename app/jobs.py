@@ -1781,6 +1781,10 @@ def _loop(orphans=()):
         job = None
         try:
             _reap_stale()
+            if queue_hold():
+                _set(paused=_T("cola en pausa", "queue paused"))
+                time.sleep(2)
+                continue
             conn = db.connect()
             job = _next_queued(conn)
             conn.close()
@@ -4013,6 +4017,74 @@ def jellyfin_state(max_age=8.0):
     return _jf_cache
 
 
+# ------------------------------------------------------------ pausa general
+# «Pausar cola»: no se empieza nada nuevo en ninguna máquina. Se guarda en la
+# base para que, al actualizar y reiniciar, nada arranque hasta reanudar.
+#   drain:  lo que está en marcha termina (lo seguro antes de actualizar)
+#   freeze: además se congela lo que está en marcha (se reanuda donde iba,
+#           pero se pierde si se reinicia el contenedor mientras tanto)
+HOLD_KEY = "queue_hold"
+
+
+def queue_hold():
+    """{mode, since, frozen: [ids]} o None si la cola no está en pausa."""
+    try:
+        conn = db.connect()
+        try:
+            raw = db.get_meta(conn, HOLD_KEY)
+        finally:
+            conn.close()
+        data = json.loads(raw) if raw else None
+        return data if isinstance(data, dict) and data.get("mode") else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _save_hold(data):
+    conn = db.connect()
+    try:
+        db.set_meta(conn, HOLD_KEY, json.dumps(data) if data else "")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def hold_queue(mode="drain"):
+    """Pausa toda la cola. Devuelve el estado guardado."""
+    if mode not in ("drain", "freeze"):
+        raise ValueError(_T("modo de pausa desconocido", "unknown pause mode"))
+    prev = queue_hold() or {}
+    frozen = list(prev.get("frozen") or [])
+    if mode == "freeze":
+        conn = db.connect()
+        try:
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM jobs WHERE status='running' AND COALESCE(pause_requested,0)=0"
+                " ORDER BY id")]
+        finally:
+            conn.close()
+        for jid in ids:
+            ok, _err = pause(jid)
+            if ok and jid not in frozen:
+                frozen.append(jid)          # solo se reanudan luego los que paró esto
+    data = {"mode": mode, "since": prev.get("since") or time.time(), "frozen": frozen}
+    _save_hold(data)
+    return data
+
+
+def release_queue():
+    """Quita la pausa general y reanuda lo que ella congeló."""
+    data = queue_hold() or {}
+    _save_hold(None)
+    fallidos = []
+    for jid in data.get("frozen") or []:
+        ok, err = resume(jid)
+        if not ok:
+            fallidos.append(jid)
+    start_worker()
+    return {"resumed": len(data.get("frozen") or []) - len(fallidos), "failed": fallidos}
+
+
 def status():
     with _lock:
         st = {
@@ -4035,6 +4107,7 @@ def status():
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
+    st["hold"] = queue_hold()
     if jf_pause() or jf_url() or px_url():
         cache = jellyfin_state()
         st["jellyfin_transcoding"] = cache["busy"]
@@ -4805,6 +4878,8 @@ def workers_status():
 
 def claim(worker_name):
     """Entrega a una máquina el siguiente trabajo suyo (atómico)."""
+    if queue_hold():                    # «Pausar cola»: nada nuevo en ninguna
+        return None
     # con Jellyfin transcodificando no se arranca nada nuevo en ninguna máquina:
     # el agente vuelve a preguntar en la siguiente vuelta
     if jf_pause() and pause_hits(worker_name):

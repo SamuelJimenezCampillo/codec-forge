@@ -122,6 +122,10 @@ td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .detail code{color:var(--txt);word-break:break-all}
 .empty{padding:40px;text-align:center;color:var(--dim)}
 .jobsmore{padding:14px 18px 28px;text-align:center}
+.holdbox{margin:4px 18px 10px;padding:12px 14px;border:1px solid var(--line, #2a3646);border-radius:10px;
+  display:flex;flex-direction:column;gap:8px}
+.holdbox .hopt{display:flex;gap:10px;align-items:flex-start}
+.holdbox .hopt .btn{flex:0 0 auto}
 .more{text-align:center;padding:16px}
 
 /* footer */

@@ -866,6 +866,60 @@ function removeConfirmText(jobs, pv) {
   return partes.join("\n\n");
 }
 
+/* ---------- pausa general de la cola ---------- */
+function renderHold(sys) {
+  const btn = $("#holdbtn");
+  const on = !!(sys && sys.hold);
+  btn.textContent = on ? L("▶ Reanudar cola", "▶ Resume queue") : L("⏸ Pausar cola", "⏸ Pause queue");
+  btn.classList.toggle("ghost", !on);   // en pausa resalta: lo siguiente es reanudar
+  if (on) $("#holdbox").hidden = true;
+}
+
+$("#holdbtn").addEventListener("click", async () => {
+  if ((state.system || {}).hold) {
+    const r = await fetch("/api/queue/resume", { method: "POST" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.detail || L("No se pudo reanudar", "Could not resume"), "bad"); return; }
+    let msg = L("Cola reanudada", "Queue resumed");
+    if (d.resumed) msg += L(` · ${d.resumed} trabajo(s) siguen donde iban`, ` · ${d.resumed} job(s) carry on`);
+    if ((d.failed || []).length) msg += L(` · ${d.failed.length} no se pudieron reanudar`, ` · ${d.failed.length} could not resume`);
+    toast(msg, (d.failed || []).length ? "bad" : "ok");
+    await pollJobs();
+    return;
+  }
+  const box = $("#holdbox");
+  if (!box.hidden) { box.hidden = true; return; }
+  const n = jobCount("running");
+  box.innerHTML = `
+    <div class="hopt"><button class="btn" data-hold="drain">${L("Dejar terminar", "Let them finish")}</button>
+      <span class="dim small">${n
+        ? L(`Los ${n} que están convirtiendo acaban y no empieza nada más. Lo seguro antes de actualizar: cuando no quede ninguno, actualizas sin perder nada.`,
+            `The ${n} converting now finish and nothing else starts. The safe choice before updating: once none are left, update without losing anything.`)
+        : L("No empieza nada más. Como ahora no hay nada convirtiendo, ya puedes actualizar.",
+            "Nothing else starts. Nothing is converting now, so you can update right away.")}</span></div>
+    ${n ? `<div class="hopt"><button class="btn ghost" data-hold="freeze">${L("Congelar también", "Freeze them too")}</button>
+      <span class="dim small">${L(
+        "Además se congelan los que están convirtiendo y siguen donde iban al reanudar. Libera la máquina ya, pero si reinicias el contenedor mientras tanto esos trabajos se pierden.",
+        "Running jobs are frozen too and carry on where they were when resumed. Frees the machine now, but restarting the container meanwhile loses them.")}</span></div>` : ""}
+    <div><button class="btn ghost tiny" data-hold="">${L("Cancelar", "Cancel")}</button></div>`;
+  box.hidden = false;
+});
+
+$("#holdbox").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-hold]");
+  if (!b) return;
+  $("#holdbox").hidden = true;
+  if (!b.dataset.hold) return;
+  const r = await fetch("/api/queue/pause", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: b.dataset.hold }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(d.detail || L("No se pudo pausar", "Could not pause"), "bad"); return; }
+  toast(L("Cola en pausa", "Queue paused"), "ok");
+  await pollJobs();
+});
+
 /* ---------- filtros de la cola, como los chips de códec de Biblioteca ---------- */
 const JOB_FILTERS = [
   { key: "", dot: "#4f9cf9", es: "Todos", en: "All", test: () => true },
@@ -976,7 +1030,19 @@ function renderJobs() {
 
   const sessions = sys.sessions || [];
   let banner = "";
-  if (sys.paused) banner = `<div class="pausebar">⏸ En pausa — ${esc(sys.paused)}${sys.pause_manual ? "" : ". Se reanuda sola."}</div>`;
+  renderHold(sys);
+  const hold = sys.hold;
+  if (hold) {
+    const corriendo = jobCount("running");
+    const resto = hold.mode === "freeze"
+      ? L(`${(hold.frozen || []).length} congelado(s) donde iban: no reinicies el contenedor o se perderán.`,
+          `${(hold.frozen || []).length} frozen where they were: don't restart the container or they'll be lost.`)
+      : corriendo
+        ? L(`Quedan ${corriendo} convirtiendo; cuando terminen podrás actualizar sin perder nada.`,
+            `${corriendo} still converting; once they finish you can update without losing anything.`)
+        : L("No queda nada convirtiendo: ya puedes actualizar.", "Nothing is converting: you can update now.");
+    banner = `<div class="pausebar">⏸ ${L("Cola en pausa: no empieza nada nuevo en ninguna máquina.", "Queue paused: nothing new starts on any machine.")} ${resto}</div>`;
+  } else if (sys.paused) banner = `<div class="pausebar">⏸ En pausa — ${esc(sys.paused)}${sys.pause_manual ? "" : ". Se reanuda sola."}</div>`;
   else if (sys.jellyfin_transcoding) banner = `<div class="pausebar">⏸ ${esc(sys.media_names || "Jellyfin")} ${L("está transcodificando…", "is transcoding…")}</div>`;
 
   let watch = "";

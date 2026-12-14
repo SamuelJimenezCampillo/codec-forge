@@ -667,6 +667,25 @@ def job_retry(job_id: int):
     return {"ok": jobs.retry(job_id)}
 
 
+class HoldIn(BaseModel):
+    mode: str = "drain"
+
+
+@app.post("/api/queue/pause")
+def queue_pause(req: HoldIn):
+    """Pausa toda la cola: nada nuevo en ninguna máquina (y, con «freeze»,
+    se congela también lo que está en marcha)."""
+    try:
+        return {"hold": jobs.hold_queue(req.mode)}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.post("/api/queue/resume")
+def queue_resume():
+    return jobs.release_queue()
+
+
 @app.post("/api/jobs/{job_id}/pause")
 def job_pause(job_id: int):
     ok, err = jobs.pause(job_id)

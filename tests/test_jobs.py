@@ -2072,5 +2072,70 @@ class TestColaPorPaginas(Base):
         self.assertEqual((d["filter"], d["limit"], d["total"]), ("", 5000, 482))
 
 
+class TestPausaGeneral(Base):
+    """«Pausar cola»: nada nuevo en ninguna máquina, guardado aunque se reinicie."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        self.addCleanup(jobs._save_hold, None)
+
+    def test_sin_pausa_no_hay_estado(self):
+        self.assertIsNone(jobs.queue_hold())
+        self.assertIsNone(jobs.status()["hold"])
+
+    def test_dejar_terminar_no_entrega_nada_ni_toca_lo_que_corre(self):
+        corre = self.add_job("a.mkv", status="running", worker="nas", started=time.time())
+        self.add_job("b.mkv", worker="nas")
+        jobs.hold_queue("drain")
+        with mock.patch.object(jobs, "_build_cmd", return_value=(["true"], "/tmp/x.mkv", "")):
+            self.assertIsNone(jobs.claim("nas"))
+        self.assertEqual(self.job(corre)["pause_requested"] or 0, 0)   # sigue convirtiendo
+        self.assertEqual(jobs.status()["hold"]["mode"], "drain")
+        jobs.release_queue()
+        with mock.patch.object(jobs, "_build_cmd", return_value=(["true"], "/tmp/x.mkv", "")), \
+             mock.patch.object(jobs, "start_worker"):
+            self.assertIsNotNone(jobs.claim("nas"))
+
+    def test_congelar_y_reanudar_solo_lo_que_ella_paro(self):
+        a = self.add_job("a.mkv", status="running", worker="nas", started=time.time())
+        b = self.add_job("b.mkv", status="running", worker="pc", started=time.time())
+        tuyo = self.add_job("c.mkv", status="running", worker="pc", started=time.time(),
+                            pause_requested=1, pause_manual=1)          # pausado antes, a mano
+        hold = jobs.hold_queue("freeze")
+        self.assertEqual(sorted(hold["frozen"]), [a, b])
+        self.assertEqual([self.job(j)["pause_requested"] for j in (a, b)], [1, 1])
+        with mock.patch.object(jobs, "start_worker"):
+            r = jobs.release_queue()
+        self.assertEqual(r, {"resumed": 2, "failed": []})
+        self.assertEqual([self.job(j)["pause_requested"] for j in (a, b, tuyo)], [0, 0, 1])
+        self.assertIsNone(jobs.queue_hold())
+
+    def test_se_guarda_en_la_base(self):
+        jobs.hold_queue("drain")
+        from app import db
+        conn = db.connect()
+        try:
+            self.assertIn('"drain"', db.get_meta(conn, jobs.HOLD_KEY))
+        finally:
+            conn.close()
+
+    def test_modo_raro(self):
+        with self.assertRaises(ValueError):
+            jobs.hold_queue("tirar")
+
+    def test_api(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        self.assertEqual(c.post("/api/queue/pause", json={"mode": "x"}).status_code, 400)
+        self.assertEqual(c.post("/api/queue/pause", json={}).json()["hold"]["mode"], "drain")
+        self.assertEqual(c.get("/api/jobs").json()["system"]["hold"]["mode"], "drain")
+        with mock.patch.object(jobs, "start_worker"):
+            self.assertEqual(c.post("/api/queue/resume").json()["resumed"], 0)
+        self.assertIsNone(c.get("/api/jobs").json()["system"]["hold"])
+
+
 if __name__ == "__main__":
     unittest.main()
