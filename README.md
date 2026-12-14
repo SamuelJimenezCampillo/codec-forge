@@ -482,8 +482,8 @@ En la tabla, marca ficheros con el checkbox (o todos los de la vista con la
 casilla de la cabecera), elige un perfil en la barra inferior y pulsa
 **Convertir**. Los trabajos van a la pestaña **Cola**, que muestra progreso, fps,
 ETA y log. Arriba tiene filtros por estado, como los de códec de Biblioteca:
-convirtiendo, en cola, terminados, a revisar (terminados con la verificación
-en ⚠), con error y cancelados. El filtro se recuerda. Los números cuentan
+convirtiendo, pausados, en cola, terminados, a revisar (terminados con la
+verificación en ⚠), con error y cancelados. El filtro se recuerda. Los números cuentan
 todos los trabajos; la lista se carga de 200 en 200 al ir bajando.
 
 **Al parar o actualizar el contenedor** no hace falta pausar nada: con la
@@ -516,12 +516,20 @@ terminen de transcodificar.
   1.9.2` y el mismo JSON, así que el resultado es idéntico al de la GUI.
 - Salida: `HandBrake/Convertidos/<misma ruta que el original>.mkv` (o `.mp4` si
   el perfil es MP4). Nunca sobrescribe: si existe, añade ` (1)`, ` (2)`…
-- Se ejecuta **un trabajo a la vez** (HandBrake ya satura los 4 núcleos).
+- Este servidor convierte **un trabajo a la vez** (HandBrake ya satura los
+  núcleos); los agentes pueden llevar varios (ver
+  [Varias conversiones a la vez](#varias-a-la-vez)).
+- Lo nuevo va siempre al final de la cola. Lo que ya está en cola o
+  convirtiendo no se encola dos veces, y lo ya convertido con ese mismo perfil
+  y sin sustituir tampoco: el aviso dice cuántos se han dejado fuera y por qué.
 - Al terminar, el fichero se reindexa y aparece en la biblioteca.
 - Audio sin etiqueta de idioma (`und`): se pasa `--audio-lang-list any` para que
   el filtro eng/spa del perfil no deje la salida muda.
-- Si el contenedor se reinicia a mitad, el trabajo queda como "error" y se puede
-  reintentar (el fichero parcial se borra al cancelar).
+- Si el contenedor se para o se reinicia a mitad, el trabajo vuelve a la cola
+  y se hace entero al arrancar (el fichero parcial se borra). Lo mismo si un
+  agente se cae o deja de responder. A la tercera vez seguida queda en error.
+- **Reintentar** sirve para lo fallido, lo cancelado y lo terminado «a
+  revisar»: borra lo que dejó el intento anterior y lo convierte de nuevo.
 
 ## Importar perfiles de HandBrake <a id="importar-perfiles-de-handbrake"></a>
 
@@ -640,10 +648,16 @@ queda en cola y se hace al terminar, en vez de rechazarse. Los agentes necesitan
 
 Solo aparece en trabajos **terminados y verificados**. Al pulsarlo:
 
-1. Con `KEEP_ORIGINALS=1`, el original se mueve a `_Originales/<misma ruta>`
-   (respaldo). Con `0` (por defecto) el original se **borra** al sustituir.
+1. Con «Guardar copia del original» (`KEEP_ORIGINALS=1`, por defecto), el
+   original se mueve a `_Originales/<misma ruta>` (respaldo). Con `0` el
+   original se **borra** al sustituir. En `_Originales` nunca se pisa nada: si
+   ya hay un fichero con ese nombre, la copia se guarda como ` (1)`, ` (2)`…
 2. La conversión ocupa el lugar del original (mismo nombre y extensión).
-3. Con respaldo, el botón cambia a **Deshacer sustitución**, que lo revierte todo.
+3. Si ese trabajo guardó respaldo, el botón cambia a **Deshacer sustitución**,
+   que lo revierte todo (aunque después hayas desmarcado «Guardar copia»).
+
+Si un mismo fichero tiene dos conversiones terminadas, en un lote solo se
+sustituye con una: la otra se rechaza diciendo por qué.
 
 Nada se sustituye automáticamente: es siempre un clic tuyo con confirmación.
 También se puede hacer desde el móvil con el comando `/sustituir` del bot (ver
@@ -689,14 +703,14 @@ error» puesto, se quitan de golpe todas las fallidas sin tocar el resto).
 - Mientras un trabajo está **en cola** se puede **subir o bajar** dentro de la
   cola de su máquina y **cambiar de máquina** con el desplegable de su tarjeta.
   En cuanto empieza, ambas cosas desaparecen.
-- **Quitar en lote** no toca ningún fichero de la biblioteca ni quita trabajos
-  que estén en cola o convirtiendo; de cada trabajo terminado **borra también su
-  conversión** de la carpeta de salida (si se sustituyó, ya no queda ninguna).
-  Antes de borrar enseña la lista exacta de ficheros que desaparecen y su
-  tamaño, y se puede cancelar.
-- Lo mismo hace el botón **Quitar** de cada tarjeta: un trabajo terminado y su
-  conversión se van juntos, con la lista de lo que se borra en la confirmación.
-  Así no quedan conversiones descartadas ocupando sitio en la carpeta de salida.
+- **Quitar de la cola** (en la tarjeta o en lote) solo saca el trabajo de la
+  lista: no borra ningún fichero. **Borrar convertido** borra además su
+  conversión de la carpeta de salida, enseñando antes la lista exacta de lo que
+  desaparece y su tamaño. Ninguno de los dos toca la biblioteca ni quita
+  trabajos en cola o convirtiendo.
+- Un lote de sustituciones (o de deshacer) se puede **parar** desde su barra:
+  termina el fichero que tiene entre manos y deja los demás como estaban.
+  Mientras dura no se puede quitar de la cola lo que espera turno en él.
 
 ## Vista «Pendientes» <a id="vista-pendientes"></a>
 
@@ -1004,6 +1018,23 @@ algo más lenta, pero salen más por hora. Si la máquina va justa, mejor 1.
   reparte el consumo de la máquina entre sus huecos.
 - El análisis de calidad (SSIM) se sigue haciendo con la máquina libre.
 
+### Si el servidor o un agente se reinician <a id="reinicios"></a>
+
+- **El servidor se para o se actualiza** mientras los agentes convierten: los
+  agentes siguen. Al volver, el servidor espera a que den señales antes de dar
+  a nadie por perdido, y un agente que termina un trabajo durante la parada
+  insiste en entregar el resultado (hasta media hora) en vez de perderlo.
+- **Un agente se para** (`docker stop`, una actualización): corta lo que
+  convierte, borra lo que iba a medias y lo devuelve a la cola. Si se cae de
+  golpe o deja de responder más de 3 minutos, el servidor reencola sus
+  trabajos (antes quedaban en error).
+- **Con «pedir usuario y contraseña» activado** los agentes siguen funcionando:
+  bajan los perfiles por su propia ruta (`/api/worker/presets`), protegida por
+  `WORKER_TOKEN` si lo hay. Hace falta el agente versión 6; uno anterior no
+  puede bajar los perfiles con el acceso activado.
+- **Cancelar y pausar** llegan al agente en unos 10 segundos aunque HandBrake
+  no esté escribiendo progreso (el análisis inicial, el multiplexado final).
+
 ### Qué codificadores tiene cada máquina <a id="codificadores-por-maquina"></a>
 
 Cada máquina dice qué codificadores de vídeo ofrece su HandBrake (los de
@@ -1131,7 +1162,7 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **289 pruebas**.
+chat ajeno). Ahora mismo son **343 pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación
 `tests` en verde (no se puede mergear con pruebas fallando).

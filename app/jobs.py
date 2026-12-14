@@ -651,7 +651,7 @@ def notify_check():
     """Valida token/chat: getMe + mensaje de prueba."""
     out = {"configured": bool(tg_token() and tg_chat()), "chat": tg_chat() or None}
     if not tg_token():
-        out["error"] = "falta el token"
+        out["error"] = _T("falta el token", "the token is missing")
         return out
     try:
         with urllib.request.urlopen(
@@ -3091,7 +3091,7 @@ def resume(job_id):
                 cache = jellyfin_state(2)
                 if cache["busy"]:
                     conn.close()
-                    return False, f'no se puede reanudar: {cache["why"]}'
+                    return False, _T(f'no se puede reanudar: {cache["why"]}', f'cannot resume: {cache["why"]}')
             _update(conn, job_id, pause_requested=0, pause_manual=0, pause_auto=0,
                     paused_sec=_sum_paused(job), pause_since=None,
                     message="▶ reanudando en %s" % job["worker"])
@@ -3105,7 +3105,7 @@ def resume(job_id):
     if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
         cache = jellyfin_state(2)
         if cache["busy"]:
-            return False, f'no se puede reanudar: {cache["why"]}'
+            return False, _T(f'no se puede reanudar: {cache["why"]}', f'cannot resume: {cache["why"]}')
     with _lock:
         _state["manual"] = False
         if _state.get("suspended"):
@@ -5119,7 +5119,7 @@ def replace_original(job_id):
     """
     started, errors = replace_many([job_id])
     if not started:
-        return False, (errors[0]["error"] if errors else "no se pudo sustituir")
+        return False, (errors[0]["error"] if errors else _T("no se pudo sustituir", "could not replace"))
     return True, None
 
 
@@ -5167,7 +5167,8 @@ def replace_many(ids):
     with _lock:
         cur = _state.get("replacing")
         if cur:
-            return [], [{"id": jid, "error": "ya hay una sustitución en curso"} for jid in ids]
+            return [], [{"id": jid, "error": _T("ya hay una sustitución en curso",
+                                                "a replacement is already running")} for jid in ids]
         _state["replacing"] = batch
     try:
         threading.Thread(target=_do_replace_batch, args=(items,), daemon=True,
@@ -5753,7 +5754,7 @@ def move_job(job_id, direction):
         i = ids.index(job_id)
         j = i - 1 if direction == "up" else i + 1
         if j < 0 or j >= len(ids):
-            return False, "ya está en un extremo"
+            return False, _T("ya está en un extremo", "it is already at the end")
         # se materializa el orden y se intercambian las dos posiciones
         for k, jid in enumerate(ids):
             conn.execute("UPDATE jobs SET priority = ? WHERE id = ?", (k * 10, jid))
@@ -5773,10 +5774,11 @@ def set_job_worker(job_id, worker):
         if not row:
             return False, _T("no existe", "does not exist")
         if row["status"] != "queued":
-            return False, "solo se puede cambiar mientras está en cola"
+            return False, _T("solo se puede cambiar mientras está en cola",
+                             "it can only be changed while queued")
         conocidas = {r["name"] for r in conn.execute("SELECT name FROM workers")} | {LOCAL_WORKER}
         if worker not in conocidas:
-            return False, "máquina desconocida"
+            return False, _T("máquina desconocida", "unknown machine")
         preset = conn.execute("SELECT preset_full FROM jobs WHERE id = ?", (job_id,)).fetchone()[0]
         problema = encoder_problem(worker, preset or "")
         if problema:

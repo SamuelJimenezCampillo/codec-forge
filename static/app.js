@@ -186,8 +186,9 @@ function fmtSize(b) {
 function fmtDate(ts) {
   if (!ts) return "—";
   const d = new Date(ts * 1000);
-  return d.toLocaleDateString("es-ES", { year: "numeric", month: "2-digit", day: "2-digit" }) +
-    " " + d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  const loc = LANG === "en" ? "en-GB" : "es-ES";
+  return d.toLocaleDateString(loc, { year: "numeric", month: "2-digit", day: "2-digit" }) +
+    " " + d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
 }
 function fmtDur(s) {
   if (s == null) return "—";
@@ -204,7 +205,7 @@ function fmtEur(v) {
   return L(txt.replace(".", ",") + " €", "€" + txt);
 }
 // los importados cuentan como propios: se agrupan en "Mis perfiles"
-const presetGroup = (p) => (p.mine || p.imported ? "Mis perfiles" : (p.folder || "Otros"));
+const presetGroup = (p) => (p.mine || p.imported ? L("Mis perfiles", "My profiles") : (p.folder || L("Otros", "Others")));
 
 const codecClass = (c) => (c === "av1" ? "av1" : c === "h265" ? "h265" : c === "h264" ? "h264" : "other");
 const codecLabel = (c, labels) => (labels && labels[c]) || (c ? c.toUpperCase() : "—");
@@ -305,7 +306,7 @@ function renderChips(d) {
   const el = $("#chips");
   let html = `<div class="chip chip-all ${state.codecs.size ? "" : "on"}" data-codec="">
       <span class="dot" style="background:#4f9cf9"></span>
-      Todos <b>${d.total_count}</b> <small>${fmtSize(d.total_size)}</small></div>`;
+      ${L("Todos", "All")} <b>${d.total_count}</b> <small>${fmtSize(d.total_size)}</small></div>`;
   for (const s of d.stats) {
     if (!s.codec) continue;
     const on = state.codecs.has(s.codec) ? "on" : "";
@@ -337,7 +338,7 @@ function renderFolders(d) {
       return `<div class="folder" data-path="${esc((d.path ? d.path + "/" : "") + f.name)}">
         <div style="min-width:0">
           <div class="fname">${esc(f.name)}</div>
-          <div class="fmeta">${f.count} archivos · ${fmtSize(f.size)}</div>
+          <div class="fmeta">${f.count} ${L("archivos", "files")} · ${fmtSize(f.size)}</div>
         </div>
         <div class="dots">${dots}</div>
       </div>`;
@@ -1185,14 +1186,14 @@ function renderJobs() {
             `${corriendo} still converting; once they finish you can update without losing anything.`)
         : L("No queda nada convirtiendo: ya puedes actualizar.", "Nothing is converting: you can update now.");
     banner = `<div class="pausebar">⏸ ${L("Cola en pausa: no empieza nada nuevo en ninguna máquina.", "Queue paused: nothing new starts on any machine.")} ${resto}</div>`;
-  } else if (sys.paused) banner = `<div class="pausebar">⏸ En pausa — ${esc(sys.paused)}${sys.pause_manual ? "" : ". Se reanuda sola."}</div>`;
+  } else if (sys.paused) banner = `<div class="pausebar">⏸ ${L("En pausa", "Paused")} — ${esc(tmsg(sys.paused))}${sys.pause_manual ? "" : L(". Se reanuda sola.", ". It resumes by itself.")}</div>`;
   else if (sys.jellyfin_transcoding) banner = `<div class="pausebar">⏸ ${esc(sys.media_names || "Jellyfin")} ${L("está transcodificando…", "is transcoding…")}</div>`;
 
   let watch = "";
   if (sessions.length) {
     const rowsHtml = sessions.map((s) => {
-      const tag = s.video_transcode ? "transcode vídeo"
-        : (s.transcoding ? "transcode audio" : "direct play");
+      const tag = s.video_transcode ? L("transcodifica vídeo", "video transcode")
+        : (s.transcoding ? L("transcodifica audio", "audio transcode") : L("reproducción directa", "direct play"));
       const cls = s.video_transcode ? "hot" : (s.transcoding ? "mid" : "ok");
       const hw = s.hw ? ` · ${esc(s.hw)}` : "";
       return `<div class="watchrow">
@@ -1316,10 +1317,10 @@ function renderJobs() {
       <div class="jobmeta dim small"${j.status === "queued" ? ` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"` : ""}>${j.status === "queued"
         ? queuedEstimate(j)
         : ""}${j.status === "running" && !isReplacing ? pct.toFixed(1) + " % " + fps + " " + eta : ""}${isReplacing
-        ? `sustituyendo ${(rep.pct || 0).toFixed(1).replace(".", ",")} %` +
+        ? L("sustituyendo", "replacing") + ` ${fmtNum((rep.pct || 0).toFixed(1))} %` +
           (rep.speed ? ` · ${fmtSize(rep.speed)}/s` : "") +
-          (rep.eta ? ` · quedan ${fmtDur(rep.eta)}` : "")
-        : (inBatch ? "sustitución en espera…" : "")}</div>
+          (rep.eta ? L(` · quedan ${fmtDur(rep.eta)}`, ` · ${fmtDur(rep.eta)} left`) : "")
+        : (inBatch ? L("sustitución en espera…", "replacement waiting…") : "")}</div>
       ${msg}${tiempo}${out}
       ${verifyHtml}
       <div class="jobactions">${buttons}</div>

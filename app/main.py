@@ -299,7 +299,7 @@ def browse(
             d["folder"] = d["dir"][len(base) + 1:] if len(d["dir"]) > len(base) else ""
             files.append(d)
 
-        crumbs = [{"name": "Biblioteca", "path": ""}]
+        crumbs = [{"name": jobs._T("Biblioteca", "Library"), "path": ""}]
         acc = []
         for part in ([p for p in rel.split("/") if p] if rel else []):
             acc.append(part)
@@ -786,7 +786,7 @@ def job_bulk_replace(body: BulkIds):
                 "keep_originals": jobs.keep_originals()}
     started, errors = jobs.replace_many(body.ids)
     if not started:
-        detail = errors[0]["error"] if errors else "no se pudo sustituir"
+        detail = errors[0]["error"] if errors else jobs._T("no se pudo sustituir", "could not replace")
         raise HTTPException(409, detail)
     return {"started": started, "errors": errors}
 
