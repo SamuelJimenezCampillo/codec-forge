@@ -258,9 +258,16 @@ class TestPausaLocal(Base):
     def child(self):
         import subprocess
         p = subprocess.Popen(["sleep", "30"], start_new_session=True)
-        self.addCleanup(p.kill)
+        # las limpiezas van al revés de como se añaden: primero kill, luego wait.
+        # Al revés, si la prueba fallaba con el proceso congelado (SIGSTOP), el
+        # wait no volvía nunca y colgaba toda la batería
         self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
         return p
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "lee el estado del proceso en /proc (Linux)")
+    def test_pausar_y_reanudar_guardan_la_bandera(self):
+        self._pausar_y_reanudar()
 
     def tag(self, jid, pid):
         with jobs._lock:
@@ -273,7 +280,7 @@ class TestPausaLocal(Base):
                                    manual=False, paused=None)
         self.addCleanup(limpiar)
 
-    def test_pausar_y_reanudar_guardan_la_bandera(self):
+    def _pausar_y_reanudar(self):
         p = self.child()
         jid = self.add_job("a.mkv", status="running", pid=p.pid)
         self.tag(jid, p.pid)
