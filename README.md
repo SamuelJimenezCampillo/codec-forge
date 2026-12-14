@@ -672,6 +672,17 @@ Plex monta la biblioteca en otra ruta (p. ej. `/data/media` en vez de
 `/media`), indícala en *Biblioteca vista por Jellyfin/Plex*. Se puede
 desactivar con la casilla o con `MEDIA_REFRESH=0`.
 
+**El «visto» de Jellyfin se conserva.** Si al sustituir cambia la extensión del
+fichero (p. ej. `.avi` o `.mp4` → `.mkv`), Jellyfin ve un ítem nuevo (otro id) y
+pierde lo que cada usuario tenía visto o a medias. Antes de mover nada, Codec
+Forge apunta el estado de todos los usuarios en el ítem antiguo (`Played`,
+`PlayCount`, posición de reproducción y favorito) y, cuando Jellyfin indexa la
+ruta nueva, se lo devuelve a cada uno por la API (`POST
+/UserItems/{id}/UserData`). Con la misma ruta Jellyfin conserva el ítem y no hay
+nada que hacer; se comprueba igualmente y solo se reescribe lo que se haya
+quedado vacío. Va en segundo plano: no frena la sustitución. No pasa nada si un
+usuario no tenía datos o si Jellyfin ya los había reenganchado por TMDb/IMDb.
+
 ### Sustituir varios a la vez <a id="sustituir-varios-a-la-vez"></a>
 
 En la cola, cada tarjeta tiene una casilla. Al marcar una o varias aparece la
