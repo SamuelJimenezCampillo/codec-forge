@@ -579,7 +579,8 @@ Telegram y en el encabezado el recuento (`· verificado (7/7)` o
 `· revisar (5/7)`), así que desde el móvil se ve lo mismo que en la web.
 
 Además, botón **Analizar calidad**: calcula **SSIM** entre el original y la salida
-(primeros 60 s, escalados a la misma resolución). 1.0 = idéntico; por debajo de
+(cinco tramos de 12 s repartidos por la duración, escalados a la misma resolución
+y en la profundidad de color del original). 1.0 = idéntico; por debajo de
 ~0.95 conviene revisar el perfil.
 
 El análisis lo hace **la máquina que hizo la conversión**: si el trabajo salió de
@@ -1053,7 +1054,7 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **162 pruebas**.
+chat ajeno). Ahora mismo son **170 pruebas**.
 En cada push, GitHub Actions las ejecuta y publica la cobertura.
 
 ## Licencia <a id="licencia"></a>

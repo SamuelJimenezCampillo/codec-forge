@@ -1724,5 +1724,79 @@ class TestPruebasDeVelocidad(Base):
         self.assertIsNone(jobs.ratio_for("mpeg4", "av1", est["ratio"], est["ratios"]))
 
 
+class TestSsimMuestreo(unittest.TestCase):
+    """compute_ssim mide tramos repartidos, no solo el arranque.
+
+    Antes comparaba los primeros 60 s: en una película con logos y rótulos al
+    principio salía un número malísimo (0,9493 en «La Odisea») aunque el resto
+    estuviera a 0,973–0,9955. Y bajaba el 10-bit a 8-bit para medir.
+    """
+
+    def analizar(self, duracion, pix_fmt="yuv420p10le", valores=None):
+        datos = {"format": {"duration": str(duracion)},
+                 "streams": [{"codec_type": "video", "width": 1920,
+                              "height": 1080, "pix_fmt": pix_fmt}]}
+        llamadas = []
+        vals = list(valores or [0.97])
+
+        def falso_run(cmd, **kw):
+            llamadas.append(cmd)
+            v = vals[min(len(llamadas) - 1, len(vals) - 1)]
+            out = mock.Mock(stderr=f"SSIM Y:0.9 All:{v:.4f} (12.0)\n", returncode=0)
+            return out
+
+        with mock.patch.object(jobs, "_probe", return_value=datos), \
+             mock.patch.object(jobs.subprocess, "run", side_effect=falso_run):
+            res = jobs.compute_ssim("orig.mkv", "out.mkv")
+        return res, llamadas
+
+    def tramos(self, llamadas):
+        """[(inicio, duracion)] tal como se pasan a ffmpeg (-ss/-t)."""
+        salida = []
+        for cmd in llamadas:
+            ss = float(cmd[cmd.index("-ss") + 1])
+            t = float(cmd[cmd.index("-t") + 1])
+            salida.append((ss, t))
+        return salida
+
+    def test_cinco_tramos_repartidos_por_toda_la_pelicula(self):
+        _, llamadas = self.analizar(3600)
+        self.assertEqual(len(llamadas), 5)
+        self.assertEqual(self.tramos(llamadas),
+                         [(354.0, 12.0), (1074.0, 12.0), (1794.0, 12.0),
+                          (2514.0, 12.0), (3234.0, 12.0)])
+        # los dos ficheros se buscan igual: misma ventana en original y salida
+        for cmd in llamadas:
+            self.assertEqual(cmd.count("-ss"), 2)
+            self.assertEqual(cmd.count("-t"), 2)
+            ss = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-ss"]
+            self.assertEqual(ss[0], ss[1])
+
+    def test_media_de_las_ventanas(self):
+        res, _ = self.analizar(3600, valores=[0.90, 0.94, 0.96, 0.98, 1.0])
+        self.assertAlmostEqual(res, 0.956, places=6)
+
+    def test_pelicula_corta_se_compara_entera(self):
+        _, llamadas = self.analizar(30)
+        self.assertEqual(self.tramos(llamadas), [(0.0, 30.0)])
+
+    def test_10bit_no_se_baja_a_8bit(self):
+        _, llamadas = self.analizar(3600, pix_fmt="yuv420p10le")
+        self.assertIn("format=yuv420p10le", llamadas[0][llamadas[0].index("-lavfi") + 1])
+        _, llamadas = self.analizar(3600, pix_fmt="yuv420p")
+        self.assertIn("format=yuv420p[", llamadas[0][llamadas[0].index("-lavfi") + 1])
+
+    def test_sin_ventana_util_avisa(self):
+        with mock.patch.object(jobs, "_probe", return_value={
+                "format": {"duration": "3600"},
+                "streams": [{"codec_type": "video", "width": 1920, "height": 1080,
+                             "pix_fmt": "yuv420p"}]}), \
+             mock.patch.object(jobs.subprocess, "run",
+                               return_value=mock.Mock(stderr="error raro", returncode=1)):
+            with self.assertRaises(RuntimeError) as ctx:
+                jobs.compute_ssim("orig.mkv", "out.mkv")
+        self.assertIn("SSIM no disponible", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
