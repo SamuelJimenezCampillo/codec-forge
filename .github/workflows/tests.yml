@@ -7,6 +7,8 @@ on:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    # si algo se cuelga, que falle en 15 min y no en las 6 h por defecto
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,8 +19,19 @@ jobs:
         run: pip install --quiet fastapi pydantic httpx coverage
 
       # el creador de perfiles genera un vídeo de prueba con ffmpeg
+      # El runner de GitHub se ha quedado colgado en apt (16 min en ffmpeg):
+      # cada orden va con timeout y se reintenta; el paso entero, acotado.
       - name: ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        timeout-minutes: 8
+        run: |
+          for intento in 1 2; do
+            if timeout 100 sudo apt-get update -qq && timeout 100 sudo apt-get install -y -qq ffmpeg; then
+              exit 0
+            fi
+            echo "apt falló o se colgó (intento $intento); reintento en 5 s"
+            sleep 5
+          done
+          exit 1
 
       - name: Pruebas
         run: |
