@@ -1798,5 +1798,62 @@ class TestSsimMuestreo(unittest.TestCase):
         self.assertIn("SSIM no disponible", str(ctx.exception))
 
 
+class TestBorrarPerfil(Base):
+    """Borrar un perfil concreto de «Importados» sin tocar los de la GUI."""
+
+    def setUp(self):
+        super().setUp()
+        jobs.clear_imported()
+
+    def tearDown(self):
+        jobs.clear_imported()
+        super().tearDown()
+
+    def nombres(self):
+        return [p["full"] for p in jobs.load_presets()]
+
+    def test_borra_solo_ese_importado(self):
+        jobs.edit_preset("AV1 Prueba", quality=28)        # Importados/AV1 Prueba (editado)
+        ok, err = jobs.delete_preset("Importados/AV1 Prueba (editado)")
+        self.assertTrue(ok)
+        self.assertIsNone(err)
+        self.assertNotIn("Importados/AV1 Prueba (editado)", self.nombres())
+        self.assertIn("AV1 Prueba", self.nombres())       # el de la GUI sigue
+
+    def test_los_demas_importados_se_quedan(self):
+        jobs.edit_preset("AV1 Prueba", quality=28)
+        jobs.edit_preset("H265 Prueba", quality=22)
+        ok, _ = jobs.delete_preset("Importados/AV1 Prueba (editado)")
+        self.assertTrue(ok)
+        quedan = self.nombres()
+        self.assertNotIn("Importados/AV1 Prueba (editado)", quedan)
+        self.assertIn("Importados/H265 Prueba (editado)", quedan)
+
+    def test_no_borra_los_de_la_gui(self):
+        ok, err = jobs.delete_preset("AV1 Prueba")
+        self.assertFalse(ok)
+        self.assertIn("Importados", err)
+        self.assertIn("AV1 Prueba", self.nombres())
+
+    def test_no_borra_si_esta_en_cola_o_en_marcha(self):
+        jobs.edit_preset("AV1 Prueba", quality=28)
+        self.add_job("peli.mkv", status="queued", preset_full="Importados/AV1 Prueba (editado)")
+        ok, err = jobs.delete_preset("Importados/AV1 Prueba (editado)")
+        self.assertFalse(ok)
+        self.assertIn("en cola", err)
+        self.assertIn("Importados/AV1 Prueba (editado)", self.nombres())
+
+    def test_un_trabajo_terminado_no_lo_impide(self):
+        jobs.edit_preset("AV1 Prueba", quality=28)
+        self.add_job("peli.mkv", status="done", preset_full="Importados/AV1 Prueba (editado)")
+        ok, err = jobs.delete_preset("Importados/AV1 Prueba (editado)")
+        self.assertTrue(ok, err)
+
+    def test_importado_que_no_existe(self):
+        ok, err = jobs.delete_preset("Importados/No existe")
+        self.assertFalse(ok)
+        self.assertIn("no existe", err)
+
+
 if __name__ == "__main__":
     unittest.main()

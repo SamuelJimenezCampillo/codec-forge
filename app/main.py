@@ -522,6 +522,19 @@ def presets_edit(body: PresetEdit):
     return res
 
 
+class PresetDelete(BaseModel):
+    full: str = ""
+
+
+@app.post("/api/presets/delete")
+def presets_delete(body: PresetDelete):
+    """Borra un perfil de «Importados» (los de presets.json son de solo lectura)."""
+    ok, err = jobs.delete_preset(body.full)
+    if err:
+        raise HTTPException(400, err)
+    return {"ok": ok}
+
+
 class PresetCreate(BaseModel):
     base: str = ""                 # perfil del que se parte (ruta completa)
     fields: dict = {}              # campos del formulario; los que falten se heredan

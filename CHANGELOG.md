@@ -1,5 +1,13 @@
 # Cambios
 
+## 1.3.1 — 2026-12-14
+
+- **Borrar un perfil concreto** de «Importados» desde la ventana de Perfiles
+  (botón **Borrar**, con confirmación). Los perfiles de `presets.json` siguen
+  siendo de solo lectura. No deja borrar uno que tenga trabajos en cola o en
+  marcha (se quedarían sin perfil); al borrarlo se llevan también sus muestras
+  de velocidad.
+
 ## 1.3.0 — 2026-12-14
 
 Ajustes varios de la cola y de los perfiles, integración con Plex y un SSIM que

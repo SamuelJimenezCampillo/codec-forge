@@ -2481,6 +2481,7 @@ async function renderPresetsList() {
           <small class="dim">${esc(meta)}</small>
           <button class="btn tiny ghost" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
           <button class="btn tiny ghost" data-edit="${esc(p.full)}">${L("Editar", "Edit")}</button>
+          ${p.imported ? `<button class="btn tiny ghost danger" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
         </div>${abierto ? presetEditor(p) : ""}`;
       }).join("")}
     </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
@@ -2526,6 +2527,23 @@ $("#presetsnew").addEventListener("click", () => {
 });
 
 $("#presetslist").addEventListener("click", async (e) => {
+  const dele = e.target.closest("[data-delpreset]");
+  if (dele) {
+    const full = dele.dataset.delpreset;
+    const nombre = full.split("/").pop();
+    if (!confirm(L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`, `Delete the profile “${nombre}”? This cannot be undone.`))) return;
+    const r = await fetch("/api/presets/delete", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.detail || L("No se pudo borrar el perfil", "Could not delete the profile"), "bad"); return; }
+    if (state.presetEdit === full) state.presetEdit = null;
+    await loadPresets();
+    await renderPresetsList();
+    toast(L("Perfil borrado", "Profile deleted"), "ok");
+    return;
+  }
   const dup = e.target.closest("[data-dup]");
   if (dup) {
     state.presetCreate = { base: dup.dataset.dup, name: "" };
