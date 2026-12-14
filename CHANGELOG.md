@@ -1,5 +1,19 @@
 # Cambios
 
+## 1.3.2 — 2026-12-14
+
+Dos cosas de carpetas grandes (PR #2 de dgongut).
+
+- **«Seleccionar todo» marca de verdad toda la vista**, no solo los 300 cargados:
+  pide todas las rutas con los mismos filtros (carpeta, códecs, búsqueda,
+  subcarpetas) y las filas que llegan después con «Cargar más» ya salen
+  marcadas. La barra de selección cuenta también el tamaño de los no cargados.
+- **La comprobación de pistas antes de encolar mira todos los ficheros**, por
+  tandas de 200 y con 6 ffprobe en paralelo. El aviso se agrupa: arriba cuántos
+  se quedarían sin audio, luego lo que hace la mayoría y cada combinación
+  distinta con unos ejemplos. Antes solo se miraban los 10 primeros.
+- Las lecturas de pistas se guardan en caché por ruta, fecha y tamaño.
+
 ## 1.3.1 — 2026-12-14
 
 - **Borrar un perfil concreto** de «Importados» desde la ventana de Perfiles
