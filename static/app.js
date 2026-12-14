@@ -567,19 +567,36 @@ async function loadWorkers() {
 // Antes de encolar se enseña qué pistas de audio y subtítulos tendrá cada
 // salida con el perfil elegido: un perfil sin audio se descubría al verificar
 // la conversión, horas después.
-// Se comprueban TODOS los ficheros, por tandas (el servidor lee 200 por
-// petición, varios a la vez), y el resultado se agrupa: lo que hace la
+// Se comprueban TODOS los ficheros, por tandas (el servidor lee cada una
+// con varios ffprobe a la vez), y el resultado se agrupa: lo que hace la
 // mayoría y, aparte, los que salen distinto. Con 1000 ficheros marcados no
-// sirve de nada ver solo los 10 primeros.
-const PREVIEW_CHUNK = 200;
+// sirve de nada ver solo los 10 primeros. Tandas pequeñas: la barra avanza
+// a menudo.
+const PREVIEW_CHUNK = 50;
+
+// barra de progreso encima de la de selección (como la del escaneo)
+function previewProgress(done, total) {
+  const bar = $("#selprog");
+  if (done == null) { bar.hidden = true; return; }
+  bar.hidden = false;
+  $("#selprog-fill").style.width = (total ? Math.round(done * 100 / total) : 0) + "%";
+  $("#selprog-text").textContent = L(
+    `Comprobando pistas de audio y subtítulos · ${done}/${total}`,
+    `Checking audio and subtitle tracks · ${done}/${total}`);
+}
 
 async function tracksPreview(paths) {
+  try {
+    return await tracksPreviewRun(paths);
+  } finally {
+    previewProgress(null);
+  }
+}
+
+async function tracksPreviewRun(paths) {
   const res = { items: [], unchecked: 0, machine_problem: "" };
   for (let i = 0; i < paths.length; i += PREVIEW_CHUNK) {
-    if (paths.length > PREVIEW_CHUNK) {
-      toast(L(`Comprobando pistas de audio y subtítulos… ${i}/${paths.length}`,
-              `Checking audio and subtitle tracks… ${i}/${paths.length}`));
-    }
+    previewProgress(i, paths.length);
     const chunk = paths.slice(i, i + PREVIEW_CHUNK);
     try {
       const r = await fetch("/api/jobs/preview", {
@@ -686,7 +703,6 @@ $("#convert").addEventListener("click", async () => {
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
   $("#convert").disabled = true;
   try {
-    toast(L("Comprobando las pistas de audio y subtítulos…", "Checking audio and subtitle tracks…"));
     const pv = await tracksPreview(paths);
     // la máquina elegida no tiene el codificador del perfil: ni se pregunta
     if (pv && pv.machine_problem) { toast(pv.machine_problem, "bad"); return; }
