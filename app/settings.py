@@ -214,8 +214,8 @@ def _clean(values, notes=None):
                          "not language codes (three letters, like spa or eng), removed: " + ", ".join(malos[:5]))
                 val = ",".join(x for x in trozos if _LANG_RE.fullmatch(x))
             if key == "worker_slots":
-                # "agente=N", una por línea; 1 (lo de siempre) no hace falta
-                # guardarlo. «Este servidor» siempre hace una.
+                # "máquina=N", una por línea («local» = este servidor); 1 (lo de
+                # siempre) no hace falta guardarlo.
                 buenas = []
                 for ln in str(val).splitlines():
                     nombre, _, n = ln.partition("=")
@@ -228,7 +228,7 @@ def _clean(values, notes=None):
                         nota(key, f"{nombre}: {n} conversiones a la vez pasa del máximo ({SLOTS_MAX}): se guarda {SLOTS_MAX}",
                              f"{nombre}: {n} jobs at once is over the maximum ({SLOTS_MAX}): saved as {SLOTS_MAX}")
                         n = SLOTS_MAX
-                    if nombre and nombre != "local" and n >= 2:
+                    if nombre and n >= 2:
                         buenas.append(f"{nombre}={n}")
                 out[key] = "\n".join(buenas)
                 continue

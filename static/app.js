@@ -69,7 +69,7 @@ const I18N = {
     "pending.machine": "Máquina:",
     "pending.machine.title": "Dónde se ejecutará: la velocidad estimada depende de la máquina",
     "pending.enqueueAll": "Encolar todo",
-    "queue.title": "Cola de conversión", "queue.subtitle": "Cada máquina convierte de uno en uno, salvo los agentes con más «conversiones a la vez» en Ajustes.",
+    "queue.title": "Cola de conversión", "queue.subtitle": "Cada máquina convierte tantos a la vez como tenga en Ajustes → Conversiones a la vez (uno, si no has puesto otra cosa).",
     "queue.selectall": "Seleccionar todo", "queue.selectall.title": "Marcar o desmarcar todos los trabajos de la lista",
     "queue.empty": "No hay conversiones en la cola.",
     "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
@@ -103,7 +103,7 @@ const I18N = {
     "pending.machine": "Machine:",
     "pending.machine.title": "Where it will run: the estimated speed depends on the machine",
     "pending.enqueueAll": "Enqueue all",
-    "queue.title": "Conversion queue", "queue.subtitle": "Each machine converts one job at a time, unless an agent has more «jobs at once» in Settings.",
+    "queue.title": "Conversion queue", "queue.subtitle": "Each machine converts as many at once as set in Settings → Jobs at once (one, unless you changed it).",
     "queue.selectall": "Select all", "queue.selectall.title": "Check or uncheck every job in the list",
     "queue.empty": "The queue is empty.",
     "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
@@ -871,7 +871,10 @@ function jobBrief(j, sys) {
     replaced: !!j.replaced, out_path: !!j.out_path, ssim: j.ssim != null,
     ssim_requested: !!j.ssim_requested, has_backup: j.has_backup,
     paused: j.status === "running" && (w === "local"
-      ? !!(sys && sys.suspended && String(sys.job_id) === String(j.id))
+      // este servidor puede llevar varios: los congelados vienen en una lista
+      ? !!sys && (Array.isArray(sys.local_paused)
+        ? sys.local_paused.map(String).includes(String(j.id))
+        : !!(sys.suspended && String(sys.job_id) === String(j.id)))
       : !!j.pause_requested),
   };
 }
@@ -1230,7 +1233,9 @@ function renderJobs() {
     // el agente congela su HandBrake
     const pausedNow = j.status === "running" && (
       isLocalJob
-        ? (sys.suspended && String(sys.job_id) === String(j.id))
+        ? (Array.isArray(sys.local_paused)
+        ? sys.local_paused.map(String).includes(String(j.id))
+        : !!(sys.suspended && String(sys.job_id) === String(j.id)))
         : !!j.pause_requested);
     const stLabel = pausedNow ? L("pausado", "paused") : statusLabel(j.status);
     const stClass = pausedNow ? "paused" : j.status;
@@ -2542,8 +2547,8 @@ function renderSettings() {
                                          ...Object.keys(guardados)])];
             return `<div class="wrow">
               <span class="wlabel">${L("este servidor", "this server")}</span>
-              <input type="number" value="1" disabled>
-            </div>` + agentes.map((m) => {
+              <input data-slots="local" type="number" min="1" max="16" step="1" value="${esc(guardados.local ?? "1")}">
+            </div>` + agentes.filter((m) => m !== "local").map((m) => {
               // un agente sin actualizar tiene su propio tope: se dice aquí,
               // que si no «10» se queda en 8 (o en 1) sin que nada lo explique
               const w = (state.workers || []).find((x) => x.name === m) || {};
@@ -2560,8 +2565,8 @@ function renderSettings() {
             }).join("");
           })()}
           <div class="dim small">${L(
-            "Cuántos trabajos convierte cada agente en paralelo. Con una GPU (QSV, NVENC) o muchos núcleos suele compensar 2: cada uno va algo más lento, pero salen más por hora. Este servidor hace uno cada vez; para más en esa máquina, arranca también un agente en ella y elígelo al encolar.",
-            "How many jobs each agent converts in parallel. With a GPU (QSV, NVENC) or many cores 2 usually pays off: each one is a bit slower, but more finish per hour. This server does one at a time; for more on that machine, also run an agent on it and pick it when queueing.")}</div>
+            "Cuántos trabajos convierte cada máquina en paralelo (este servidor y cada agente). Con una GPU (QSV, NVENC) o muchos núcleos suele compensar 2 o más: cada uno va algo más lento, pero salen más por hora. Si la máquina va justa, mejor 1. El cambio vale para lo siguiente que arranque; lo que ya está convirtiendo sigue.",
+            "How many jobs each machine converts in parallel (this server and each agent). With a GPU (QSV, NVENC) or many cores 2 or more usually pays off: each one is a bit slower, but more finish per hour. If the machine is tight, keep 1. The change applies to whatever starts next; what is already converting carries on.")}</div>
         </div>
       </div>
     </div>

@@ -516,8 +516,8 @@ terminen de transcodificar.
   1.9.2` y el mismo JSON, así que el resultado es idéntico al de la GUI.
 - Salida: `HandBrake/Convertidos/<misma ruta que el original>.mkv` (o `.mp4` si
   el perfil es MP4). Nunca sobrescribe: si existe, añade ` (1)`, ` (2)`…
-- Este servidor convierte **un trabajo a la vez** (HandBrake ya satura los
-  núcleos); los agentes pueden llevar varios (ver
+- Por defecto cada máquina convierte **un trabajo a la vez** (HandBrake ya
+  satura los núcleos); se puede subir, también en este servidor (ver
   [Varias conversiones a la vez](#varias-a-la-vez)).
 - Lo nuevo va siempre al final de la cola. Lo que ya está en cola o
   convirtiendo no se encola dos veces, y lo ya convertido con ese mismo perfil
@@ -999,24 +999,25 @@ Para perfiles por GPU (NVENC/QSV) hace falta pasar el dispositivo al contenedor
 
 ### Varias conversiones a la vez <a id="varias-a-la-vez"></a>
 
-Un agente puede convertir varios trabajos en paralelo: **Ajustes → Conversión →
-Conversiones a la vez**, un número por agente (de 1 a 16; por defecto 1). El
-agente pide trabajos hasta llenar sus huecos y cada uno va con su HandBrake, su
-progreso, su pausa y su cancelación, igual que si fuera solo. Con una GPU (QSV,
-NVENC) o un procesador con muchos núcleos suele compensar 2: cada conversión va
+Cada máquina puede convertir varios trabajos en paralelo: **Ajustes →
+Conversión → Conversiones a la vez**, un número para este servidor y otro por
+agente (de 1 a 16; por defecto 1). Cada conversión va con su HandBrake, su
+progreso, su pausa y su cancelación, igual que si fuera sola. Con una GPU (QSV,
+NVENC) o un procesador con muchos núcleos suele compensar 2 o más: cada una va
 algo más lenta, pero salen más por hora. Si la máquina va justa, mejor 1.
 
-- **Este servidor** convierte de uno en uno (su pausa por Jellyfin, el
-  reenganche tras reiniciar y la sustitución están hechos para un trabajo).
-  Para tener varios en esa máquina, arranca también un agente en ella (como en
-  [Agente en otra máquina](#4-agente-en-otra-maquina), apuntando al propio
-  servidor) y elígelo al encolar.
-- Hace falta el agente nuevo (versión 4): los antiguos siguen funcionando, de
-  uno en uno.
+- **Este servidor** lleva el estado de cada conversión por separado: pausar o
+  cancelar una no toca a las demás, la pausa por Jellyfin/Plex las congela
+  todas, al reiniciar la app se reenganchan todas y al parar el contenedor
+  vuelven todas a la cola.
+- En los agentes hace falta la versión 4 o posterior (hasta 8 a la vez; 16
+  desde la 6): los antiguos siguen funcionando, de uno en uno.
 - Las velocidades medidas son por trabajo: con 2 a la vez cada uno sale más
   lento, y así lo verás en las estimaciones. El coste eléctrico de cada trabajo
   reparte el consumo de la máquina entre sus huecos.
-- El análisis de calidad (SSIM) se sigue haciendo con la máquina libre.
+- El análisis de calidad (SSIM) se hace con la máquina libre si convierte de
+  uno en uno; con varios huecos va aparte (si no, con cola continua no llegaría
+  nunca).
 
 ### Si el servidor o un agente se reinician <a id="reinicios"></a>
 

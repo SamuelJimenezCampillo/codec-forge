@@ -272,13 +272,12 @@ class TestPausaLocal(Base):
 
     def tag(self, jid, pid):
         with jobs._lock:
-            jobs._state.update(job_id=jid, pid=pid, suspended=False, manual=False,
-                               paused=None, stop=False)
+            jobs._local[jid] = {"pid": pid, "suspended": False, "manual": False,
+                                "paused": None, "stop": False}
 
         def limpiar():
             with jobs._lock:
-                jobs._state.update(job_id=None, pid=None, suspended=False,
-                                   manual=False, paused=None)
+                jobs._local.pop(jid, None)
         self.addCleanup(limpiar)
 
     def _pausar_y_reanudar(self):
@@ -449,7 +448,7 @@ class TestCalidad(Base):
 
     def test_local_en_marcha_queda_en_cola(self):
         jid = self.add_done("local")
-        with mock.patch.object(jobs, "_state", {"job_id": 7, "ssim_running": False}):
+        with mock.patch.dict(jobs._local, {7: {"pid": 1}}):       # este servidor convierte
             ok, err = jobs.request_ssim(jid)
         self.assertTrue(ok, err)
         self.assertEqual(self.job(jid)["ssim_requested"], 1)
@@ -1956,10 +1955,12 @@ class TestVariasALaVez(Base):
 
     def test_ajuste_por_maquina(self):
         settings.update({"worker_slots": "nas=2\nlocal=4\npc=99\nmalo=x\nuno=1"})
-        # «local» no se guarda (el servidor hace una), 99 se ajusta al tope, 1 sobra
-        self.assertEqual(settings.get("worker_slots"), "nas=2\npc=16")
+        # «local» es este servidor; 99 se ajusta al tope, 1 sobra
+        self.assertEqual(settings.get("worker_slots"), "nas=2\nlocal=4\npc=16")
         self.assertEqual(jobs.worker_slots("nas"), 2)
-        self.assertEqual(jobs.worker_slots("local"), 1)
+        self.assertEqual(jobs.worker_slots("local"), 4)
+        self.assertEqual(jobs.worker_slots(None), 4)
+        self.assertEqual(jobs.worker_slots("local", raw=""), 1)
         self.assertEqual(jobs.worker_slots("otro"), 1)
         self.assertEqual(jobs.worker_slots("pc", raw="pc=50"), jobs.SLOTS_MAX)
 
@@ -2166,7 +2167,8 @@ class TestPararElContenedor(Base):
         p = mock.patch.object(jobs, "STOP_FLAG", self.flag)
         p.start()
         self.addCleanup(p.stop)
-        self.addCleanup(jobs._set, shutting=False, job_id=None, pid=None)
+        self.addCleanup(jobs._set, shutting=False)
+        self.addCleanup(jobs._local.clear)
 
     def salida(self, name):
         path = os.path.join(OUT, "Peliculas", name)
@@ -2196,7 +2198,7 @@ class TestPararElContenedor(Base):
 
     def test_reiniciar_solo_la_app_no_corta_nada(self):
         jid = self.add_job("a.mkv", status="running")
-        jobs._set(job_id=jid, pid=999999)
+        jobs._local[jid] = {"pid": 999999}
         self.assertFalse(jobs.on_shutdown())
         self.assertEqual(self.job(jid)["status"], "running")
 
@@ -2207,7 +2209,7 @@ class TestPararElContenedor(Base):
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         out = self.salida("b.mkv")
         jid = self.add_job("b.mkv", status="running", out_path=out, pid=proc.pid)
-        jobs._set(job_id=jid, pid=proc.pid)
+        jobs._local[jid] = {"pid": proc.pid}
         open(self.flag, "w").close()
         self.assertTrue(jobs.on_shutdown())
         proc.wait(5)
@@ -2942,6 +2944,132 @@ class TestLotes(Base):
         self.assertEqual(jobs.cancel_benchmark("nas"), ids)
         self.assertEqual(self.job(ids[0])["status"], "canceled")
         self.assertEqual([self.job(i)["status"] for i in cola], ["queued"] * 3)
+
+
+@unittest.skipUnless(hasattr(os, "killpg"), "señales POSIX")
+class TestVariasLocalesALaVez(Base):
+    """Este servidor también puede convertir varios a la vez: cada trabajo
+    lleva su propio estado (proceso, pausa, cancelación)."""
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        self.addCleanup(jobs._local.clear)
+        self.addCleanup(jobs._set, shutting=False, paused=None)
+
+    def proceso(self):
+        import subprocess
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        return p
+
+    def en_marcha(self, name):
+        p = self.proceso()
+        jid = self.add_job(name, status="running", pid=p.pid, started=time.time())
+        jobs._register_local(self.job(jid), p.pid)
+        return jid, p
+
+    def test_dos_trabajos_se_lanzan_y_se_cierran_cada_uno_por_su_lado(self):
+        a, b = self.add_job("a.mkv"), self.add_job("b.mkv")
+        cierres, listo = [], threading.Event()
+
+        def cerrar(conn, job, rc, *args, **kw):
+            cierres.append((job["id"], rc))
+            if len(cierres) == 2:
+                listo.set()
+        with mock.patch.object(jobs, "_build_cmd", side_effect=lambda job: (
+                ["sleep", "1"], os.path.join(OUT, "Peliculas", f"{job['id']}.mkv"), "")), \
+             mock.patch.object(jobs, "_close_job", side_effect=cerrar), \
+             mock.patch.object(jobs, "_nice", side_effect=lambda c: c):
+            jobs._run(self.job(a))
+            jobs._run(self.job(b))
+            self.assertEqual(jobs.local_running(), [a, b])           # las dos a la vez
+            st = jobs.status()
+            self.assertEqual((st["job_ids"], st["job_id"]), ([a, b], a))
+            self.assertEqual([self.job(j)["status"] for j in (a, b)], ["running", "running"])
+            self.assertTrue(listo.wait(20), "no terminaron")
+            limite = time.time() + 5
+            while jobs.local_running() and time.time() < limite:
+                time.sleep(0.05)
+        self.assertEqual(sorted(cierres), [(a, 0), (b, 0)])
+        self.assertEqual(jobs.local_running(), [])                   # los huecos, libres
+
+    def test_pausar_uno_no_toca_al_otro(self):
+        a, pa = self.en_marcha("a.mkv")
+        b, pb = self.en_marcha("b.mkv")
+        ok, err = jobs.pause(a)
+        self.assertTrue(ok, err)
+        st = jobs.status()
+        self.assertEqual(st["local_paused"], [a])
+        self.assertIsNone(st["paused"])                 # con b convirtiendo no hay «en pausa» general
+        self.assertEqual({j["id"]: j["paused"] for j in jobs.job_briefs(ids=[a, b])}, {a: True, b: False})
+        time.sleep(0.3)
+        jobs._mark_resumed(b)                           # b nunca estuvo en pausa
+        self.assertGreater(jobs._paused_seconds(a), 0.2)
+        self.assertEqual(jobs._paused_seconds(b), 0.0)
+        jobs.pause(b)
+        self.assertEqual(jobs.status()["paused"], "pausa manual")     # ahora sí: todo congelado
+        ok, err = jobs.resume(a)
+        self.assertTrue(ok, err)
+        self.assertEqual(jobs.status()["local_paused"], [b])
+
+    def test_cancelar_uno_no_toca_al_otro(self):
+        a, pa = self.en_marcha("a.mkv")
+        b, pb = self.en_marcha("b.mkv")
+        self.addCleanup(lambda: os.path.exists(jobs._cancel_flag(a)) and os.remove(jobs._cancel_flag(a)))
+        self.assertTrue(jobs.cancel(a))
+        pa.wait(5)
+        self.assertIsNotNone(pa.returncode)
+        self.assertIsNone(pb.poll())                    # b sigue vivo
+        with jobs._lock:
+            self.assertTrue(jobs._local[a]["stop"])
+            self.assertFalse(jobs._local[b]["stop"])
+
+    def test_parar_el_contenedor_reencola_todos(self):
+        import tempfile
+        flag = os.path.join(tempfile.mkdtemp(prefix="stop-"), "stop-app")
+        open(flag, "w").close()
+        a, pa = self.en_marcha("a.mkv")
+        b, pb = self.en_marcha("b.mkv")
+        with mock.patch.object(jobs, "STOP_FLAG", flag):
+            self.assertTrue(jobs.on_shutdown())
+        pa.wait(5), pb.wait(5)
+        self.assertEqual([self.job(j)["status"] for j in (a, b)], ["queued", "queued"])
+
+    def test_el_reparto_respeta_los_huecos_de_este_servidor(self):
+        settings.update({"worker_slots": "local=2"})
+        self.addCleanup(settings.update, {"worker_slots": ""})
+        ids = [self.add_job(f"q{i}.mkv") for i in range(4)]
+        lanzados = []
+
+        class Basta(Exception):
+            pass
+
+        def lanzar(job):
+            lanzados.append(job["id"])
+            jobs._update(self.conn, job["id"], status="running")
+            with jobs._lock:
+                jobs._local[job["id"]] = {"pid": None}
+
+        def dormir(_s):
+            if len(lanzados) >= 2:
+                raise Basta                              # lleno: espera en vez de lanzar otro
+        with mock.patch.object(jobs, "_run", side_effect=lanzar), \
+             mock.patch.object(jobs, "_reap_stale"), \
+             mock.patch.object(jobs.time, "sleep", side_effect=dormir):
+            with self.assertRaises(Basta):
+                jobs._loop()
+        self.assertEqual(lanzados, ids[:2])
+        self.assertEqual(jobs.workers_status()[0]["slots"], 2)
+
+    def test_con_varios_huecos_la_calidad_no_espera_a_vaciar_la_cola(self):
+        with mock.patch.dict(jobs._local, {7: {"pid": 1}}):
+            self.assertTrue(jobs._local_busy_for_ssim())             # con un hueco, se espera
+            settings.update({"worker_slots": "local=3"})
+            self.addCleanup(settings.update, {"worker_slots": ""})
+            self.assertFalse(jobs._local_busy_for_ssim())
 
 
 if __name__ == "__main__":

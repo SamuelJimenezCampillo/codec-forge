@@ -125,12 +125,9 @@ SLOTS_MAX = 16
 def worker_slots(worker, raw=None):
     """Cuántas conversiones a la vez hace esa máquina (Ajustes, «agente=2»).
 
-    Solo los agentes: «Este servidor» convierte de una en una (su pausa, su
-    reenganche tras reiniciar y la sustitución están hechos para un trabajo);
-    para tener varias en esa máquina se arranca también un agente en ella.
+    Vale para los agentes y para este servidor («local=2»).
     """
-    if not worker or worker == LOCAL_WORKER:
-        return 1
+    worker = worker or LOCAL_WORKER
     if raw is None:
         try:
             raw = cfg.get("worker_slots") or ""
@@ -209,8 +206,52 @@ def base_url():
     return (cfg.get("public_url") or BASE_URL or "").rstrip("/")
 
 
-_state = {"pid": None, "job_id": None, "stop": False, "suspended": False}
+# estado general de este servidor (hilos, sustitución en curso, cartel de pausa…)
+_state = {}
 _lock = threading.Lock()
+# Conversiones en marcha en ESTE servidor: job_id -> {pid, stop, suspended,
+# manual, paused, pause_since, paused_total, jf_interrupt}. Antes había un solo
+# hueco (iba dentro de _state) y por eso este servidor convertía de una en una.
+_local = {}
+
+
+def _lget(job_id, key, default=None):
+    with _lock:
+        st = _local.get(job_id)
+        return st.get(key, default) if st else default
+
+
+def _lset(job_id, **kw):
+    with _lock:
+        st = _local.get(job_id)
+        if st is not None:
+            st.update(kw)
+
+
+def local_running():
+    """Ids de los trabajos que convierte ahora este servidor."""
+    with _lock:
+        return sorted(_local)
+
+
+def _register_local(job, pid):
+    """Apunta un trabajo local recién lanzado (o reenganchado tras reiniciar)."""
+    suspended = _pid_suspended(pid) if pid else False
+    # Si el proceso está congelado hay que saber por qué: una pausa manual se
+    # queda (la pidió el usuario), una de Jellyfin se reanuda sola en cuanto
+    # Jellyfin deja de transcodificar. Antes se daba siempre por manual y un
+    # reinicio de la app durante una pausa de Jellyfin dejaba la conversión
+    # congelada para siempre.
+    manual = bool(job.get("pause_manual")) and suspended
+    with _lock:
+        _local[job["id"]] = {
+            "pid": pid, "stop": False, "suspended": suspended, "manual": manual,
+            "paused": _recover_pause_text(job, suspended),
+            "paused_total": float(job.get("paused_sec") or 0.0),
+            "pause_since": (float(job.get("pause_since") or time.time()) if suspended else None),
+            "jf_interrupt": False,
+        }
+    return suspended, manual
 
 
 def _set(**kw):
@@ -2084,12 +2125,32 @@ def _recover():
     return vivos
 
 
-def _loop(orphans=()):
-    for job, pid in orphans:
+def _spawn_watch(job, pid, out_path, note=""):
+    """Apunta el trabajo y lo vigila en su hilo (uno por conversión)."""
+    _register_local(job, pid)
+
+    def run():
         try:
-            _watch(job["id"], job, pid, job.get("out_path"), "")
-        except Exception:  # noqa: BLE001
-            pass
+            _watch(job["id"], job, pid, out_path, note)
+        except Exception as e:  # noqa: BLE001
+            try:
+                conn = db.connect()
+                _update_if(conn, job["id"], "running", status="error", finished=time.time(),
+                           message=f"{type(e).__name__}: {e}"[:250])
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            with _lock:
+                _local.pop(job["id"], None)
+    threading.Thread(target=run, daemon=True, name="job-%s" % job["id"]).start()
+
+
+def _loop(orphans=()):
+    """Reparte la cola de este servidor: lanza trabajos mientras queden huecos
+    (Ajustes → Conversiones a la vez) y cada uno se vigila en su hilo."""
+    for job, pid in orphans:
+        _spawn_watch(job, pid, job.get("out_path"), "")
     while True:
         job = None
         try:
@@ -2100,6 +2161,10 @@ def _loop(orphans=()):
             if queue_hold():
                 _set(paused=_T("cola en pausa", "queue paused"))
                 time.sleep(2)
+                continue
+            if len(local_running()) >= worker_slots(LOCAL_WORKER):
+                _set(paused=None)
+                time.sleep(1)
                 continue
             conn = db.connect()
             job = _next_queued(conn)
@@ -2115,7 +2180,7 @@ def _loop(orphans=()):
                     time.sleep(15)
                     continue
             _set(paused=None)
-            _run(job)
+            _run(job)             # prepara y lanza; el seguimiento va en su hilo
         except Exception as e:  # noqa: BLE001
             time.sleep(3)
             if not job:
@@ -2889,8 +2954,9 @@ def request_ssim(job_id):
         _mark_ssim(job_id)
         return True, None
 
+    ocupado = _local_busy_for_ssim()
     with _lock:
-        if _state.get("ssim_running") or _state.get("job_id"):
+        if _state.get("ssim_running") or ocupado:
             _mark_ssim(job_id)          # se hará en cuanto quede libre
             return True, None
         _state["ssim_running"] = True
@@ -2915,11 +2981,21 @@ def pending_ssim(worker, limit=3):
     return [dict(r) for r in rows]
 
 
+def _local_busy_for_ssim():
+    """¿Este servidor está demasiado ocupado para analizar calidad? Con un
+    hueco se espera a que no convierta nada (como siempre); con varios la
+    máquina no queda libre nunca mientras haya cola, así que se analiza igual
+    (de uno en uno)."""
+    if not local_running():
+        return False
+    return worker_slots(LOCAL_WORKER) <= 1
+
+
 def _ssim_loop(interval=15):
     """Recoge los análisis que quedaron pendientes en este servidor."""
     while True:
         time.sleep(interval)
-        if _state.get("job_id") or _state.get("ssim_running"):
+        if _state.get("ssim_running") or _local_busy_for_ssim():
             continue
         try:
             conn = db.connect()
@@ -2933,7 +3009,7 @@ def _ssim_loop(interval=15):
         if not row:
             continue
         with _lock:
-            if _state.get("ssim_running") or _state.get("job_id"):
+            if _state.get("ssim_running"):
                 continue
             _state["ssim_running"] = True
         threading.Thread(target=_ssim_job, args=(dict(row),), daemon=True,
@@ -2941,27 +3017,30 @@ def _ssim_loop(interval=15):
     return True, None
 
 
-def _mark_paused():
+def _mark_paused(job_id):
     """Anota el inicio de la pausa en curso (no llamar con el lock cogido)."""
     with _lock:
-        if not _state.get("pause_since"):
-            _state["pause_since"] = time.time()
+        st = _local.get(job_id)
+        if st is not None and not st.get("pause_since"):
+            st["pause_since"] = time.time()
 
 
-def _mark_resumed():
+def _mark_resumed(job_id):
     """Acumula los segundos de la pausa que acaba de terminar."""
     with _lock:
-        t0 = _state.get("pause_since")
+        st = _local.get(job_id)
+        t0 = st.get("pause_since") if st else None
         if t0:
-            _state["paused_total"] = (_state.get("paused_total") or 0.0) + (time.time() - t0)
-            _state["pause_since"] = None
+            st["paused_total"] = (st.get("paused_total") or 0.0) + (time.time() - t0)
+            st["pause_since"] = None
 
 
-def _paused_seconds():
-    """Segundos totales en pausa del trabajo en curso (incluye la pausa abierta)."""
+def _paused_seconds(job_id):
+    """Segundos totales en pausa de ese trabajo (incluye la pausa abierta)."""
     with _lock:
-        total = _state.get("paused_total") or 0.0
-        t0 = _state.get("pause_since")
+        st = _local.get(job_id) or {}
+        total = st.get("paused_total") or 0.0
+        t0 = st.get("pause_since")
     if t0:
         total += time.time() - t0
     return max(0.0, total)
@@ -2987,21 +3066,18 @@ def _pause_monitor(pid, job_id):
     conn = db.connect()
     try:
         while _pid_alive(pid):
-            with _lock:
-                manual = bool(_state.get("manual"))
+            manual = bool(_lget(job_id, "manual"))
             auto, why = False, None
             if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
                 cache = jellyfin_state(6)
                 auto, why = cache["busy"], cache["why"]
             want = manual or auto
-            with _lock:
-                suspended = bool(_state.get("suspended"))
-                _state["manual"] = manual
+            suspended = bool(_lget(job_id, "suspended"))
 
             if want and not suspended:
                 if not _signal_group(pid, signal.SIGSTOP):
                     break
-                _mark_paused()
+                _mark_paused(job_id)
                 if manual and auto:
                     motivo = f"pausado por ti ({media_names()} también transcodifica)"
                     banner = "pausa manual"
@@ -3011,7 +3087,7 @@ def _pause_monitor(pid, job_id):
                 else:
                     motivo = f"⏸ pausado: {media_names()} transcodificando — {why}"
                     banner = f"{media_names()} transcodificando — {why}"
-                _set(suspended=True, paused=banner)
+                _lset(job_id, suspended=True, paused=banner)
                 # también en la fila: el filtro «Pausados» de la cola la cuenta
                 _update(conn, job_id, message=motivo[:250], pause_auto=0 if manual else 1)
                 if not manual:
@@ -3021,18 +3097,18 @@ def _pause_monitor(pid, job_id):
             elif not want and suspended:
                 if not _signal_group(pid, signal.SIGCONT):
                     break
-                _mark_resumed()
-                _set(suspended=False, paused=None)
+                _mark_resumed(job_id)
+                _lset(job_id, suspended=False, paused=None)
                 _update(conn, job_id, message="▶ reanudado", pause_auto=0)
                 if not auto:
                     notify_event("pause", _T("▶️ <b>Conversión reanudada</b>",
                                              "▶️ <b>Conversion resumed</b>"))
             time.sleep(2)
     finally:
-        if _state.get("suspended"):
+        if _lget(job_id, "suspended"):
             _signal_group(pid, signal.SIGCONT)
-            _mark_resumed()
-            _set(suspended=False, paused=None, manual=False)
+            _mark_resumed(job_id)
+            _lset(job_id, suspended=False, paused=None, manual=False)
         conn.close()
 
 
@@ -3056,16 +3132,17 @@ def pause(job_id):
         return True, None
     conn.close()
     with _lock:
-        if _state.get("job_id") != job_id or not _state.get("pid"):
+        st = _local.get(job_id)
+        if not st or not st.get("pid"):
             return False, _T("ese trabajo no está en ejecución", "that job is not running")
-        _state["manual"] = True
-        pid = _state["pid"]
-        if not _state.get("suspended"):
+        st["manual"] = True
+        pid = st["pid"]
+        if not st.get("suspended"):
             if not _signal_group(pid, signal.SIGSTOP):
                 return False, _T("el proceso ya no existe", "the process is gone")
-            _state["suspended"] = True
-            _state["paused"] = "pausa manual"
-    _mark_paused()
+            st["suspended"] = True
+            st["paused"] = "pausa manual"
+    _mark_paused(job_id)
     conn = db.connect()
     # el estado se guarda también en la fila: si la app se reinicia mientras el
     # trabajo está congelado, al reengancharlo hay que saber si la pausa la pidió
@@ -3099,21 +3176,24 @@ def resume(job_id):
             return True, None
     conn.close()
     with _lock:
-        if _state.get("job_id") != job_id or not _state.get("pid"):
+        st = _local.get(job_id)
+        if not st or not st.get("pid"):
             return False, _T("ese trabajo no está en ejecución", "that job is not running")
-        pid = _state["pid"]
+        pid = st["pid"]
     if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
         cache = jellyfin_state(2)
         if cache["busy"]:
             return False, _T(f'no se puede reanudar: {cache["why"]}', f'cannot resume: {cache["why"]}')
     with _lock:
-        _state["manual"] = False
-        if _state.get("suspended"):
-            if not _signal_group(pid, signal.SIGCONT):
-                return False, _T("el proceso ya no existe", "the process is gone")
-            _state["suspended"] = False
-            _state["paused"] = None
-    _mark_resumed()
+        st = _local.get(job_id)
+        if st is not None:
+            st["manual"] = False
+            if st.get("suspended"):
+                if not _signal_group(pid, signal.SIGCONT):
+                    return False, _T("el proceso ya no existe", "the process is gone")
+                st["suspended"] = False
+                st["paused"] = None
+    _mark_resumed(job_id)
     conn = db.connect()
     _update(conn, job_id, message="▶ reanudado", pause_manual=0, pause_auto=0,
             paused_sec=_sum_paused(job) if row else 0.0, pause_since=None)
@@ -3262,7 +3342,9 @@ def _run(job):
 
     _update(conn, job_id, pid=proc.pid)
     conn.close()
-    _watch(job_id, job, proc.pid, out_path, note)
+    # el trabajo queda apuntado antes de volver (así el reparto cuenta bien los
+    # huecos) y se vigila en su propio hilo
+    _spawn_watch(job, proc.pid, out_path, note)
 
 
 def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
@@ -3339,7 +3421,7 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
             last_jf_check = time.time()
             busy, _why, _m = jellyfin_transcode_state()
             if busy:
-                _set(jf_interrupt=True, stop=True)
+                _lset(job_id, jf_interrupt=True, stop=True)
                 _signal_group(pid, signal.SIGTERM)
 
         if _pid_alive(pid):
@@ -3412,28 +3494,32 @@ def on_shutdown():
         return False
     with _lock:
         _state["shutting"] = True
-        jid, pid = _state.get("job_id"), _state.get("pid")
-    if pid:
+        vivos = {jid: st.get("pid") for jid, st in _local.items()}
+    pids = [pid for pid in vivos.values() if pid]
+    for pid in pids:
         _signal_group(pid, signal.SIGCONT)      # congelado no atiende a SIGTERM
         _signal_group(pid, signal.SIGTERM)
-        limite = time.time() + 4
-        while _still_running(pid) and time.time() < limite:
-            time.sleep(0.2)
+    limite = time.time() + 4
+    while any(_still_running(pid) for pid in pids) and time.time() < limite:
+        time.sleep(0.2)
+    for pid in pids:
         if _still_running(pid):
             _signal_group(pid, signal.SIGKILL)
-    if not jid:
+    if not vivos:
         return False
+    hechos = 0
     conn = db.connect()
     try:
-        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
-        if row and row["status"] == "running":
-            _requeue_interrupted(conn, dict(row), _T("el contenedor se paró",
-                                                     "the container was stopped"))
-            conn.commit()
-            return True
+        for jid in vivos:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
+            if row and row["status"] == "running":
+                _requeue_interrupted(conn, dict(row), _T("el contenedor se paró",
+                                                         "the container was stopped"))
+                hechos += 1
+        conn.commit()
     finally:
         conn.close()
-    return False
+    return hechos > 0
 
 
 def _drop_outputs(out_base):
@@ -3591,19 +3677,12 @@ def _watch(job_id, job, pid, out_path, note=""):
         if len(log_lines) > 60:
             del log_lines[:-60]
 
-    suspended = _pid_suspended(pid) if pid else False
-    # Si el proceso está congelado hay que saber por qué: una pausa manual se
-    # queda (la pidió el usuario), una de Jellyfin se reanuda sola en cuanto
-    # Jellyfin deja de transcodificar. Antes se daba siempre por manual y un
-    # reinicio de la app durante una pausa de Jellyfin dejaba la conversión
-    # congelada para siempre.
-    manual = bool(job.get("pause_manual")) and suspended
     with _lock:
-        _state.update(pid=pid, job_id=job_id, stop=False, suspended=suspended,
-                      manual=manual, paused=(_recover_pause_text(job, suspended)),
-                      paused_total=float(job.get("paused_sec") or 0.0),
-                      pause_since=(float(job.get("pause_since") or time.time()) if suspended else None),
-                      jf_interrupt=False)
+        st = _local.get(job_id)
+    if st is None:                       # llamado suelto (pruebas): se apunta aquí
+        _register_local(job, pid)
+    suspended = bool(_lget(job_id, "suspended"))
+    manual = bool(_lget(job_id, "manual"))
     if suspended:
         _update(conn, job_id, message=("⏸ pausado por ti (recuperado tras reinicio)"
                                        if manual else
@@ -3615,13 +3694,13 @@ def _watch(job_id, job, pid, out_path, note=""):
     rc = _tail_log(job_id, pid, log_path, exit_path, conn, keep)
     if _state.get("shutting"):
         return              # se para el contenedor: lo reencola on_shutdown
+    pausado = round(_paused_seconds(job_id), 1)
     with _lock:
-        _state.update(pid=None, job_id=None)
+        st = _local.pop(job_id, None) or {}      # el hueco queda libre ya
 
-    canceled = _state.get("stop") or os.path.exists(_cancel_flag(job_id))
-    pausado = round(_paused_seconds(), 1)
+    canceled = st.get("stop") or os.path.exists(_cancel_flag(job_id))
     _close_job(conn, job, rc, out_path, note, log_lines, canceled,
-               bool(_state.get("jf_interrupt")), pausado)
+               bool(st.get("jf_interrupt")), pausado)
 
 
 def _elapsed(job):
@@ -3838,7 +3917,7 @@ def job_briefs(filt=None, ids=None):
     finally:
         conn.close()
     with _lock:
-        local_paused = _state.get("job_id") if _state.get("suspended") else None
+        local_paused = {j for j, st in _local.items() if st.get("suspended")}
     out = []
     for r in rows:
         w = r["worker"] or LOCAL_WORKER
@@ -3851,7 +3930,7 @@ def job_briefs(filt=None, ids=None):
             # pausado como lo pinta la tarjeta: en local, el proceso congelado;
             # en un agente, la petición de pausa
             "paused": r["status"] == "running" and (
-                r["id"] == local_paused if w == LOCAL_WORKER else bool(r["pause_requested"])),
+                r["id"] in local_paused if w == LOCAL_WORKER else bool(r["pause_requested"])),
         })
     return out
 
@@ -4392,14 +4471,15 @@ def _kill_later(pid, seconds=8):
 
 def cancel(job_id, _again=False):
     with _lock:
-        if _state.get("job_id") == job_id and _state.get("pid"):
-            _state["stop"] = True
+        st = _local.get(job_id)
+        if st and st.get("pid"):
+            st["stop"] = True
             try:
                 open(_cancel_flag(job_id), "w").close()
             except OSError:
                 pass
-            pid = _state["pid"]
-            if _state.get("suspended"):
+            pid = st["pid"]
+            if st.get("suspended"):
                 _signal_group(pid, signal.SIGCONT)  # un proceso parado no recibe SIGTERM
             _signal_group(pid, signal.SIGTERM)
             threading.Thread(target=_kill_later, args=(pid,), daemon=True,
@@ -4617,8 +4697,8 @@ def prune_finished():
 
 
 def current():
-    with _lock:
-        return {"job_id": _state.get("job_id")}
+    ids = local_running()
+    return {"job_id": ids[0] if ids else None, "job_ids": ids}
 
 
 _jf_cache = {"t": 0.0, "busy": False, "why": None, "method": None, "sessions": None}
@@ -4739,9 +4819,7 @@ def _pause_to_auto(job_id):
         if not row or row["status"] != "running":
             return False
         if (row["worker"] or LOCAL_WORKER) == LOCAL_WORKER:
-            with _lock:
-                if _state.get("job_id") == job_id:
-                    _state["manual"] = False        # el vigilante la suelta al acabar
+            _lset(job_id, manual=False)             # el vigilante la suelta al acabar
         _update(conn, job_id, pause_manual=0, pause_auto=1,
                 message=f"⏸ pausado: {media_names()} transcodificando; se reanuda solo")
         return True
@@ -4751,15 +4829,27 @@ def _pause_to_auto(job_id):
 
 def status():
     with _lock:
+        ids = sorted(_local)
+        pausados = sorted(j for j, x in _local.items() if x.get("suspended"))
+        # el cartel general: lo que diga el reparto (cola en pausa, Jellyfin
+        # antes de arrancar) o, si TODO lo de este servidor está congelado, el
+        # motivo; con parte convirtiendo no hay «en pausa» general
+        cartel = _state.get("paused")
+        if not cartel and ids and len(pausados) == len(ids):
+            cartel = next((x.get("paused") for x in _local.values() if x.get("paused")), None)
+        a_mano = bool(pausados) and all(_local[j].get("manual") for j in pausados)
+    with _lock:
         st = {
-            "job_id": _state.get("job_id"),
-            "paused": _state.get("paused"),
+            "job_id": ids[0] if ids else None,       # compatibilidad: el primero
+            "job_ids": ids,                          # todos los de este servidor
+            "local_paused": pausados,                # los congelados
+            "paused": cartel,
             "ssim_running": bool(_state.get("ssim_running")),
             "jellyfin_pause": jf_pause(),
             "jellyfin_pause_audio": jf_pause_audio(),
             "jellyfin_stop": jf_action(),
-            "suspended": bool(_state.get("suspended")),
-            "pause_manual": bool(_state.get("manual")),
+            "suspended": bool(pausados),
+            "pause_manual": a_mano,
             "jellyfin_api": bool(jf_url() and jf_key()),
             "plex_api": bool(px_url() and px_token()),
             "media_names": media_names(),
@@ -5658,7 +5748,8 @@ def workers_status():
     raw_slots = cfg.get("worker_slots") or ""
     out = [{"name": LOCAL_WORKER, "label": "Esta máquina", "host": "",
             "online": True, "current": cur.get(LOCAL_WORKER),
-            "running": n_running.get(LOCAL_WORKER, 0), "slots": 1,
+            "running": n_running.get(LOCAL_WORKER, 0),
+            "slots": worker_slots(LOCAL_WORKER, raw_slots), "slots_cap": SLOTS_MAX,
             "encoders": local_encoders()}]
     now = time.time()
     for w in rows:
