@@ -505,9 +505,9 @@ function renderSelbar() {
   const inLib = state.view === "lib";
   bar.hidden = !inLib;
   document.body.style.paddingBottom = inLib ? "70px" : "";
-  $("#convert").disabled = n === 0;
+  $("#convert").disabled = n === 0 || !!state.convertBusy;
   const tb = $("#testconv");
-  if (tb) tb.disabled = n === 0;
+  if (tb) tb.disabled = n === 0 || !!state.testBusy;
   $("#clearsel").disabled = n === 0;
   if (n === 0) {
     $("#selcount").textContent = L("Ningún fichero seleccionado", "No files selected");
@@ -766,9 +766,11 @@ function tracksPreviewText(pv, total) {
 }
 
 $("#convert").addEventListener("click", async () => {
+  if (state.convertBusy) return;
   const paths = [...state.selected];
   if (!paths.length) return;
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
+  state.convertBusy = true;
   $("#convert").disabled = true;
   try {
     const pv = await tracksPreview(paths);
@@ -800,7 +802,8 @@ $("#convert").addEventListener("click", async () => {
     await pollJobs();
     setView("queue");
   } finally {
-    $("#convert").disabled = false;
+    state.convertBusy = false;
+    renderSelbar();
   }
 });
 
@@ -884,6 +887,7 @@ function renderTests(list) {
   if (empty) empty.hidden = list.length > 0;
   const existentes = new Map([...box.children].map((el) => [String(el.dataset.id), el]));
   const keep = new Set();
+  let pos = 0;
   for (const t of list) {
     const id = String(t.id);
     const sig = testSig(t);
@@ -900,7 +904,10 @@ function renderTests(list) {
       }
       const msgEl = el.querySelector("[data-testmsg]");
       if (msgEl) msgEl.innerHTML = t.message ? `<span>${esc(tmsg(t.message))}</span>` : "";
-      box.appendChild(el);
+      // solo mover si no está ya en su sitio: quitar y reinsertar un <video>
+      // lo pausa aunque el orden no haya cambiado
+      if (box.children[pos] !== el) box.insertBefore(el, box.children[pos] || null);
+      pos += 1;
       continue;
     }
     const d = document.createElement("div");
@@ -909,7 +916,8 @@ function renderTests(list) {
     el.dataset.sig = sig;
     el.dataset.id = id;
     keep.add(el);
-    box.appendChild(el);
+    box.insertBefore(el, box.children[pos] || null);
+    pos += 1;
   }
   for (const el of [...box.children]) if (!keep.has(el)) el.remove();
 }
@@ -936,9 +944,11 @@ async function pollTests() {
 }
 
 $("#testconv").addEventListener("click", async () => {
+  if (state.testBusy) return;
   const paths = [...state.selected];
   if (!paths.length) return;
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
+  state.testBusy = true;
   const btn = $("#testconv");
   btn.disabled = true;
   try {
@@ -972,6 +982,7 @@ $("#testconv").addEventListener("click", async () => {
       setView("tests");
     }
   } finally {
+    state.testBusy = false;
     renderSelbar();
   }
 });
@@ -983,8 +994,16 @@ $("#tests").addEventListener("click", async (e) => {
   const t = (state.tests || []).find((x) => String(x.id) === String(id));
   if (act === "cancel") {
     b.disabled = true;
-    const r = await fetch(`/api/jobs/${id}/cancel`, { method: "POST" });
-    if (!r.ok) toast(L("No se pudo cancelar la prueba", "Could not cancel the test"), "bad");
+    try {
+      const r = await fetch(`/api/jobs/${id}/cancel`, { method: "POST" });
+      if (!r.ok) {
+        b.disabled = false;
+        toast(L("No se pudo cancelar la prueba", "Could not cancel the test"), "bad");
+      }
+    } catch (e) {
+      b.disabled = false;
+      toast(L("No se pudo cancelar la prueba", "Could not cancel the test"), "bad");
+    }
     pollTests();
     return;
   }
@@ -1557,7 +1576,8 @@ function renderJobs() {
     const canCancel = j.status === "running" || j.status === "queued";
     let verifyHtml = "";
     if (j.status === "done") {
-      const checks = j.verify ? JSON.parse(j.verify) : [];
+      let checks = [];
+      try { checks = j.verify ? JSON.parse(j.verify) : []; } catch (e) { checks = []; }
       const okAll = j.verify_ok === 1;
       const passed = checks.filter((c) => c.ok).length;
       verifyHtml = `<div class="verify ${okAll ? "ok" : "warn"}">
@@ -2234,6 +2254,7 @@ function setView(v) {
   $("#search").style.display = v === "lib" ? "" : "none";
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
   $("#reclabel").style.display = v === "lib" ? "flex" : "none";
+  if (v === "lib") load();
   if (v === "queue") pollJobs();
   if (v === "tests") pollTests();
   if (v === "pending") { updateScopeLabels(); loadPending(); }
@@ -2553,8 +2574,7 @@ $("#targetsel").addEventListener("change", (e) => {
 
 $("#pendingpreset").addEventListener("change", (e) => {
   state.pendingPreset = e.target.value;
-  const d = state.pending;
-  if (d) renderPending(d, state.pendingOther);
+  loadPending();          // las estimaciones dependen del perfil: recalcularlas
 });
 
 /* ---------------- scan ---------------- */
@@ -3379,6 +3399,7 @@ $("#settingssave").addEventListener("click", async () => {
       scan_interval_hours: L("Rescanear cada (horas)", "Rescan every (hours)"),
       scan_workers: L("Hilos de ffprobe", "ffprobe workers"),
       ssim_min: L("Umbral de SSIM", "SSIM threshold"),
+      auto_replace: L("Sustituir el original automáticamente", "Replace the original automatically"),
       auto_replace_ssim: L("SSIM mínimo para sustituir", "Minimum SSIM to replace"),
       price_kwh: L("Precio de la luz", "Electricity price"),
       retention_days: L("Días de retención", "Retention days"),
@@ -3470,7 +3491,7 @@ function creatorAudioOf(p) {
 
 function creatorMachinesText(enc) {
   if (!enc) return "";
-  const m = (enc.machines || []).map((x) => x === "local" ? L("este servidor", "this server") : x);
+  const m = (enc.machines || []).map((x) => esc(x === "local" ? L("este servidor", "this server") : x));
   return m.length
     ? L(`Disponible en: ${m.join(", ")}`, `Available on: ${m.join(", ")}`)
     : `⚠ ${L("Ninguna máquina conectada tiene este codificador.", "No connected machine has this encoder.")}`;
@@ -3733,7 +3754,10 @@ $("#presetslist").addEventListener("click", async (e) => {
     }
     if (state.presetEdit === full) state.presetEdit = null;
     await loadPresets();
+    fillPendingPresets();
     await renderPresetsList();
+    if (state.view === "pending") loadPending();
+    if (state.view === "settings") renderSettings();
     toast(L("Perfil borrado", "Profile deleted"), "ok");
     return;
   }
@@ -3982,7 +4006,10 @@ $("#presetsclear").addEventListener("click", async () => {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { toast(d.detail || L("No se pudieron quitar", "Could not remove them"), "bad", 10000); return; }
   await loadPresets();
+  fillPendingPresets();
   await renderPresetsList();
+  if (state.view === "pending") loadPending();
+  if (state.view === "settings") renderSettings();
   toast(L("Perfiles importados eliminados", "Imported profiles removed"), "ok");
 });
 

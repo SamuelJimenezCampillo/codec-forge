@@ -5,6 +5,7 @@ o en variables de entorno vive aquí, para que cada instalación lo configure
 desde la web.
 """
 import json
+import math
 import os
 import re
 
@@ -142,6 +143,16 @@ def _clean(values, notes=None):
             continue
         default = DEFAULTS[key]
         if isinstance(default, bool):
+            if isinstance(val, str):
+                txt = val.strip().lower()
+                if txt in ("1", "true", "yes", "on", "sí", "si"):
+                    val = True
+                elif txt in ("0", "false", "no", "off", ""):
+                    val = False
+                else:
+                    nota(key, f"«{val}» no es verdadero ni falso: se queda el valor anterior",
+                         f"“{val}” is neither true nor false: the previous value is kept")
+                    continue
             out[key] = bool(val)
         elif isinstance(default, float):
             # 0,15 y 0.15 valen igual: en español se escribe con coma
@@ -150,6 +161,10 @@ def _clean(values, notes=None):
             except (TypeError, ValueError):
                 nota(key, f"«{val}» no es un número: se queda el valor anterior",
                      f"“{val}” is not a number: the previous value is kept")
+                continue
+            if not math.isfinite(num):
+                nota(key, f"«{val}» no es un número válido: se queda el valor anterior",
+                     f"“{val}” is not a valid number: the previous value is kept")
                 continue
             # ssim_min va de 0 a 1; un precio de la luz tiene otro techo
             techo = 2.0 if key == "price_kwh" else 1.0
@@ -164,6 +179,10 @@ def _clean(values, notes=None):
             except (TypeError, ValueError):
                 nota(key, f"«{val}» no es un número: se queda el valor anterior",
                      f"“{val}” is not a number: the previous value is kept")
+                continue
+            if not math.isfinite(num):
+                nota(key, f"«{val}» no es un número válido: se queda el valor anterior",
+                     f"“{val}” is not a valid number: the previous value is kept")
                 continue
             lo, hi = INT_RANGE.get(key, (0, None))
             # 0,5 horas no puede acabar en 0 (que apaga el rescaneo): hacia arriba
@@ -228,8 +247,11 @@ def _clean(values, notes=None):
                     nombre, _, n = ln.partition("=")
                     nombre = nombre.strip()
                     try:
-                        n = int(float(n.strip().replace(",", ".")))
-                    except ValueError:
+                        fn = float(n.strip().replace(",", "."))
+                        if not math.isfinite(fn):
+                            continue
+                        n = int(fn)
+                    except (ValueError, OverflowError):
                         continue
                     if n > SLOTS_MAX:      # más se ajusta al tope, no se descarta
                         nota(key, f"{nombre}: {n} conversiones a la vez pasa del máximo ({SLOTS_MAX}): se guarda {SLOTS_MAX}",

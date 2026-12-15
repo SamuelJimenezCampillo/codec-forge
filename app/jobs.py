@@ -2440,9 +2440,18 @@ def _loop(orphans=()):
                     time.sleep(15)
                     continue
             _set(paused=None)
-            if (job.get("kind") or "") == "test":
-                _pause_for_test(LOCAL_WORKER)
-            _run(job)             # prepara y lanza; el seguimiento va en su hilo
+            es_prueba = (job.get("kind") or "") == "test"
+            iniciado = False
+            try:
+                if es_prueba:
+                    _pause_for_test(LOCAL_WORKER)
+                iniciado = _run(job)   # prepara y lanza; el seguimiento va en su hilo
+            finally:
+                # si la prueba no llegó a arrancar (falla la preparación,
+                # HandBrake ausente, cancelada antes), no dejamos congelado
+                # el encode en marcha que se pausó para ella
+                if es_prueba and not iniciado:
+                    _resume_test_pause(LOCAL_WORKER)
         except Exception as e:  # noqa: BLE001
             time.sleep(3)
             if not job:
@@ -3202,7 +3211,17 @@ def save_ssim(job_id, value, error=None):
     fila = None
     try:
         fila = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not fila:
+            return
         name = fila["name"] if fila else f"job {job_id}"
+        if not error:
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                error = _T("valor de SSIM no válido", "invalid SSIM value")
+            else:
+                if not (0.0 <= value <= 1.0) or value != value:
+                    error = _T("valor de SSIM fuera de rango", "SSIM value out of range")
         if error:
             _update(conn, job_id, message=f"SSIM: {error}"[:200], ssim_requested=0,
                     auto_replace_pending=0)
@@ -3223,7 +3242,8 @@ def save_ssim(job_id, value, error=None):
     if value is None or error:
         return
     try:
-        umbral = float(cfg.get("ssim_min") or 0.95)
+        raw_min = cfg.get("ssim_min")
+        umbral = 0.95 if raw_min is None else float(raw_min)
         if value < umbral:
             notify_event("quality", _T(f"⚠ <b>Calidad baja</b>\n<i>{_tg(name[:80])}</i>\n"
                                        f"SSIM {value:.4f} (umbral {umbral:.2f})",
@@ -3243,7 +3263,9 @@ def save_ssim(job_id, value, error=None):
 def _ssim_job(job):
     """Analiza en este servidor y guarda el resultado."""
     try:
-        val = compute_ssim(job.get("test_src") or job["path"], job["out_path"])
+        if (job.get("kind") or "") in ("bench", "test"):
+            raise ValueError("test job")
+        val = compute_ssim(job["path"], job["out_path"])
         save_ssim(job["id"], val)
     except Exception as e:  # noqa: BLE001
         save_ssim(job["id"], None, f"{type(e).__name__}: {e}")
@@ -3274,6 +3296,9 @@ def request_ssim(job_id):
     if not row:
         return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
+    if (job.get("kind") or "") in ("bench", "test"):
+        return False, _T("las pruebas no necesitan análisis de calidad aparte",
+                        "tests do not need a separate quality check")
     ok, err = _ssim_available(job)
     if not ok:
         return False, err
@@ -3303,8 +3328,9 @@ def pending_ssim(worker, limit=3):
         # cada trabajo y son unos segundos (60 s de vídeo); con la cola por
         # delante, el análisis no se hacía nunca
         rows = conn.execute(
-            "SELECT id, COALESCE(test_src, path) AS path, out_path, name FROM jobs"
+            "SELECT id, path, out_path, name FROM jobs"
             " WHERE ssim_requested = 1 AND status = 'done'"
+            " AND COALESCE(kind, '') NOT IN ('bench', 'test')"
             " AND COALESCE(worker, ?) = ? AND out_path IS NOT NULL"
             " ORDER BY id LIMIT ?", (LOCAL_WORKER, worker, limit)).fetchall()
     finally:
@@ -3691,7 +3717,9 @@ def _build_cmd(job):
     """
     ext = _preset_ext(job["preset_full"] or "")
     es_prueba = (job.get("kind") or "") == "test"
-    origen = (job.get("test_src") or job["path"]) if es_prueba else job["path"]
+    if es_prueba and not job.get("test_src"):
+        raise ValueError(_T("la prueba no tiene su trozo de vídeo", "the test has no video clip"))
+    origen = job["test_src"] if es_prueba else job["path"]
     if es_prueba:
         out_base = _test_output_base(job["rel"], ext)
         os.makedirs(_pruebas_root(), exist_ok=True)
@@ -3738,7 +3766,7 @@ def _run(job):
                       progress=0.0, out_path=out_path, pid=None, fps=None, eta=None,
                       message="arrancando HandBrakeCLI", cancel_requested=0):
         conn.close()
-        return
+        return False
     try:
         logf = open(log_path, "wb")
         proc = subprocess.Popen(
@@ -3746,16 +3774,21 @@ def _run(job):
             stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True,
         )
     except OSError as e:
+        try:
+            logf.close()
+        except Exception:  # noqa: BLE001
+            pass
         _update(conn, job_id, status="error", finished=time.time(),
                 message=f"no se pudo arrancar HandBrakeCLI: {type(e).__name__}: {e}"[:200])
         conn.close()
-        return
+        return False
 
     _update(conn, job_id, pid=proc.pid)
     conn.close()
     # el trabajo queda apuntado antes de volver (así el reparto cuenta bien los
     # huecos) y se vigila en su propio hilo
     _spawn_watch(job, proc.pid, out_path, note)
+    return True
 
 
 def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
@@ -3869,6 +3902,9 @@ def _requeue_interrupted(conn, job, why, count=False):
                 out_path=None, interrupted=veces,
                 message=_T(f"se interrumpió {veces} veces seguidas ({why}): revísalo",
                            f"interrupted {veces} times in a row ({why}): check it"))
+        if (job.get("kind") or "") == "test":
+            _rm_file(job.get("test_src"))
+            _resume_test_pause(job.get("worker") or LOCAL_WORKER)
         return False
     _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
             started=None, claimed_at=None, out_path=None, pid=None,
@@ -3959,7 +3995,21 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         # prueba de conversión: mismas comprobaciones que una conversión real,
         # pero sobre el trozo de 30 s; sin avisos, sin muestras y sin escanear
         final = out_path if out_path and os.path.exists(out_path) else None
-        src = job.get("test_src") or job["path"]
+        src = job.get("test_src")
+        if not src:
+            # sin trozo no se toca nada de la biblioteca: se cierra como error
+            _update(conn, job["id"], status="error", finished=fin, progress=100.0,
+                    eta=0, paused_sec=pausado, out_path=out_path or out_base,
+                    message=(_T("prueba sin trozo de vídeo: no se ha tocado la biblioteca",
+                                "test has no video clip: the library was left untouched"))[:250],
+                    log="\n".join(log_lines[-25:]))
+            try:
+                os.remove(_cancel_flag(job["id"]))
+            except OSError:
+                pass
+            conn.close()
+            _resume_test_pause(job.get("worker") or LOCAL_WORKER)
+            return
         size = None
         if final:
             try:
@@ -4194,7 +4244,8 @@ def _elapsed(job):
 def _linea_ssim(valor):
     """Línea de calidad para el aviso, con aviso si baja del umbral."""
     try:
-        umbral = float(cfg.get("ssim_min") or 0.95)
+        raw_min = cfg.get("ssim_min")
+        umbral = 0.95 if raw_min is None else float(raw_min)
     except Exception:  # noqa: BLE001
         umbral = 0.95
     try:
@@ -4552,7 +4603,8 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
             skipped.append({"path": str(raw), "name": os.path.basename(str(raw)), "reason": "outside"})
             continue                       # fuera de la biblioteca (o con «..»)
         dup = conn.execute(
-            "SELECT status FROM jobs WHERE path = ? AND (status IN ('queued','running')"
+            "SELECT status FROM jobs WHERE path = ? AND ((status IN ('queued','running')"
+            "     AND COALESCE(kind, '') NOT IN ('bench', 'test'))"
             " OR (status = 'done' AND COALESCE(replaced, 0) = 0 AND preset_full = ?"
             "     AND COALESCE(kind, '') NOT IN ('bench', 'test')))"
             " ORDER BY CASE status WHEN 'done' THEN 1 ELSE 0 END LIMIT 1", (p, preset)
@@ -5221,9 +5273,13 @@ def cancel(job_id, _again=False):
     if row and row["status"] == "queued":
         hecho = _update_if(conn, job_id, "queued", status="canceled", finished=time.time(),
                            message="cancelado antes de empezar")
-        conn.close()
         if hecho:
+            clip = conn.execute("SELECT test_src FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            conn.close()
+            if clip and clip["test_src"]:
+                _rm_file(clip["test_src"])
             return True
+        conn.close()
         # justo acaba de arrancar (aquí o en un agente): se cancela como tal
         return False if _again else cancel(job_id, _again=True)
     conn.close()
@@ -5233,6 +5289,8 @@ def cancel(job_id, _again=False):
 def can_retry(job):
     """Fallido, cancelado o terminado «a revisar» (la verificación no salió
     bien: duración cortada, sin audio…) y sin sustituir."""
+    if (job.get("kind") or "") in ("bench", "test"):
+        return False                    # las pruebas se lanzan de nuevo, no se reintentan
     st = job.get("status")
     if st in ("error", "canceled"):
         return True
@@ -5428,7 +5486,7 @@ def prune_finished():
         # solo los que sustituyeron el original: el resto (errores, cancelados y
         # conversiones sin sustituir) se conservan siempre
         cur = conn.execute(
-            "DELETE FROM jobs WHERE replaced IS NOT NULL AND replaced != ''"
+            "DELETE FROM jobs WHERE COALESCE(replaced, 0) = 1"
             " AND COALESCE(replaced_at, finished, created, 0) < ?", (cut,))
         conn.commit()
         return cur.rowcount
@@ -5912,6 +5970,9 @@ def _prepare_replace(job_id):
     job = dict(row)
     if job["status"] != "done":
         return None, _T("el trabajo no está terminado", "the job is not finished")
+    if (job.get("kind") or "") in ("bench", "test"):
+        return None, _T("las pruebas no se sustituyen: sustituye la conversión completa",
+                        "tests are never replaced: replace the full conversion")
     if not job.get("verify_ok"):
         return None, _T("la verificación no pasó: revísalo antes de sustituir",
                         "verification did not pass: check it before replacing")
@@ -6727,6 +6788,19 @@ def performance():
         })
     return sorted(out, key=lambda x: (x["worker"] != "local", x["worker"],
                                       x["preset_full"], x["height"], x.get("src") or ""))
+
+
+def worker_owns(job_id, worker):
+    """True/False si el trabajo es de esa máquina; None si no existe el trabajo."""
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT COALESCE(worker, ?) AS w FROM jobs WHERE id = ?",
+                           (LOCAL_WORKER, job_id)).fetchone()
+        if not row:
+            return None
+        return row["w"] == worker
+    finally:
+        conn.close()
 
 
 def worker_progress(job_id, pct=None, fps=None, eta=None, message=None):

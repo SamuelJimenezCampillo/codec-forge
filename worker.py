@@ -144,6 +144,27 @@ def local_cmd(cmd):
 # el agente ejecuta lo que le manda el servidor: se comprueba antes de lanzarlo
 EXE_OK = ("HandBrakeCLI", "HandBrakeCLI.exe")
 RUTAS_OK = ("/media", "/output", "/data", "/tmp")
+SALIDA_ROOT = "/output"
+
+
+def check_out_path(path):
+    """La salida de un trabajo tiene que estar dentro de OUTPUT_ROOT."""
+    if not path or not isinstance(path, str):
+        raise ValueError("ruta de salida vacía")
+    if "\x00" in path or ".." in path.replace("\\", "/").split("/"):
+        raise ValueError("ruta de salida con '..': %r" % path)
+    norm = os.path.normpath(path)
+    if not (norm == SALIDA_ROOT or norm.startswith(SALIDA_ROOT + "/")):
+        raise ValueError("salida fuera de lo permitido: %r" % path)
+    return norm
+
+
+def _args_rama(arg):
+    """Valores que pueden ser una ruta: el argumento entero y, si es --opt=valor, el valor."""
+    vals = [arg]
+    if arg.startswith("-") and "=" in arg:
+        vals.append(arg.split("=", 1)[1])
+    return vals
 
 
 def check_cmd(cmd):
@@ -159,10 +180,19 @@ def check_cmd(cmd):
         raise ValueError("el comando no es HandBrakeCLI: %r" % (cmd[0],))
     for arg in cmd[1:]:
         arg = str(arg)
-        if arg.startswith("/") and not arg.startswith(RUTAS_OK):
-            raise ValueError("ruta fuera de lo permitido: %r" % arg)
-        if arg.startswith("/") and ".." in arg.split("/"):
-            raise ValueError("ruta con '..': %r" % arg)
+        for val in _args_rama(arg):
+            if not val:
+                continue
+            if val.startswith("/"):
+                if ".." in val.split("/"):
+                    raise ValueError("ruta con '..': %r" % val)
+                norm = os.path.normpath(val)
+                if not any(norm == r or norm.startswith(r + "/") for r in RUTAS_OK):
+                    raise ValueError("ruta fuera de lo permitido: %r" % val)
+            else:
+                partes = val.replace("\\", "/").split("/")
+                if ".." in partes:
+                    raise ValueError("ruta con '..': %r" % val)
     return True
 
 
@@ -273,7 +303,8 @@ def run_job(job):
         except OSError:
             pass
 
-    out_dir = os.path.dirname(job["out_path"])
+    salida = check_out_path(job.get("out_path"))
+    out_dir = os.path.dirname(salida)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     cmd = local_cmd(list(job.get("cmd") or []))
@@ -404,6 +435,7 @@ def run_job(job):
 
     if FILE_UID and job.get("out_path"):
         try:
+            check_out_path(job["out_path"])
             os.chown(job["out_path"], FILE_UID, FILE_GID)
             d = os.path.dirname(job["out_path"])
             for _ in range(6):
@@ -419,9 +451,11 @@ def run_job(job):
         # se para el contenedor: la salida a medias no sirve; el servidor lo
         # devuelve a la cola para hacerlo entero
         try:
-            if job.get("out_path") and os.path.exists(job["out_path"]):
-                os.remove(job["out_path"])
-        except OSError:
+            if job.get("out_path"):
+                check_out_path(job["out_path"])
+                if os.path.exists(job["out_path"]):
+                    os.remove(job["out_path"])
+        except (OSError, ValueError):
             pass
         try:
             post("/api/worker/%d/finish" % jid,

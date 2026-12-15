@@ -73,6 +73,19 @@ class TestComandoRecibido(unittest.TestCase):
             ["HandBrakeCLI", "-i", "/media/a/b.mkv", "-o", "/output/a/b.mkv",
              "--preset-import-file", "/data/presets.json", "-Z", "AV1 anime"]))
 
+    def test_rechaza_rutas_escondidas_en_opciones_o_relativas(self):
+        for malo in (["HandBrakeCLI", "--output=/etc/x", "-i", "/media/a.mkv"],
+                     ["HandBrakeCLI", "-o", "../../etc/x", "-i", "/media/a.mkv"],
+                     ["HandBrakeCLI", "--output=../x", "-i", "/media/a.mkv"]):
+            with self.assertRaises(ValueError):
+                worker.check_cmd(malo)
+
+    def test_la_salida_tiene_que_estar_en_output(self):
+        self.assertEqual(worker.check_out_path("/output/a/b.mkv"), "/output/a/b.mkv")
+        for malo in ("/etc/x", "", None, "/output/../etc/x", "output/a.mkv"):
+            with self.assertRaises(ValueError):
+                worker.check_out_path(malo)
+
 
 class TestToken(unittest.TestCase):
     def test_la_cabecera_lleva_el_token_si_esta_definido(self):

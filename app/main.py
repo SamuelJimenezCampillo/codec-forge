@@ -429,6 +429,13 @@ def worker_claim(req: WorkerReq):
 
 @app.post("/api/worker/{job_id}/progress")
 def worker_progress(job_id: int, req: WorkerProgress):
+    if not req.worker:
+        raise HTTPException(400, "falta el nombre de la máquina")
+    dueno = jobs.worker_owns(job_id, req.worker)
+    if dueno is None:
+        raise HTTPException(404, "no existe ese trabajo")
+    if not dueno:
+        raise HTTPException(403, "ese trabajo no es de esa máquina")
     jobs.touch_worker(req.worker)
     return jobs.worker_progress(job_id, req.pct, req.fps, req.eta, req.message)
 
@@ -447,12 +454,26 @@ class SsimIn(BaseModel):
 
 @app.post("/api/worker/{job_id}/ssim")
 def worker_ssim(job_id: int, body: SsimIn):
+    if not body.worker:
+        raise HTTPException(400, "falta el nombre de la máquina")
+    dueno = jobs.worker_owns(job_id, body.worker)
+    if dueno is None:
+        raise HTTPException(404, "no existe ese trabajo")
+    if not dueno:
+        raise HTTPException(403, "ese trabajo no es de esa máquina")
     jobs.save_ssim(job_id, body.ssim, (body.error or None))
     return {"ok": True}
 
 
 @app.post("/api/worker/{job_id}/finish")
 def worker_finish(job_id: int, req: WorkerFinish):
+    if not req.worker:
+        raise HTTPException(400, "falta el nombre de la máquina")
+    dueno = jobs.worker_owns(job_id, req.worker)
+    if dueno is None:
+        raise HTTPException(404, "no existe ese trabajo")
+    if not dueno:
+        raise HTTPException(403, "ese trabajo no es de esa máquina")
     jobs.touch_worker(req.worker)
     ok, err = jobs.worker_finish(job_id, req.rc, req.log, requeue=req.requeue)
     if not ok:
