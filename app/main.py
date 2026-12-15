@@ -762,7 +762,7 @@ def tune_cancel(tune_id: int):
 
 @app.post("/api/tests")
 def test_create(req: TestRequest):
-    """Pruebas de conversión: un trozo de 30 s de la mitad de cada vídeo."""
+    """Pruebas de conversión: tres fragmentos de 20 s repartidos por cada vídeo."""
     if not req.paths:
         raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
     try:

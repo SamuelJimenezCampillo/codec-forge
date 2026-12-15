@@ -29,7 +29,7 @@ sustitución del original y cálculo de ahorro.
   - [Crear un perfil sin salir de la app](#crear-un-perfil)
   - [Cambiar el CRF y la velocidad de un perfil](#cambiar-el-crf-y-la-velocidad-de-un-perfil)
 - [Verificación de cada conversión](#verificacion-de-cada-conversion)
-  - [Probar antes de convertir (trozo de 30 s)](#probar-conversion)
+  - [Probar antes de convertir (tres fragmentos de 20 s)](#probar-conversion)
   - [Afinar el RF de un perfil (SSIM objetivo)](#afinar-perfil)
 - [Sustituir el original (con tu aprobación)](#sustituir-el-original)
   - [Sustituir varios a la vez](#sustituir-varios-a-la-vez)
@@ -661,11 +661,12 @@ el mismo canal). En este servidor, si hay una conversión en curso el análisis
 queda en cola y se hace al terminar, en vez de rechazarse. Los agentes necesitan
 `ffmpeg` (ya va en `Dockerfile.worker`).
 
-### Probar antes de convertir (trozo de 30 s) <a id="probar-conversion"></a>
+### Probar antes de convertir (tres fragmentos de 20 s) <a id="probar-conversion"></a>
 
-En Biblioteca, el botón **Probar conversión** (al lado de Convertir) coge un
-trozo de 30 s de la **mitad** del vídeo (cortado sin recodificar con `ffmpeg`),
-lo convierte con el perfil y la máquina elegidos y le pasa las mismas
+En Biblioteca, el botón **Probar conversión** (al lado de Convertir) coge **tres
+fragmentos de 20 s** repartidos por el vídeo (inicio, centro y final; cortados
+sin recodificar con `ffmpeg` y unidos en un montaje de 60 s), lo convierte con
+el perfil y la máquina elegidos y le pasa las mismas
 comprobaciones que a una conversión real, incluido el SSIM. El resultado se
 guarda en `Convertidos/pruebas/` y aparece en la pestaña **Prueba**, al lado de
 Cola, con un reproductor para verlo y escucharlo.

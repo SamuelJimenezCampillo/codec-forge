@@ -36,7 +36,8 @@ KEEP_ORIGINALS = os.environ.get("KEEP_ORIGINALS", "1") == "1"
 # pruebas de conversión: trozo de la mitad del vídeo que se guarda en
 # OUTPUT_ROOT/pruebas (no entra en la cola ni toca la biblioteca)
 PRUEBAS_DIR = "pruebas"
-TEST_SECONDS = 30
+TEST_SECONDS = 20
+TEST_PARTS = 3
 
 
 def jf_url():
@@ -4554,12 +4555,66 @@ def _cut_test_clip(src, at, seconds, ext):
     return clip
 
 
-def start_test(paths, preset, worker=LOCAL_WORKER):
-    """Encola pruebas de conversión: un trozo de 30 s de la mitad de cada vídeo.
+def _test_fragments(dur):
+    """Elige los 3 fragmentos de 20 s repartidos por el vídeo (inicio, centro y final).
 
-    El trozo se corta ya (sin recodificar) en OUTPUT_ROOT/pruebas; el trabajo
-    que se encola es un HandBrake normal sobre ese trozo, con las mismas
-    comprobaciones que una conversión de verdad. No entra en la cola visible.
+    Devuelve (segundos_por_fragmento, [inicios...]). Si el vídeo dura menos de
+    60 s se reparte en tres trozos iguales sin solaparse.
+    """
+    dur = float(dur)
+    partes = TEST_PARTS
+    if dur <= TEST_SECONDS * partes:
+        largo = dur / partes
+        return largo, [i * largo for i in range(partes)]
+    largo = float(TEST_SECONDS)
+    inicios = []
+    for i in range(partes):
+        centro = (i + 0.5) * dur / partes
+        inicios.append(max(0.0, min(dur - largo, centro - largo / 2.0)))
+    return largo, inicios
+
+
+def _concat_test_clips(clips, ext):
+    """Une los trozos de una prueba en un solo vídeo (sin recodificar)."""
+    raiz = _pruebas_root()
+    out = os.path.join(raiz, f".fuente-{uuid.uuid4().hex[:10]}.mkv")
+    lista = os.path.join(raiz, f".concat-{uuid.uuid4().hex[:10]}.txt")
+    try:
+        with open(lista, "w", encoding="utf-8") as fh:
+            for c in clips:
+                fh.write("file '" + os.path.abspath(c).replace("'", "'\\''") + "'\n")
+        cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y", "-f", "concat", "-safe", "0",
+               "-i", lista, "-c", "copy", "-map_metadata", "-1", out]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        except FileNotFoundError as e:
+            raise ValueError(_T("falta ffmpeg para unir los trozos de prueba",
+                                "ffmpeg is needed to join the test clips")) from e
+        except subprocess.TimeoutExpired as e:
+            raise ValueError(_T("ffmpeg tardó demasiado en unir los trozos",
+                                "ffmpeg took too long to join the clips")) from e
+        if r.returncode != 0 or not os.path.isfile(out) or os.path.getsize(out) == 0:
+            lineas = [ln.strip() for ln in (r.stderr or "").splitlines() if ln.strip()]
+            detalle = lineas[-1][:160] if lineas else f"código {r.returncode}"
+            raise ValueError(_T("no se pudieron unir los trozos de prueba: ",
+                                "could not join the test clips: ") + detalle)
+        return out
+    except Exception:
+        _rm_file(out)
+        raise
+    finally:
+        _rm_file(lista)
+        for c in clips:
+            _rm_file(c)
+
+
+def start_test(paths, preset, worker=LOCAL_WORKER):
+    """Encola pruebas de conversión: 3 fragmentos de 20 s repartidos por el vídeo.
+
+    Los trozos se cortan ya (sin recodificar) y se unen en OUTPUT_ROOT/pruebas;
+    el trabajo que se encola es un HandBrake normal sobre ese montaje, con las
+    mismas comprobaciones que una conversión de verdad. No entra en la cola
+    visible.
     """
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
@@ -4599,13 +4654,14 @@ def start_test(paths, preset, worker=LOCAL_WORKER):
         if not dur or dur <= 0:
             skipped.append({"path": p, "name": os.path.basename(p), "reason": "probe"})
             continue
-        trozo = min(float(TEST_SECONDS), float(dur))
-        at = max(0.0, (float(dur) - trozo) / 2.0)
+        trozo, inicios = _test_fragments(dur)
+        at = inicios[0]
         src_ext = os.path.splitext(p)[1].lower()
         if src_ext not in (".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".webm"):
             src_ext = ".mkv"
         try:
-            clip = _cut_test_clip(p, at, trozo, src_ext)
+            trozos = [_cut_test_clip(p, st, trozo, src_ext) for st in inicios]
+            clip = _concat_test_clips(trozos, src_ext)
         except ValueError as e:
             skipped.append({"path": p, "name": os.path.basename(p), "reason": "cut",
                             "detail": str(e)})

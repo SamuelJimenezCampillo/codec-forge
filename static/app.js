@@ -78,9 +78,9 @@ const I18N = {
     "queue.empty": "No hay conversiones en la cola.",
     "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
     "lib.test": "Probar conversión",
-    "lib.test.title": "Convierte un trozo de 30 s de la mitad del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
+    "lib.test.title": "Convierte tres fragmentos de 20 s de distintas partes del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
     "tests.title": "Prueba de conversión",
-    "tests.subtitle": "Convierte un trozo de 30 s de la mitad del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
+    "tests.subtitle": "Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
     "tests.empty": "No hay pruebas.",
     "settings.title": "Ajustes",
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
@@ -117,9 +117,9 @@ const I18N = {
     "queue.empty": "The queue is empty.",
     "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
     "lib.test": "Try conversion",
-    "lib.test.title": "Converts a 30 s chunk from the middle of the video and checks it like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
+    "lib.test.title": "Converts three 20 s clips from different parts of the video and checks them like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
     "tests.title": "Conversion test",
-    "tests.subtitle": "Converts a 30 s chunk from the middle of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
+    "tests.subtitle": "Converts three 20 s clips from different parts of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
     "tests.empty": "No tests yet.",
     "settings.title": "Settings",
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
@@ -989,8 +989,8 @@ $("#testconv").addEventListener("click", async () => {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad"); return; }
     const sk = d.skipped || [];
-    let msg = L(`${d.created} prueba(s) en marcha: un trozo de 30 s de la mitad del vídeo`,
-               `${d.created} test(s) running: a 30 s chunk from the middle of the video`);
+    let msg = L(`${d.created} prueba(s) en marcha: tres fragmentos de 20 s del vídeo`,
+               `${d.created} test(s) running: three 20 s clips from the video`);
     const por = {};
     sk.forEach((s) => { por[s.reason] = (por[s.reason] || 0) + 1; });
     if (por.outside) msg += L(` · ${por.outside} fuera de la biblioteca`, ` · ${por.outside} outside the library`);
