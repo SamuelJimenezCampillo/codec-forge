@@ -3066,7 +3066,6 @@ def _simulated_tracks(prev, dref):
     diga el perfil. Se reconstruyen desde `preview_tracks` para que la prueba
     las enseñe y compruebe como pistas «original» o «convertida».
     """
-    a_src = _astreams(dref)
     s_src = [s for s in dref.get("streams", []) if s.get("codec_type") == "subtitle"]
     audio, subs = [], []
     for t in (prev or {}).get("audio_out") or []:
@@ -4849,10 +4848,15 @@ def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=Non
             continue
         conn = db.connect()
         try:
-            dup = conn.execute(
-                "SELECT status FROM jobs WHERE path = ? AND kind = 'test'"
-                " AND status IN ('queued', 'running') AND preset_full = ?",
-                (p, preset)).fetchone()
+            # La prueba de validación del afinado no debe quedarse esperando a
+            # una prueba manual del mismo vídeo/perfil: forma parte del afinado.
+            if verify_tune:
+                dup = None
+            else:
+                dup = conn.execute(
+                    "SELECT status FROM jobs WHERE path = ? AND kind = 'test'"
+                    " AND status IN ('queued', 'running') AND preset_full = ?",
+                    (p, preset)).fetchone()
             fila = conn.execute("SELECT name, size, duration FROM files WHERE path = ?",
                                 (p,)).fetchone()
         finally:
@@ -5487,7 +5491,9 @@ def _tune_start_verify(tune_id):
                        + f"{type(e).__name__}: {e}")
             return
         if not creados:
-            print(f"[tune {tune_id}] prueba independiente no lanzada: {skipped}", flush=True)
+            _tune_fail(tune_id, _T("no se pudo lanzar la prueba independiente: ",
+                                   "could not launch the independent test: ")
+                       + str(skipped)[:160])
             return
         jid = creados[0]
         conn = db.connect()

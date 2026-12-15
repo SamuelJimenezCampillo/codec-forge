@@ -3952,6 +3952,40 @@ class TestRevision150(Base):
                                           {"quality": 35, "ssim": 0.988},
                                           {"quality": 37, "ssim": 0.97}], 0.985, 0.003, 0, 63), 36.0)
 
+    def test_afinar_lanza_su_prueba_aunque_haya_otra_prueba_en_cola(self):
+        from unittest.mock import patch
+        lib = jobs.LIBRARY_ROOT
+        video = self.write(os.path.join(lib, "Peliculas", "peli-verif.mkv"), b"V" * 10)
+
+        def fake_cut(src, at, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           f"clip-{at:.1f}{ext}"), b"C" * 10)
+
+        def fake_montage(path, inicios, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           ".fuente-montaje.mkv"), b"M" * 10)
+
+        with patch.object(jobs, "_cut_test_clip", side_effect=fake_cut), \
+                patch.object(jobs, "_cut_test_montage", side_effect=fake_montage), \
+                patch.object(jobs, "_probe_duration", return_value=600.0), \
+                patch.object(jobs, "start_worker", lambda: None):
+            t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005)
+            # una prueba manual del mismo vídeo y perfil ya está en cola
+            jobs.start_test([video], "AV1 Prueba", "local")
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.98 WHERE tune_id=? AND tune_iter=1",
+                         (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_advance(t["id"])
+            conn = jobs.db.connect()
+            tune = dict(conn.execute("SELECT * FROM tunes WHERE id=?", (t["id"],)).fetchone())
+            ver = conn.execute("SELECT id FROM jobs WHERE verify_tune = ?", (t["id"],)).fetchone()
+            conn.close()
+        self.assertEqual(tune["status"], "running")
+        self.assertIsNotNone(tune["verify_job"])
+        self.assertIsNotNone(ver)
+
     def test_afinar_no_pisa_una_cancelacion(self):
         from unittest.mock import patch
         lib = jobs.LIBRARY_ROOT
