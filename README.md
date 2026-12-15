@@ -714,8 +714,8 @@ calcula la media del SSIM.
   guarda ese RF en el perfil si esa prueba también queda dentro; si no, sigue
   afinando. Si el perfil es de sistema, HandBrake lo guarda como copia en
   *Importados* con «(editado)», igual que Editar.
-- Si no converge (o la prueba independiente no confirma y ya no hay más RF que
-  probar), guarda el RF cuya media quedó más cerca e indica el SSIM obtenido.
+- Si no converge, o la prueba independiente no confirma y ya no hay más RF que
+  probar, **no cambia el perfil** y muestra el SSIM obtenido.
 - Usa exactamente la cola y las pausas de **Probar conversión**: es un trabajo
   de prueba más por máquina; si hay una prueba o un afinado en marcha, lo
   demás espera. Los fragmentos temporales se borran al terminar.
@@ -1276,7 +1276,7 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **443 pruebas**. La CI las pasa sin root y sin
+chat ajeno). Ahora mismo son **444 pruebas**. La CI las pasa sin root y sin
 `/data`: todo lo que escriben va a una carpeta temporal.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación

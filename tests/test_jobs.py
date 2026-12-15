@@ -4236,6 +4236,21 @@ class TestRevision150(Base):
         self.assertFalse(os.path.exists(montaje))
         self.assertTrue(all(not os.path.exists(c) for c in clips))
 
+    def test_corte_afinado_webm_usa_contenedor_mkv(self):
+        from unittest.mock import patch
+        src = self.write(os.path.join(jobs.LIBRARY_ROOT, "Peliculas", "webm.webm"), b"V" * 10)
+
+        def fake_run(cmd, **kw):
+            self.write(cmd[-1], b"C" * 10)
+            return mock.Mock(returncode=0, stderr="")
+
+        with patch.object(jobs, "_probe", return_value={
+                "streams": [{"codec_type": "video", "pix_fmt": "yuv420p"}]}), \
+                patch.object(jobs.subprocess, "run", side_effect=fake_run):
+            clip = jobs._cut_test_clip(src, 0.0, 10.0, ".webm")
+        self.assertTrue(clip.endswith(".mkv"))
+        self.assertTrue(os.path.isfile(clip))
+
     def test_pistas_simuladas_no_son_tautologicas(self):
         from unittest.mock import patch
         base = os.path.join(jobs.OUTPUT_ROOT, "pruebas", "sim")

@@ -10,7 +10,8 @@ conversión con tres fragmentos repartidos y reproductor para la cola.
   Mide tres fragmentos de 10 s en huecos distintos de los de la prueba, ajusta
   el RF con saltos y bisección (hasta 12 iteraciones) y, antes de guardarlo,
   lanza una prueba independiente de 3×20 s en otros puntos. Solo guarda el RF
-  si esa prueba confirma el objetivo; si no, sigue afinando. Ventana inmediata
+  si esa prueba confirma el objetivo; si no, sigue afinando y, si se agotan los
+  RF, deja el perfil sin tocar. Ventana inmediata
   con el progreso de cada fragmento y tooltip con el SSIM de cada iteración;
   evita sesiones duplicadas, se puede cancelar y limpia sus trozos.
 - **Pruebas de conversión**: tres fragmentos de 20 s (inicio, centro y final)
@@ -29,7 +30,8 @@ conversión con tres fragmentos repartidos y reproductor para la cola.
   del mismo vídeo y perfil en cola; los errores al lanzarla cierran la sesión
   en vez de dejarla esperando; cancelar o reiniciar durante la preparación ya no
   deja sesiones colgadas ni trozos temporales; la prueba comprueba las pistas
-  simuladas contra las del original. 443 pruebas.
+  simuladas contra las del original y el corte de los fragmentos funciona en
+  fuentes WebM. 444 pruebas.
 
 ## 1.5.0 — 2026-12-15
 

@@ -3474,7 +3474,7 @@ def save_ssim(job_id, value, error=None):
         conn.commit()
     finally:
         conn.close()
-    if fila and (fila["kind"] or "") == "test":
+    if fila and (fila["kind"] or "") == "test" and not fila["tune_id"]:
         _rm_file(fila["test_src"])     # el trozo solo hacía falta para medir el SSIM
     # el aviso de fin ya enviado: se edita para que lleve la calidad al final
     if value is not None and not error and fila and fila["tg_msg_id"]:
@@ -4714,9 +4714,13 @@ def _cut_test_clip(src, at, seconds, ext):
     fotogramas al codificarlo. Eso desalineaba la comparación y el SSIM salía
     igual de bajo aunque se bajara mucho el RF. Recodificar el trozo en
     sin pérdida (libx264 qp 0) apenas cuesta unos segundos y lo deja limpio.
+
+    El trozo temporario va siempre en MKV: libx264 y FFV1 no caben en WebM
+    (ni en otros contenedores que no los admiten), y el nombre solo lo usa
+    HandBrake como fuente; la extensión final la decide el perfil.
     """
     os.makedirs(_pruebas_root(), exist_ok=True)
-    clip = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}{ext}")
+    clip = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}.mkv")
     try:
         v = _vstream(_probe(src)) or {}
     except Exception:  # noqa: BLE001
@@ -5581,7 +5585,7 @@ def _tune_verify_finish(job_id):
             # para el mismo RF: así la bisección no ve dos valores del mismo punto.
             entrada = None
             for h in reversed(history):
-                if abs(float(h.get("quality", -999)) - q) < 1e-6 and not h.get("verify"):
+                if abs(float(h.get("quality", -999)) - q) < 1e-6 and not h.get("verified"):
                     entrada = h
                     break
             if entrada is not None:
