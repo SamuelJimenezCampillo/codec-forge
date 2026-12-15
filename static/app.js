@@ -29,6 +29,7 @@ const state = {
   // resumen de cada trabajo seleccionado (estado, si tiene salida…), esté
   // cargado en la lista o no: con «Seleccionar todo» pueden ser miles
   jobInfo: new Map(),
+  tests: [],         // pruebas de conversión de la pestaña Prueba
   jobFilter: localStorage.getItem("jobFilter") || "",   // filtro de la cola por estado
   // la cola se pide por páginas: se carga más al llegar al final (scroll infinito)
   jobLimit: 200,
@@ -55,7 +56,7 @@ window.fetch = async (url, opts) => {
 const I18N = {
   es: {
     "title": "Codec Forge · Biblioteca",
-    "tab.library": "Biblioteca", "tab.pending": "Pendientes", "tab.queue": "Cola", "tab.settings": "Ajustes",
+    "tab.library": "Biblioteca", "tab.pending": "Pendientes", "tab.queue": "Cola", "tab.tests": "Prueba", "tab.settings": "Ajustes",
     "search": "Buscar por nombre…",
     "recursive": "Ficheros de subcarpetas",
     "recursive.title": "Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.",
@@ -73,6 +74,11 @@ const I18N = {
     "queue.selectall": "Seleccionar todo", "queue.selectall.title": "Marcar o desmarcar todos los trabajos de la lista",
     "queue.empty": "No hay conversiones en la cola.",
     "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
+    "lib.test": "Probar conversión",
+    "lib.test.title": "Convierte un trozo de 30 s de la mitad del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
+    "tests.title": "Prueba de conversión",
+    "tests.subtitle": "Convierte un trozo de 30 s de la mitad del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
+    "tests.empty": "No hay pruebas.",
     "settings.title": "Ajustes",
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
     "settings.save": "Guardar",
@@ -89,7 +95,7 @@ const I18N = {
   },
   en: {
     "title": "Codec Forge · Library",
-    "tab.library": "Library", "tab.pending": "Pending", "tab.queue": "Queue", "tab.settings": "Settings",
+    "tab.library": "Library", "tab.pending": "Pending", "tab.queue": "Queue", "tab.tests": "Test", "tab.settings": "Settings",
     "search": "Search by name…",
     "recursive": "Files in subfolders",
     "recursive.title": "Also lists the files inside subfolders, not just this folder’s. The folders are still there to go into.",
@@ -107,6 +113,11 @@ const I18N = {
     "queue.selectall": "Select all", "queue.selectall.title": "Check or uncheck every job in the list",
     "queue.empty": "The queue is empty.",
     "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
+    "lib.test": "Try conversion",
+    "lib.test.title": "Converts a 30 s chunk from the middle of the video and checks it like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
+    "tests.title": "Conversion test",
+    "tests.subtitle": "Converts a 30 s chunk from the middle of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
+    "tests.empty": "No tests yet.",
     "settings.title": "Settings",
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
     "settings.save": "Save",
@@ -479,6 +490,8 @@ function renderSelbar() {
   bar.hidden = !inLib;
   document.body.style.paddingBottom = inLib ? "70px" : "";
   $("#convert").disabled = n === 0;
+  const tb = $("#testconv");
+  if (tb) tb.disabled = n === 0;
   $("#clearsel").disabled = n === 0;
   if (n === 0) {
     $("#selcount").textContent = L("Ningún fichero seleccionado", "No files selected");
@@ -775,6 +788,217 @@ $("#convert").addEventListener("click", async () => {
   }
 });
 
+
+/* ---------------- prueba de conversión ---------------- */
+function fmtMinSeg(s) {
+  s = Math.max(0, Math.round(Number(s) || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}`
+           : `${m}:${String(ss).padStart(2, "0")}`;
+}
+
+function testSig(t) {
+  return JSON.stringify([t.status, t.verify_ok, t.ssim, t.ssim_requested, t.verify,
+    t.out_path, t.out_size, t.message, t.finished, t.preset_full, t.worker,
+    t.test_at, t.duration, t.video]);
+}
+
+function testChecksHtml(prueba) {
+  let checks = [];
+  try { checks = prueba.verify ? JSON.parse(prueba.verify) : []; } catch (e) { checks = []; }
+  const okAll = prueba.verify_ok === 1;
+  const passed = checks.filter((c) => c.ok).length;
+  const ssim = prueba.ssim != null
+    ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
+        "Similitud entre el trozo original y el convertido, de 0 a 1: no es un porcentaje. Por encima de 0,98 no se nota; entre 0,95 y 0,98 la pérdida es fina; por debajo de 0,95 conviene revisar el perfil.",
+        "Similarity between the original chunk and the converted one, 0 to 1: not a percentage. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile."))}">SSIM ${Number(prueba.ssim).toFixed(4)}</span>`
+    : (prueba.ssim_requested ? `<span class="tag">${L("calidad: analizando…", "quality: analysing…")}</span>` : "");
+  const rows = checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
+      <span class="cico">${c.ok ? "✓" : "✗"}</span>
+      <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
+      <small>${esc(tdetail(c.detail || ""))}</small></div>`).join("");
+  return `<div class="verify ${okAll ? "ok" : "warn"}">
+      <span class="vbtn" style="cursor:default">${okAll ? L("✓ verificado", "✓ verified") : L("⚠ revisar", "⚠ check")} ${checks.length ? `(${passed}/${checks.length})` : ""}</span>
+      ${ssim}
+    </div>
+    <div class="checks">${rows}</div>`;
+}
+
+function testCardHtml(t) {
+  const maq = (t.worker || "local") === "local" ? L("este servidor", "this server") : esc(t.worker);
+  const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
+  const activo = t.status === "queued" || t.status === "running";
+  const barPct = t.status === "done" ? 100 : pct;
+  const pctTxt = t.status === "running"
+    ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "")
+    : "";
+  const msg = t.message ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(t.message))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
+  const video = (t.status === "done" && t.video && t.out_path)
+    ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${t.id}/video"></video>
+       <div class="dim small">${L("Guardado en", "Saved in")}: <code>${esc(t.out_path)}</code></div>`
+    : "";
+  const checks = t.status === "done" ? testChecksHtml(t) : "";
+  const buttons = [
+    (t.status === "done")
+      ? `<button class="btn tiny" data-tact="full" data-id="${t.id}">${L("Convertir completamente", "Convert full video")}</button>` : "",
+    activo ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
+    !activo ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
+  ].filter(Boolean).join(" ");
+  return `<div class="job testcard ${t.status}" data-id="${t.id}">
+    <div class="jobtop">
+      <div class="jobname" title="${esc(t.path || t.name)}">${esc(t.name)}</div>
+      <span class="st ${t.status}">${statusLabel(t.status)}</span>
+    </div>
+    <div class="jobmeta dim small">${esc(t.preset_full || t.preset || "")} · 🖥 ${maq} · ${L("del minuto", "from minute")} ${fmtMinSeg(t.test_at)} · ${Math.round(t.duration || 30)} s · ${fmtDate(t.created)}</div>
+    <div class="bar"><div class="bar-fill" data-testbar style="width:${barPct}%"></div></div>
+    <div class="jobmeta dim small" data-testpct>${pctTxt}</div>
+    ${msg}
+    ${checks}
+    ${video}
+    <div class="jobactions">${buttons}</div>
+  </div>`;
+}
+
+// Repinta sin destruir lo que no ha cambiado: el <video> en marcha no se
+// recarga cada vez que el sondeo actualiza el progreso.
+function renderTests(list) {
+  const box = $("#tests");
+  if (!box) return;
+  const empty = $("#testsempty");
+  if (empty) empty.hidden = list.length > 0;
+  const existentes = new Map([...box.children].map((el) => [String(el.dataset.id), el]));
+  const keep = new Set();
+  for (const t of list) {
+    const id = String(t.id);
+    const sig = testSig(t);
+    let el = existentes.get(id);
+    if (el && el.dataset.sig === sig) {
+      keep.add(el);
+      const bar = el.querySelector("[data-testbar]");
+      if (bar) bar.style.width = (t.status === "done" ? 100 : Math.max(0, Math.min(100, Number(t.progress) || 0))) + "%";
+      const pctEl = el.querySelector("[data-testpct]");
+      if (pctEl) {
+        const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
+        pctEl.textContent = t.status === "running"
+          ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "") : "";
+      }
+      const msgEl = el.querySelector("[data-testmsg]");
+      if (msgEl) msgEl.innerHTML = t.message ? `<span>${esc(tmsg(t.message))}</span>` : "";
+      box.appendChild(el);
+      continue;
+    }
+    const d = document.createElement("div");
+    d.innerHTML = testCardHtml(t);
+    el = d.firstElementChild;
+    el.dataset.sig = sig;
+    el.dataset.id = id;
+    keep.add(el);
+    box.appendChild(el);
+  }
+  for (const el of [...box.children]) if (!keep.has(el)) el.remove();
+}
+
+async function pollTests() {
+  const seq = (pollTests._seq = (pollTests._seq || 0) + 1);
+  clearTimeout(pollTests._t);
+  if (state.view !== "tests") return;
+  let activo = false;
+  try {
+    const r = await fetch("/api/tests");
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    if (seq !== pollTests._seq) return;
+    state.tests = d.tests || [];
+    renderTests(state.tests);
+    activo = state.tests.some((t) => t.status === "queued" || t.status === "running");
+  } catch (e) {
+    // red caída o servidor reiniciándose: se reintenta sin perder la vista
+  }
+  if (seq !== pollTests._seq) return;
+  clearTimeout(pollTests._t);
+  pollTests._t = setTimeout(pollTests, activo ? 1500 : 15000);
+}
+
+$("#testconv").addEventListener("click", async () => {
+  const paths = [...state.selected];
+  if (!paths.length) return;
+  if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
+  const btn = $("#testconv");
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/tests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad"); return; }
+    const sk = d.skipped || [];
+    let msg = L(`${d.created} prueba(s) en marcha: un trozo de 30 s de la mitad del vídeo`,
+               `${d.created} test(s) running: a 30 s chunk from the middle of the video`);
+    const por = {};
+    sk.forEach((s) => { por[s.reason] = (por[s.reason] || 0) + 1; });
+    if (por.outside) msg += L(` · ${por.outside} fuera de la biblioteca`, ` · ${por.outside} outside the library`);
+    if (por.queued) msg += L(` · ${por.queued} ya tienen una prueba en marcha`, ` · ${por.queued} already have a test running`);
+    if (por.missing) msg += L(` · ${por.missing} no existen`, ` · ${por.missing} do not exist`);
+    if (por.probe) msg += L(` · ${por.probe} sin duración legible`, ` · ${por.probe} with unreadable duration`);
+    if (por.cut) {
+      msg += L(` · ${por.cut} no se pudieron cortar`, ` · ${por.cut} could not be cut`);
+      if (!d.created && sk.length === 1 && sk[0].detail) msg += `: ${sk[0].detail}`;
+    }
+    toast(msg, d.created ? "ok" : "bad", sk.length ? 9000 : 5000);
+    if (d.created) {
+      state.selected.clear();
+      state.selSizes.clear();
+      state.allSelView = "";
+      markRows(false);
+      syncSelectAll();
+      setView("tests");
+    }
+  } finally {
+    renderSelbar();
+  }
+});
+
+$("#tests").addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("button[data-tact]");
+  if (!b) return;
+  const id = b.dataset.id, act = b.dataset.tact;
+  const t = (state.tests || []).find((x) => String(x.id) === String(id));
+  if (act === "cancel") {
+    b.disabled = true;
+    const r = await fetch(`/api/jobs/${id}/cancel`, { method: "POST" });
+    if (!r.ok) toast(L("No se pudo cancelar la prueba", "Could not cancel the test"), "bad");
+    pollTests();
+    return;
+  }
+  if (act === "del") {
+    const donde = t && t.out_path ? `\n\n${t.out_path}` : "";
+    if (!confirm(L(`¿Borrar la prueba y su vídeo?${donde}`, `Delete the test and its video?${donde}`))) return;
+    b.disabled = true;
+    const r = await fetch(`/api/tests/${id}`, { method: "DELETE" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { b.disabled = false; toast(d.detail || L("No se pudo borrar la prueba", "Could not delete the test"), "bad"); return; }
+    toast(L("Prueba borrada", "Test deleted"), "ok");
+    pollTests();
+    return;
+  }
+  if (act === "full") {
+    if (!t) return;
+    const maq = (t.worker || "local") === "local" ? L("este servidor", "this server") : t.worker;
+    if (!confirm(L(`¿Encolar la conversión completa de «${t.name}» con el perfil «${t.preset_full}» en ${maq}?\n\nSe borrará la prueba.`,
+                   `Queue the full conversion of “${t.name}” with profile “${t.preset_full}” on ${maq}?\n\nThe test will be deleted.`))) return;
+    b.disabled = true;
+    const r = await fetch(`/api/tests/${id}/full`, { method: "POST" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { b.disabled = false; toast(d.detail || L("No se pudo encolar la conversión", "Could not queue the conversion"), "bad"); return; }
+    if (d.warning) toast(d.warning, "bad", 9000);
+    else toast(L("Conversión completa encolada", "Full conversion queued"), "ok");
+    await pollJobs();
+    setView("queue");
+  }
+});
+
 /* ---------------- cola ---------------- */
 const STATUS_LABEL = {
   es: { queued: "en cola", running: "convirtiendo", done: "terminado", error: "error", canceled: "cancelado" },
@@ -798,6 +1022,8 @@ if (window.ResizeObserver) {
 // los mensajes de estado los escribe el servidor en español; aquí se traducen
 const MSGS = [
   [/^completado y verificado(.*)$/i, (m, rest) => `completed and verified${tmsg(rest)}`],
+  [/^ \(prueba\)$/i, () => " (test)"],
+  [/^prueba sin salida$/i, () => "test produced no output"],
   [/^completado, revisar(.*)$/i, (m, rest) => `completed, needs review${tmsg(rest)}`],
   [/^arrancando HandBrakeCLI$/i, () => "starting HandBrakeCLI"],
   [/^cancelado por el usuario$/i, () => "cancelled by the user"],
@@ -1982,15 +2208,18 @@ function setView(v) {
   $("#view-lib").hidden = v !== "lib";
   $("#view-queue").hidden = v !== "queue";
   $("#view-pending").hidden = v !== "pending";
+  $("#view-tests").hidden = v !== "tests";
   $("#view-settings").hidden = v !== "settings";
   $("#tab-lib").classList.toggle("on", v === "lib");
   $("#tab-queue").classList.toggle("on", v === "queue");
   $("#tab-pending").classList.toggle("on", v === "pending");
+  $("#tab-tests").classList.toggle("on", v === "tests");
   $("#tab-settings").classList.toggle("on", v === "settings");
   $("#search").style.display = v === "lib" ? "" : "none";
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
   $("#reclabel").style.display = v === "lib" ? "flex" : "none";
   if (v === "queue") pollJobs();
+  if (v === "tests") pollTests();
   if (v === "pending") { updateScopeLabels(); loadPending(); }
   if (v === "settings") renderSettings();
   renderSelbar();
@@ -1999,6 +2228,7 @@ function setView(v) {
 }
 $("#tab-lib").addEventListener("click", () => setView("lib"));
 $("#tab-queue").addEventListener("click", () => setView("queue"));
+$("#tab-tests").addEventListener("click", () => setView("tests"));
 $("#tab-pending").addEventListener("click", () => setView("pending"));
 $("#tab-settings").addEventListener("click", () => setView("settings"));
 
@@ -3674,6 +3904,7 @@ $("#presetsclear").addEventListener("click", async () => {
   pollScan();
   pollJobs();
   if (p.get("v") === "queue") setView("queue");
+  else if (p.get("v") === "tests") setView("tests");
   else if (p.get("v") === "pending") setView("pending");
 })();
 

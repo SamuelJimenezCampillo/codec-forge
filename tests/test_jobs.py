@@ -3292,5 +3292,198 @@ class TestVisionadoAlSustituir(Base):
 
 
 
+
+class TestPruebaConversion(Base):
+    """Prueba de conversión: trozo de 30 s de la mitad, mismas comprobaciones."""
+
+    def close(self, job_id, **kw):
+        job = self.job(job_id)
+        args = dict(rc=0, out_path=job.get("out_path"), note="", log_lines=["linea"],
+                    canceled=False, jf_interrupt=False, pausado=0.0)
+        args.update(kw)
+        conn = jobs.db.connect()
+        jobs._close_job(conn, job, args["rc"], args["out_path"], args["note"],
+                        args["log_lines"], args["canceled"], args["jf_interrupt"],
+                        args["pausado"])
+
+    def test_encola_prueba_con_trozo_de_la_mitad(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "peli.mkv"), b"O" * 100)
+        otro = self.add_job("otra.mkv")          # en cola normal, delante
+        clip_hecho = {}
+
+        def corta(path, at, seconds, ext):
+            clip_hecho.update(path=path, at=at, seconds=seconds, ext=ext)
+            return self.write(os.path.join(OUT, "pruebas", ".fuente-prueba.mkv"), b"S" * 20)
+
+        with mock.patch.object(jobs, "_probe_duration", side_effect=[3600.0, 30.0]), \
+                mock.patch.object(jobs, "_cut_test_clip", side_effect=corta):
+            ids, skipped = jobs.start_test([src], "AV1 Prueba", "local")
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(ids), 1)
+        j = self.job(ids[0])
+        self.assertEqual(j["kind"], "test")
+        self.assertEqual(j["status"], "queued")
+        self.assertEqual(j["test_at"], 1785.0)            # (3600 - 30) / 2
+        self.assertEqual(clip_hecho["at"], 1785.0)
+        self.assertEqual(clip_hecho["seconds"], 30.0)
+        self.assertTrue(j["test_src"].startswith(os.path.join(OUT, "pruebas")))
+        self.assertIsNone(j["out_path"])
+        self.assertEqual(j["duration"], 30.0)
+        self.assertEqual(j["size"], 20)
+        # la prueba pasa delante de lo que ya estaba en cola, pero no sale en la cola
+        self.assertEqual(jobs._next_queued(self.conn)["id"], ids[0])
+        self.assertNotEqual(jobs._next_queued(self.conn)["id"], otro)
+        self.assertNotIn(ids[0], [x["id"] for x in jobs.list_jobs(50)])
+        self.assertEqual(jobs.job_counts()[""], 1)
+        self.assertEqual(len(jobs.list_tests()), 1)
+
+    def test_corta_solo_trozo_de_la_mitad(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "corta.mkv"), b"O" * 100)
+        hecho = {}
+
+        def corta(path, at, seconds, ext):
+            hecho.update(at=at, seconds=seconds)
+            return self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 10)
+
+        with mock.patch.object(jobs, "_probe_duration", side_effect=[40.0, 30.0]), \
+                mock.patch.object(jobs, "_cut_test_clip", side_effect=corta):
+            ids, _ = jobs.start_test([src], "AV1 Prueba", "local")
+        self.assertEqual(hecho["seconds"], 30.0)      # no más de lo que dura
+        self.assertEqual(hecho["at"], 5.0)            # (40 - 30) / 2
+        self.assertEqual(self.job(ids[0])["test_at"], 5.0)
+
+    def test_build_cmd_codifica_el_trozo_y_guarda_en_pruebas(self):
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-abc.mkv"), b"S" * 10)
+        jid = self.add_job("Peli.mkv", kind="test", test_src=clip, preset_full="AV1 Prueba",
+                           status="queued")
+        job = self.job(jid)
+        with mock.patch.object(jobs, "_audio_plan", return_value=(["-a", "none"], "")):
+            cmd, out, _note = jobs._build_cmd(job)
+        self.assertEqual(cmd[cmd.index("-i") + 1], clip)
+        self.assertEqual(out, os.path.join(OUT, "pruebas", "Peli - prueba.mkv"))
+        self.assertEqual(cmd[cmd.index("-o") + 1], out)
+        # una conversión normal no cambia
+        jid2 = self.add_job("Peli.mkv", status="queued", preset_full="AV1 Prueba")
+        with mock.patch.object(jobs, "_audio_plan", return_value=(["-a", "none"], "")):
+            cmd2, out2, _ = jobs._build_cmd(self.job(jid2))
+        self.assertEqual(cmd2[cmd2.index("-i") + 1], self.job(jid2)["path"])
+        self.assertEqual(out2, os.path.join(OUT, "Peliculas", "Peli.mkv"))
+
+    def test_cierre_verifica_contra_el_trozo_y_calcula_ssim(self):
+        out = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("Peli.mkv", status="running", kind="test", test_src=clip,
+                           out_path=out, out_size=7, duration=30.0, size=30,
+                           preset_full="AV1 Prueba")
+        checks = [{"label": "códec", "ok": True}]
+        with mock.patch.object(jobs, "verify_output", return_value=checks) as ver, \
+                mock.patch.object(jobs, "compute_ssim", return_value=0.9876) as cs, \
+                mock.patch.object(jobs, "notify_event") as ne, \
+                mock.patch.object(jobs, "_notify_done_msg") as nd, \
+                mock.patch.object(jobs, "_record_stat") as rs, \
+                mock.patch.object(jobs.scanner, "scan") as sc:
+            self.close(jid)
+        self.assertEqual(ver.call_args.args[0], clip)     # compara con el trozo
+        self.assertEqual(ver.call_args.args[1], out)
+        self.assertEqual(cs.call_args.args, (clip, out))
+        job = self.job(jid)
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["verify_ok"], 1)
+        self.assertEqual(job["out_size"], 7)
+        self.assertAlmostEqual(job["ssim"], 0.9876)
+        self.assertIn("prueba", job["message"])
+        self.assertTrue(os.path.exists(out))
+        self.assertFalse(os.path.exists(clip))            # el trozo ya no hace falta
+        self.assertFalse(ne.called)
+        self.assertFalse(nd.called)
+        self.assertFalse(rs.called)
+        self.assertFalse(sc.called)
+
+    def test_prueba_remota_pide_ssim_y_conserva_el_trozo_hasta_medir(self):
+        out = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("Peli.mkv", status="running", kind="test", test_src=clip,
+                           out_path=out, out_size=7, duration=30.0, size=30,
+                           worker="pcsamuel", preset_full="AV1 Prueba")
+        with mock.patch.object(jobs, "verify_output",
+                               return_value=[{"label": "códec", "ok": True}]), \
+                mock.patch.object(jobs, "compute_ssim") as cs:
+            self.close(jid)
+        self.assertFalse(cs.called)
+        job = self.job(jid)
+        self.assertEqual(job["ssim_requested"], 1)
+        self.assertIsNone(job["ssim"])
+        self.assertTrue(os.path.exists(clip))
+        tareas = jobs.pending_ssim("pcsamuel")
+        self.assertEqual(tareas[0]["path"], clip)          # el agente mide el trozo
+        jobs.save_ssim(jid, 0.975)
+        self.assertAlmostEqual(self.job(jid)["ssim"], 0.975)
+        self.assertFalse(os.path.exists(clip))             # al medir se borra el trozo
+
+    def test_prueba_con_error_borra_el_trozo_y_no_avisa(self):
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("Peli.mkv", status="running", kind="test", test_src=clip,
+                           duration=30.0, size=30, preset_full="AV1 Prueba")
+        with mock.patch.object(jobs, "notify_event") as ne:
+            self.close(jid, rc=1, out_path=None)
+        job = self.job(jid)
+        self.assertEqual(job["status"], "error")
+        self.assertFalse(os.path.exists(clip))
+        self.assertFalse(ne.called)
+
+    def test_borrar_prueba_quita_video_trozo_y_fila(self):
+        out = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("Peli.mkv", status="done", kind="test", test_src=clip,
+                           out_path=out, out_size=7, verify_ok=1)
+        ok, borrados, err = jobs.delete_test(jid)
+        self.assertTrue(ok, err)
+        self.assertFalse(os.path.exists(out))
+        self.assertFalse(os.path.exists(clip))
+        self.assertIsNone(self.job(jid))
+        self.assertFalse(os.path.exists(os.path.join(OUT, "pruebas")))
+
+    def test_borrar_prueba_en_marcha_no_la_toca(self):
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("Peli.mkv", status="running", kind="test", test_src=clip)
+        ok, _b, err = jobs.delete_test(jid)
+        self.assertFalse(ok)
+        self.assertIn("marcha", err)
+        self.assertIsNotNone(self.job(jid))
+        self.assertTrue(os.path.exists(clip))
+
+    def test_convertir_completamente_encola_y_borra_la_prueba(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "Peli.mkv"), b"O" * 100)
+        out = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("Peli.mkv", status="done", kind="test", test_src=clip,
+                           out_path=out, out_size=7, verify_ok=1,
+                           preset_full="AV1 Prueba", worker="otro")
+        res = jobs.full_test(jid)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["test_deleted"])
+        nuevo = self.job(res["job_id"])
+        self.assertEqual(nuevo["status"], "queued")
+        self.assertEqual(nuevo["path"], src)
+        self.assertEqual(nuevo["preset_full"], "AV1 Prueba")
+        self.assertNotEqual(nuevo["kind"], "test")
+        self.assertIsNone(self.job(jid))
+        self.assertFalse(os.path.exists(out))
+        self.assertFalse(os.path.exists(clip))
+
+    def test_convertir_completamente_no_borra_si_ya_estaba_encolado(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "Peli.mkv"), b"O" * 100)
+        salida = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("Peli.mkv", status="done", kind="test", test_src=clip,
+                           out_path=salida, out_size=7, verify_ok=1,
+                           preset_full="AV1 Prueba", worker="otro")
+        jobs.enqueue([src], "AV1 Prueba", "otro")          # ya hay una conversión
+        with self.assertRaises(ValueError):
+            jobs.full_test(jid)
+        self.assertIsNotNone(self.job(jid))
+        self.assertTrue(os.path.exists(salida))
+        self.assertTrue(os.path.exists(clip))
+
 if __name__ == "__main__":
     unittest.main()

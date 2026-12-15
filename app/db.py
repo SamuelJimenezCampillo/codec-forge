@@ -125,6 +125,9 @@ MIGRATIONS = [
     ("jobs", "interrupted", "INTEGER"),
     ("jobs", "backup_path", "TEXT"),
     ("jobs", "finish_rc", "INTEGER"),
+    # prueba de conversión: trozo de 30 s que se codifica y de dónde se sacó
+    ("jobs", "test_src", "TEXT"),
+    ("jobs", "test_at", "REAL"),
 ]
 
 

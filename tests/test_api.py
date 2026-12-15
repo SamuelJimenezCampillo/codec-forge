@@ -342,5 +342,83 @@ class TestAhorroParcial(Base):
         self.assertFalse(carpeta["partial"])
 
 
+
+class TestPruebasApi(Base):
+    """Endpoints de la prueba de conversión."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(main.app)
+
+    def test_crear_sin_ficheros_o_perfil_desconocido(self):
+        r = self.client.post("/api/tests", json={"paths": [], "preset": PRESET})
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/tests", json={"paths": ["/x.mkv"], "preset": "no existe"})
+        self.assertEqual(r.status_code, 400)
+
+    def test_listar_solo_pruebas(self):
+        self.add_job("normal.mkv")                       # trabajo de cola normal
+        out = self.write(os.path.join(OUT, "pruebas", "p - prueba.mkv"), b"T" * 7)
+        jid = self.add_job("p.mkv", status="done", kind="test", out_path=out,
+                           out_size=7, preset_full=PRESET, verify_ok=1)
+        r = self.client.get("/api/tests")
+        self.assertEqual(r.status_code, 200)
+        tests = r.json()["tests"]
+        self.assertEqual([t["id"] for t in tests], [jid])
+        self.assertTrue(tests[0]["video"])
+        # y no aparece en la cola
+        cola = self.client.get("/api/jobs").json()["jobs"]
+        self.assertEqual([j["name"] for j in cola], ["normal.mkv"])
+
+    def test_video_de_la_prueba_y_range(self):
+        datos = b"0123456789" * 1000
+        out = self.write(os.path.join(OUT, "pruebas", "p - prueba.mkv"), datos)
+        jid = self.add_job("p.mkv", status="done", kind="test", out_path=out,
+                           out_size=len(datos), preset_full=PRESET, verify_ok=1)
+        r = self.client.get(f"/api/tests/{jid}/video")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.content, datos)
+        self.assertEqual(r.headers["content-type"], "video/x-matroska")
+        r2 = self.client.get(f"/api/tests/{jid}/video", headers={"Range": "bytes=10-19"})
+        self.assertEqual(r2.status_code, 206)
+        self.assertEqual(r2.content, datos[10:20])
+
+    def test_video_de_un_trabajo_normal_no_existe(self):
+        jid = self.add_job("normal.mkv", status="done")
+        self.assertEqual(self.client.get(f"/api/tests/{jid}/video").status_code, 404)
+
+    def test_borrar_prueba(self):
+        out = self.write(os.path.join(OUT, "pruebas", "p - prueba.mkv"), b"T" * 7)
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("p.mkv", status="done", kind="test", out_path=out,
+                           out_size=7, test_src=clip, preset_full=PRESET, verify_ok=1)
+        r = self.client.delete(f"/api/tests/{jid}")
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(os.path.exists(out))
+        self.assertFalse(os.path.exists(clip))
+        self.assertIsNone(self.job(jid))
+
+    def test_convertir_completamente_por_api(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "Peli.mkv"), b"O" * 100)
+        out = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("Peli.mkv", status="done", kind="test", out_path=out,
+                           out_size=7, test_src=clip, verify_ok=1,
+                           preset_full=PRESET, worker="otro")
+        r = self.client.post(f"/api/tests/{jid}/full")
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertTrue(d["test_deleted"])
+        nuevo = self.job(d["job_id"])
+        self.assertEqual(nuevo["path"], src)
+        self.assertIsNone(self.job(jid))
+        self.assertFalse(os.path.exists(out))
+
+    def test_la_interfaz_trae_la_pestana_y_el_boton(self):
+        html = self.client.get("/").text
+        self.assertIn('id="tab-tests"', html)
+        self.assertIn('id="testconv"', html)
+        self.assertIn('id="view-tests"', html)
+
 if __name__ == "__main__":
     unittest.main()

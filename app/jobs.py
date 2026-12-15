@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 from . import db, scanner, settings as cfg
 
@@ -32,6 +33,10 @@ ORIGINALS_NAME = os.environ.get("ORIGINALS_DIR", "_Originales")
 # 0 = el original se BORRA definitivamente al sustituir (no ocupa espacio).
 # compatibilidad: valor inicial; el que manda es el ajuste "keep_originals"
 KEEP_ORIGINALS = os.environ.get("KEEP_ORIGINALS", "1") == "1"
+# pruebas de conversión: trozo de la mitad del vídeo que se guarda en
+# OUTPUT_ROOT/pruebas (no entra en la cola ni toca la biblioteca)
+PRUEBAS_DIR = "pruebas"
+TEST_SECONDS = 30
 
 
 def jf_url():
@@ -1955,7 +1960,7 @@ def _queue_run_note(job_id):
         try:
             fila = conn.execute("SELECT status, verify_ok, size, out_size, kind FROM jobs"
                                 " WHERE id = ?", (job_id,)).fetchone()
-            if not fila or (fila["kind"] or "") == "bench" or \
+            if not fila or (fila["kind"] or "") in ("bench", "test") or \
                     fila["status"] not in ("done", "error"):
                 return
             try:
@@ -1973,7 +1978,7 @@ def _queue_run_note(job_id):
                     run["out"] = run.get("out", 0) + fila["out_size"]
             quedan = conn.execute(
                 "SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running')"
-                " AND COALESCE(kind, '') != 'bench'").fetchone()[0]
+                " AND COALESCE(kind, '') NOT IN ('bench', 'test')").fetchone()[0]
             total = run.get("ok", 0) + run.get("review", 0) + run.get("error", 0)
             if quedan:
                 db.set_meta(conn, RUN_KEY, json.dumps(run))
@@ -3019,6 +3024,8 @@ def save_ssim(job_id, value, error=None):
         conn.commit()
     finally:
         conn.close()
+    if fila and (fila["kind"] or "") == "test":
+        _rm_file(fila["test_src"])     # el trozo solo hacía falta para medir el SSIM
     # el aviso de fin ya enviado: se edita para que lleve la calidad al final
     if value is not None and not error and fila and fila["tg_msg_id"]:
         try:
@@ -3042,7 +3049,7 @@ def save_ssim(job_id, value, error=None):
 def _ssim_job(job):
     """Analiza en este servidor y guarda el resultado."""
     try:
-        val = compute_ssim(job["path"], job["out_path"])
+        val = compute_ssim(job.get("test_src") or job["path"], job["out_path"])
         save_ssim(job["id"], val)
     except Exception as e:  # noqa: BLE001
         save_ssim(job["id"], None, f"{type(e).__name__}: {e}")
@@ -3102,7 +3109,7 @@ def pending_ssim(worker, limit=3):
         # cada trabajo y son unos segundos (60 s de vídeo); con la cola por
         # delante, el análisis no se hacía nunca
         rows = conn.execute(
-            "SELECT id, path, out_path, name FROM jobs"
+            "SELECT id, COALESCE(test_src, path) AS path, out_path, name FROM jobs"
             " WHERE ssim_requested = 1 AND status = 'done'"
             " AND COALESCE(worker, ?) = ? AND out_path IS NOT NULL"
             " ORDER BY id LIMIT ?", (LOCAL_WORKER, worker, limit)).fetchall()
@@ -3413,19 +3420,29 @@ def _jellyfin_auto_loop(interval=15):
 
 
 def _build_cmd(job):
-    """(argv, ruta_salida, nota) de un trabajo: preset + plan de audio resueltos."""
+    """(argv, ruta_salida, nota) de un trabajo: preset + plan de audio resueltos.
+
+    Una prueba de conversión (kind='test') codifica el trozo ya cortado
+    (test_src) y guarda el resultado en OUTPUT_ROOT/pruebas.
+    """
     ext = _preset_ext(job["preset_full"] or "")
-    out_base = _unique_output(job["rel"], ext)
-    os.makedirs(os.path.dirname(out_base) or OUTPUT_ROOT, exist_ok=True)
+    es_prueba = (job.get("kind") or "") == "test"
+    origen = (job.get("test_src") or job["path"]) if es_prueba else job["path"]
+    if es_prueba:
+        out_base = _test_output_base(job["rel"], ext)
+        os.makedirs(_pruebas_root(), exist_ok=True)
+    else:
+        out_base = _unique_output(job["rel"], ext)
+        os.makedirs(os.path.dirname(out_base) or OUTPUT_ROOT, exist_ok=True)
     cmd = [
         HANDBRAKE,
-        "-i", job["path"],
+        "-i", origen,
         "-o", out_base + ext,
         "--preset-import-file", presets_path(),
         "--preset", job["preset"],
         "--no-markers",
     ]
-    audio_args, note = _audio_plan(job["path"], job["preset_full"] or "")
+    audio_args, note = _audio_plan(origen, job["preset_full"] or "")
     cmd += audio_args
     cmd += _sub_args(job["preset_full"] or "")
     return cmd, out_base + ext, note
@@ -3671,6 +3688,57 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
     """
     fin = finished or time.time()
     out_base = os.path.splitext(out_path or "")[0]
+    if rc == 0 and not canceled and (job.get("kind") or "") == "test":
+        # prueba de conversión: mismas comprobaciones que una conversión real,
+        # pero sobre el trozo de 30 s; sin avisos, sin muestras y sin escanear
+        final = out_path if out_path and os.path.exists(out_path) else None
+        src = job.get("test_src") or job["path"]
+        size = None
+        if final:
+            try:
+                size = os.path.getsize(final)
+            except OSError:
+                size = None
+            _fix_owner(final)
+            try:
+                checks = verify_output(src, final, job.get("preset_full") or "")
+            except Exception as e:  # noqa: BLE001
+                checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
+            ok = bool(checks) and all(c["ok"] for c in checks)
+            worker = job.get("worker") or LOCAL_WORKER
+            ssim = None
+            if worker == LOCAL_WORKER:
+                try:
+                    ssim = compute_ssim(src, final)
+                except Exception as e:  # noqa: BLE001
+                    log_lines.append(f"SSIM: {type(e).__name__}: {e}"[:200])
+                _rm_file(src)
+            _update(conn, job["id"], status="done", progress=100.0, finished=fin,
+                    out_path=final, out_size=size, eta=0, paused_sec=pausado,
+                    verify=json.dumps(checks, ensure_ascii=False),
+                    verify_ok=1 if ok else 0,
+                    ssim=ssim, ssim_at=time.time() if ssim is not None else None,
+                    message=((("completado y verificado" if ok else "completado, revisar")
+                              + note + _T(" (prueba)", " (test)"))[:250]),
+                    log="\n".join(log_lines[-25:]))
+            if worker != LOCAL_WORKER:
+                _mark_ssim(job["id"])        # lo analiza la máquina que hizo la prueba
+        else:
+            _update(conn, job["id"], status="done", progress=100.0, finished=fin,
+                    out_path=out_path or out_base, out_size=None, eta=0,
+                    paused_sec=pausado, verify_ok=0,
+                    verify=json.dumps([{"label": "Fichero generado", "ok": False,
+                                        "detail": "no existe la salida", "key": "file"}],
+                                      ensure_ascii=False),
+                    message=(_T("prueba sin salida", "test produced no output") + note)[:250],
+                    log="\n".join(log_lines[-25:]))
+            _rm_file(src)
+        try:
+            os.remove(_cancel_flag(job["id"]))
+        except OSError:
+            pass
+        conn.close()
+        return
     if rc == 0 and not canceled and job.get("kind") == "bench":
         # prueba de velocidad: solo interesa la muestra (velocidad y ratio),
         # sin verificación, sin avisos y sin dejar basura en Convertidos
@@ -3766,12 +3834,15 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 message=(f"HandBrake salió con código {rc}: {motivo}" if motivo
                          else f"HandBrake salió con código {rc}")[:250],
                 log="\n".join(log_lines[-25:]))
-        notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
-                                 f"código {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}",
-                                 f"❌ <b>Conversion failed</b>\n<i>{_tg(job['name'][:80])}</i>\n"
-                                 f"code {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}"),
-                     {"name": job.get("name"),
-                      "why": (motivo or _T(f"código {rc}", f"code {rc}"))})
+        if (job.get("kind") or "") != "test":
+            notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
+                                     f"código {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}",
+                                     f"❌ <b>Conversion failed</b>\n<i>{_tg(job['name'][:80])}</i>\n"
+                                     f"code {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}"),
+                         {"name": job.get("name"),
+                          "why": (motivo or _T(f"código {rc}", f"code {rc}"))})
+    if (job.get("kind") or "") == "test" and not (canceled and jf_interrupt):
+        _rm_file(job.get("test_src"))      # una prueba que falla o se cancela no deja el trozo
     try:
         os.remove(_cancel_flag(job["id"]))
     except OSError:
@@ -3930,6 +4001,253 @@ def _done_message(job, size, ok, checks):
     return "\n".join(lines)
 
 
+
+# ------------------------------------------------------------ pruebas de conversión
+def _pruebas_root():
+    return os.path.join(OUTPUT_ROOT, PRUEBAS_DIR)
+
+
+def _rm_file(path):
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _test_output_base(rel, ext):
+    """Ruta (sin extensión) del vídeo de una prueba: OUTPUT_ROOT/pruebas."""
+    root = _pruebas_root()
+    stem = os.path.splitext(os.path.basename(rel or ""))[0] or "prueba"
+    base = os.path.join(root, f"{stem} - prueba")
+    if not _inside(OUTPUT_ROOT, base):
+        raise ValueError(_T("ruta de salida fuera de la carpeta de convertidos",
+                            "output path outside the output folder"))
+    n = 1
+    target = base
+    while os.path.exists(target + ext):
+        target = f"{base} ({n})"
+        n += 1
+    return target
+
+
+def _cut_test_clip(src, at, seconds, ext):
+    """Corta un trozo del original (sin recodificar) y devuelve su ruta."""
+    os.makedirs(_pruebas_root(), exist_ok=True)
+    clip = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}{ext}")
+    cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y",
+           "-ss", f"{at:.3f}", "-i", src, "-t", f"{seconds:.3f}",
+           "-map", "0:v:0?", "-map", "0:a?", "-c", "copy", "-map_metadata", "0",
+           "-avoid_negative_ts", "make_zero", clip]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except FileNotFoundError as e:
+        raise ValueError(_T("falta ffmpeg para cortar el trozo de prueba",
+                            "ffmpeg is needed to cut the test clip")) from e
+    except subprocess.TimeoutExpired as e:
+        _rm_file(clip)
+        raise ValueError(_T("ffmpeg tardó demasiado en cortar el trozo",
+                            "ffmpeg took too long to cut the clip")) from e
+    if r.returncode != 0 or not os.path.isfile(clip) or os.path.getsize(clip) == 0:
+        _rm_file(clip)
+        lineas = [ln.strip() for ln in (r.stderr or "").splitlines() if ln.strip()]
+        detalle = lineas[-1][:160] if lineas else f"código {r.returncode}"
+        raise ValueError(_T("no se pudo cortar el trozo de prueba: ",
+                            "could not cut the test clip: ") + detalle)
+    return clip
+
+
+def start_test(paths, preset, worker=LOCAL_WORKER):
+    """Encola pruebas de conversión: un trozo de 30 s de la mitad de cada vídeo.
+
+    El trozo se corta ya (sin recodificar) en OUTPUT_ROOT/pruebas; el trabajo
+    que se encola es un HandBrake normal sobre ese trozo, con las mismas
+    comprobaciones que una conversión de verdad. No entra en la cola visible.
+    """
+    presets = {p["full"]: p for p in load_presets()}
+    if preset not in presets:
+        raise ValueError(_T("perfil desconocido", "unknown profile"))
+    leaf = presets[preset]["name"]
+    problema = encoder_problem(worker or LOCAL_WORKER, preset)
+    if problema:
+        raise ValueError(problema)
+    os.makedirs(_pruebas_root(), exist_ok=True)
+    created, skipped = [], []
+    ahora = time.time()
+    for raw in paths:
+        p = library_path(raw)
+        if not p:
+            skipped.append({"path": str(raw), "name": os.path.basename(str(raw)),
+                            "reason": "outside"})
+            continue
+        if not os.path.isfile(p):
+            skipped.append({"path": p, "name": os.path.basename(p), "reason": "missing"})
+            continue
+        conn = db.connect()
+        try:
+            dup = conn.execute(
+                "SELECT status FROM jobs WHERE path = ? AND kind = 'test'"
+                " AND status IN ('queued', 'running') AND preset_full = ?",
+                (p, preset)).fetchone()
+            fila = conn.execute("SELECT name, size, duration FROM files WHERE path = ?",
+                                (p,)).fetchone()
+        finally:
+            conn.close()
+        if dup:
+            skipped.append({"path": p, "name": os.path.basename(p), "reason": "queued"})
+            continue
+        dur = _probe_duration(p)
+        if not dur or dur <= 0:
+            dur = fila["duration"] if fila else None
+        if not dur or dur <= 0:
+            skipped.append({"path": p, "name": os.path.basename(p), "reason": "probe"})
+            continue
+        trozo = min(float(TEST_SECONDS), float(dur))
+        at = max(0.0, (float(dur) - trozo) / 2.0)
+        src_ext = os.path.splitext(p)[1].lower()
+        if src_ext not in (".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".webm"):
+            src_ext = ".mkv"
+        try:
+            clip = _cut_test_clip(p, at, trozo, src_ext)
+        except ValueError as e:
+            skipped.append({"path": p, "name": os.path.basename(p), "reason": "cut",
+                            "detail": str(e)})
+            continue
+        clip_dur = _probe_duration(clip) or trozo
+        try:
+            clip_size = os.path.getsize(clip)
+        except OSError:
+            clip_size = 0
+        conn = db.connect()
+        try:
+            prio = conn.execute(
+                "SELECT MIN(COALESCE(priority, id)) FROM jobs WHERE status = 'queued'"
+                " AND COALESCE(kind, '') != 'bench'").fetchone()[0]
+            prio = (prio if prio is not None else 0) - 10   # la prueba pasa delante
+            cur = conn.execute(
+                "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
+                " status, created, worker, priority, kind, test_src, test_at)"
+                " VALUES (?,?,?,?,?,?,?,'queued',?,?,?,'test',?,?)",
+                (p, p[len(LIBRARY_ROOT) + 1:],
+                 fila["name"] if fila else os.path.basename(p),
+                 clip_size, clip_dur, leaf, preset, ahora, worker or LOCAL_WORKER,
+                 prio, clip, at))
+            created.append(cur.lastrowid)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            _rm_file(clip)
+            raise
+        finally:
+            conn.close()
+    if created and (worker or LOCAL_WORKER) == LOCAL_WORKER:
+        start_worker()
+    return created, skipped
+
+
+_TEST_FIELDS = ("id, path, rel, name, preset, preset_full, status, progress, fps, eta,"
+                " message, out_path, out_size, created, started, finished, verify,"
+                " verify_ok, ssim, ssim_requested, worker, test_at, duration,"
+                " cancel_requested")
+
+
+def list_tests(limit=50):
+    """Pruebas de conversión para la pestaña Prueba (lo más nuevo arriba)."""
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            f"SELECT {_TEST_FIELDS} FROM jobs WHERE kind = 'test'"
+            " ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 200)),)).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["video"] = bool(output_file(d))
+        out.append(d)
+    return out
+
+
+def delete_test(job_id):
+    """Borra una prueba terminada: su vídeo, el trozo y la fila.
+
+    Devuelve (ok, rutas_borradas, error).
+    """
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ? AND kind = 'test'",
+                           (job_id,)).fetchone()
+        if not row:
+            return False, [], _T("no existe esa prueba", "no such test")
+        job = dict(row)
+        if job["status"] in ("queued", "running"):
+            return False, [], _T("la prueba está en marcha", "the test is still running")
+        borrados = []
+        f, ferr = _remove_output(job)
+        if ferr:
+            return False, [], ferr
+        if f:
+            borrados.append(f)
+        clip = job.get("test_src")
+        if clip and os.path.exists(clip):
+            try:
+                os.remove(clip)
+                borrados.append(clip)
+            except OSError as e:
+                return False, borrados, f"{os.path.basename(clip)}: {e.strerror or e}"
+        conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        conn.commit()
+        try:
+            os.rmdir(_pruebas_root())          # si ya no queda ninguna prueba
+        except OSError:
+            pass
+        return True, borrados, None
+    finally:
+        conn.close()
+
+
+def full_test(job_id):
+    """Encola la conversión completa del original y borra la prueba.
+
+    Devuelve {"ok": True, "job_id": new_id, "test_deleted": bool, "warning": ...};
+    si no se puede encolar (ya convertido, perfil desconocido, en marcha) lanza
+    ValueError y la prueba se queda como estaba.
+    """
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ? AND kind = 'test'",
+                           (job_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        raise ValueError(_T("no existe esa prueba", "no such test"))
+    job = dict(row)
+    if job["status"] in ("queued", "running"):
+        raise ValueError(_T("la prueba está en marcha: espera a que termine",
+                            "the test is still running: wait for it to finish"))
+    try:
+        ids, skipped = enqueue([job["path"]], job.get("preset_full") or "",
+                               job.get("worker") or LOCAL_WORKER)
+    except ValueError as e:
+        raise ValueError(str(e)) from e
+    if not ids:
+        motivo = (skipped[0].get("reason") if skipped else "") or ""
+        if motivo == "done":
+            txt = _T("ya está convertido con este perfil y sin sustituir",
+                     "it is already converted with this profile and not replaced")
+        elif motivo == "queued":
+            txt = _T("ya está en cola o convirtiendo", "it is already queued or converting")
+        elif motivo == "outside":
+            txt = _T("el original está fuera de la biblioteca",
+                     "the original is outside the library")
+        else:
+            txt = _T("no se pudo encolar la conversión", "could not queue the conversion")
+        raise ValueError(txt)
+    ok, _borrados, err = delete_test(job_id)
+    return {"ok": True, "job_id": ids[0], "test_deleted": bool(ok),
+            "warning": err if not ok else None}
+
+
 # ---------------------------------------------------------------- api helpers
 def enqueue(paths, preset, worker=LOCAL_WORKER):
     presets = {p["full"]: p for p in load_presets()}
@@ -3961,7 +4279,7 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
         dup = conn.execute(
             "SELECT status FROM jobs WHERE path = ? AND (status IN ('queued','running')"
             " OR (status = 'done' AND COALESCE(replaced, 0) = 0 AND preset_full = ?"
-            "     AND COALESCE(kind, '') != 'bench'))"
+            "     AND COALESCE(kind, '') NOT IN ('bench', 'test')))"
             " ORDER BY CASE status WHEN 'done' THEN 1 ELSE 0 END LIMIT 1", (p, preset)
         ).fetchone()
         if dup:
@@ -4020,7 +4338,7 @@ def job_counts():
     try:
         sel = ", ".join(f"SUM(CASE WHEN {cond} THEN 1 ELSE 0 END) AS \"{k or 'all'}\""
                         for k, cond in JOB_FILTERS.items())
-        row = conn.execute(f"SELECT {sel} FROM jobs WHERE COALESCE(kind,'') != 'bench'").fetchone()
+        row = conn.execute(f"SELECT {sel} FROM jobs WHERE COALESCE(kind,'') NOT IN ('bench', 'test')").fetchone()
         return {k: int(row[k or "all"] or 0) for k in JOB_FILTERS}
     finally:
         conn.close()
@@ -4043,7 +4361,7 @@ def job_briefs(filt=None, ids=None):
         rows = conn.execute(
             "SELECT id, name, status, worker, verify_ok, replaced, out_path, ssim,"
             " ssim_requested, pause_requested, backup_path, message FROM jobs"
-            f" WHERE COALESCE(kind,'') != 'bench' AND ({cond}) ORDER BY id", params).fetchall()
+            f" WHERE COALESCE(kind,'') NOT IN ('bench', 'test') AND ({cond}) ORDER BY id", params).fetchall()
     finally:
         conn.close()
     with _lock:
@@ -4139,7 +4457,7 @@ def list_jobs(limit=200, filt="", logs=None):
     conn = db.connect()
     cond = JOB_FILTERS.get(filt or "", "1")
     rows = [dict(r) for r in conn.execute(
-        f"SELECT * FROM jobs WHERE COALESCE(kind,'') != 'bench' AND ({cond})"
+        f"SELECT * FROM jobs WHERE COALESCE(kind,'') NOT IN ('bench', 'test') AND ({cond})"
         " ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1"
         " ELSE 2 END,"
         # los encolados, en el orden en que van a salir (el mismo que usa el
@@ -4769,6 +5087,13 @@ def delete(job_id, keep_output=False):
         f, ferr = (None, None) if keep_output else _remove_output(job)
         if ferr:
             return False, None, ferr
+        if (job.get("kind") or "") == "test":
+            clip = job.get("test_src")
+            if clip and os.path.exists(clip):
+                try:
+                    os.remove(clip)
+                except OSError as e:
+                    return False, f, f"{os.path.basename(clip)}: {e.strerror or e}"
         conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
         conn.commit()
         return True, f, None
@@ -4794,6 +5119,15 @@ def delete_many(ids, keep_output=False):
             if ferr:
                 skipped.append({"id": jid, "name": job["name"], "error": ferr})
                 continue
+            if (job.get("kind") or "") == "test":
+                clip = job.get("test_src")
+                if clip and os.path.exists(clip):
+                    try:
+                        os.remove(clip)
+                    except OSError as e:
+                        skipped.append({"id": jid, "name": job["name"],
+                                        "error": f"{os.path.basename(clip)}: {e.strerror or e}"})
+                        continue
             conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
             deleted.append(jid)
             if f:
@@ -5055,6 +5389,7 @@ def backfill_stats(conn=None):
         rows = conn.execute(
             "SELECT id, path, preset_full, size, out_size, duration, started, finished, worker FROM jobs"
             " WHERE status = 'done' AND out_size IS NOT NULL"
+            " AND COALESCE(kind, '') NOT IN ('bench', 'test')"
             " AND id NOT IN (SELECT job_id FROM stats)").fetchall()
         for r in rows:
             _record_stat(conn, r)
@@ -5995,7 +6330,7 @@ def move_job(job_id, direction):
             " ORDER BY COALESCE(priority, id), id")]
         # las pruebas de velocidad están en la cola pero no se ven: el vecino
         # es el siguiente que SÍ se ve
-        visibles = [r["id"] for r in rows if r["kind"] != "bench"]
+        visibles = [r["id"] for r in rows if r["kind"] not in ("bench", "test")]
         i = visibles.index(job_id)
         j = i - 1 if direction == "up" else i + 1
         if j < 0 or j >= len(visibles):

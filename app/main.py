@@ -649,6 +649,65 @@ def job_create(req: JobRequest):
     return {"created": len(ids), "ids": ids, "skipped": skipped}
 
 
+class TestRequest(BaseModel):
+    paths: list[str]
+    preset: str
+    worker: str = jobs.LOCAL_WORKER
+
+
+@app.post("/api/tests")
+def test_create(req: TestRequest):
+    """Pruebas de conversión: un trozo de 30 s de la mitad de cada vídeo."""
+    if not req.paths:
+        raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
+    try:
+        ids, skipped = jobs.start_test(req.paths, req.preset, req.worker)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"created": len(ids), "ids": ids, "skipped": skipped}
+
+
+@app.get("/api/tests")
+def test_list(limit: int = 50):
+    return {"tests": jobs.list_tests(limit)}
+
+
+@app.delete("/api/tests/{test_id}")
+def test_delete(test_id: int):
+    ok, removed, err = jobs.delete_test(test_id)
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": ok, "removed": removed}
+
+
+@app.post("/api/tests/{test_id}/full")
+def test_full(test_id: int):
+    """Encola la conversión completa y borra la prueba."""
+    try:
+        return jobs.full_test(test_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+_VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska",
+                ".mov": "video/quicktime"}
+
+
+@app.get("/api/tests/{test_id}/video")
+def test_video(test_id: int):
+    """Vídeo de una prueba, para el reproductor de la web (admite Range)."""
+    job = jobs.get_job(test_id)
+    if not job or (job.get("kind") or "") != "test":
+        raise HTTPException(404, jobs._T("no existe esa prueba", "no such test"))
+    f = jobs.output_file(job)
+    if not f:
+        raise HTTPException(404, jobs._T("el vídeo de la prueba ya no está",
+                                         "the test video is gone"))
+    ext = os.path.splitext(f)[1].lower()
+    return FileResponse(f, media_type=_VIDEO_TYPES.get(ext, "video/x-matroska"),
+                        headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/jobs/preview")
 def job_preview(req: JobRequest):
     """Pistas de audio y subtítulos que tendrá cada salida, antes de encolar."""
@@ -869,7 +928,7 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         # los totales no bajaban hasta sustituir
         en_cola, convertidos = set(), set()
         for j in conn.execute(
-                "SELECT path, status FROM jobs WHERE COALESCE(kind, '') != 'bench'"
+                "SELECT path, status FROM jobs WHERE COALESCE(kind, '') NOT IN ('bench', 'test')"
                 " AND (status IN ('queued', 'running')"
                 "      OR (status = 'done' AND COALESCE(replaced, 0) = 0))"):
             (en_cola if j["status"] != "done" else convertidos).add(j["path"])
