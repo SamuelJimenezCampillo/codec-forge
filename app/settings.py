@@ -15,6 +15,7 @@ KEY = "settings"
 
 DEFAULTS = {
     # interfaz
+    "server_name": "",                 # nombre de esta máquina en la web (vacío = "este servidor")
     "lang": "",                        # es | en | vacío = el del navegador
     # audio
     "audio_langs": "",                 # "spa,eng" (orden de preferencia); vacío = las del perfil
@@ -212,6 +213,9 @@ def _clean(values, notes=None):
                     out[key] = "\n".join(buenas)
                 # si no queda ninguna URL válida, se queda lo anterior
                 continue
+            if key == "server_name":
+                # un nombre corto para la interfaz: sin saltos ni triples espacios
+                val = re.sub(r"\s+", " ", str(val)).strip()[:40]
             if key == "public_url":
                 val = str(val).strip().rstrip("/")
                 if val and not val.lower().startswith(("http://", "https://")):

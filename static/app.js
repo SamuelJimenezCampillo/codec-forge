@@ -625,9 +625,9 @@ async function loadWorkers() {
       ? L(`Convirtiendo ${w.current.name} (${Math.round(w.current.progress || 0)} %)`,
           `Converting ${w.current.name} (${Math.round(w.current.progress || 0)} %)`)
       : (w.online ? L("Sin trabajo ahora mismo", "Idle right now") : L("Sin conexión", "Offline"));
-    const label = w.name === "local" ? L(`Esta máquina${cur}`, `This machine${cur}`) : `${esc(w.name)}${st}${cur}`;
+    const label = w.name === "local" ? esc(`${localName("Esta máquina", "This machine")}${cur}`) : `${esc(w.name)}${st}${cur}`;
     return `<option value="${esc(w.name)}" title="${esc(title)}" ${w.name === prev ? "selected" : ""}>${label}</option>`;
-  }).join("") || `<option value="local">${L("Esta máquina", "This machine")}</option>`;
+  }).join("") || `<option value="local">${localName("Esta máquina", "This machine")}</option>`;
   state.worker = sel.value || "local";
   if (!sel.dataset.bound) {
     sel.addEventListener("change", () => { state.worker = sel.value; });
@@ -766,7 +766,7 @@ function tracksPreviewText(pv, total) {
                   `(${nf(pv.unchecked)} not checked: reading failed)`));
   }
   const perfil = (state.presets.find((p) => p.full === state.preset) || {}).name || state.preset;
-  const maquina = state.worker === "local" ? L("este servidor", "this server") : state.worker;
+  const maquina = state.worker === "local" ? localName("este servidor", "this server") : state.worker;
   partes.push(L(`¿Encolar ${total} conversión${total === 1 ? "" : "es"} con el perfil «${perfil}» en ${maquina}?`,
                 `Queue ${total} job${total === 1 ? "" : "s"} with profile “${perfil}” on ${maquina}?`));
   return partes.join("\n\n");
@@ -851,7 +851,7 @@ function testChecksHtml(prueba) {
 }
 
 function testCardHtml(t) {
-  const maq = (t.worker || "local") === "local" ? L("este servidor", "this server") : esc(t.worker);
+  const maq = (t.worker || "local") === "local" ? localName("este servidor", "this server") : esc(t.worker);
   const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
   const activo = t.status === "queued" || t.status === "running";
   const barPct = t.status === "done" ? 100 : pct;
@@ -1027,7 +1027,7 @@ $("#tests").addEventListener("click", async (e) => {
   }
   if (act === "full") {
     if (!t) return;
-    const maq = (t.worker || "local") === "local" ? L("este servidor", "this server") : t.worker;
+    const maq = (t.worker || "local") === "local" ? localName("este servidor", "this server") : t.worker;
     if (!confirm(L(`¿Encolar la conversión completa de «${t.name}» con el perfil «${t.preset_full}» en ${maq}?\n\nSe borrará la prueba.`,
                    `Queue the full conversion of “${t.name}” with profile “${t.preset_full}” on ${maq}?\n\nThe test will be deleted.`))) return;
     b.disabled = true;
@@ -1149,6 +1149,13 @@ function chkTracksHtml(c) {
   return `<span class="cktrks">${filas}</span>`;
 }
 
+// Nombre de esta máquina en la interfaz: el de Ajustes si se ha puesto, o
+// «este servidor» / «Esta máquina» como siempre.
+function localName(es, en) {
+  const n = String((state.settings || {}).server_name || "").trim();
+  return n || L(es, en);
+}
+
 function tdetail(text) {
   if (!text || LANG !== "en") return text || "";
   for (const [re, fn] of CHECK_DETAILS) {
@@ -1178,7 +1185,7 @@ function queuedEstimate(j) {
 }
 
 function queuedEstimateTip(j) {
-  const maquina = (j.worker || "local") === "local" ? L("este servidor", "this server") : j.worker;
+  const maquina = (j.worker || "local") === "local" ? localName("este servidor", "this server") : j.worker;
   const coste = j.est_cost != null
     ? L(` Coste eléctrico: ${j.watts} W en ${maquina} al precio del kWh de Ajustes. Cuenta el tiempo de reloj, pausas incluidas.`,
         ` Electricity: ${j.watts} W on ${maquina} at the price per kWh set in Settings. It counts wall time, pauses included.`)
@@ -1653,14 +1660,14 @@ function renderJobs() {
         <div class="jobname" title="${esc(j.name)}">${esc(j.name)}</div>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
-      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : L("este servidor", "this server")}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
+      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : esc(localName("este servidor", "this server"))}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
       <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
       ${j.status === "queued" ? `<div class="qmove">
         <button class="btn tiny ghost" data-act="jup" data-id="${j.id}" title="${L("Subir en la cola", "Move up")}">↑</button>
         <button class="btn tiny ghost" data-act="jdown" data-id="${j.id}" title="${L("Bajar en la cola", "Move down")}">↓</button>
         <span class="dim small">${L("máquina:", "machine:")}</span>
         <select data-act="jworker" data-id="${j.id}">${(state.workers.length ? state.workers : [{ name: "local" }]).map((w) =>
-          `<option value="${esc(w.name)}" ${w.name === (j.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? L("este servidor", "this server") : w.name)}</option>`).join("")}</select>
+          `<option value="${esc(w.name)}" ${w.name === (j.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}</option>`).join("")}</select>
       </div>` : ""}
       <div class="jobmeta dim small"${j.status === "queued" ? ` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"` : ""}>${j.status === "queued"
         ? queuedEstimate(j)
@@ -1935,7 +1942,7 @@ function renderJobSelBar(rep) {
   if (n.worker && !sel.matches(":focus")) {
     const prev = sel.value;
     sel.innerHTML = (state.workers.length ? state.workers : [{ name: "local" }]).map((w) =>
-      `<option value="${esc(w.name)}">${esc(w.name === "local" ? L("este servidor", "this server") : w.name)}</option>`).join("");
+      `<option value="${esc(w.name)}">${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}</option>`).join("");
     if (prev) sel.value = prev;
     $("#bulkworkergo").textContent = n.worker > 1
       ? L(`Mover ${n.worker} a esa máquina`, `Move ${n.worker} to that machine`)
@@ -2329,7 +2336,7 @@ function fillPendingWorker() {
   const list = state.workers.length ? state.workers.map((w) => w.name) : ["local"];
   if (!state.pendingWorker) state.pendingWorker = state.worker || list[0];
   sel.innerHTML = list.map((n) =>
-    `<option value="${esc(n)}" ${n === state.pendingWorker ? "selected" : ""}>${esc(n === "local" ? L("este servidor", "this server") : n)}</option>`).join("");
+    `<option value="${esc(n)}" ${n === state.pendingWorker ? "selected" : ""}>${esc(n === "local" ? localName("este servidor", "this server") : n)}</option>`).join("");
   if (!sel.dataset.bound) {
     sel.addEventListener("change", () => {
       state.pendingWorker = sel.value;
@@ -2760,7 +2767,7 @@ async function loadPerformance() {
   const perfil = (perfilSel && perfilSel.value) || "";
   const perfilNombre = perfilSel && perfilSel.options[perfilSel.selectedIndex]
     ? perfilSel.options[perfilSel.selectedIndex].textContent : (perfil || "—");
-  const nombre = (w) => (w === "local" ? L("este servidor", "this server") : w);
+  const nombre = (w) => (w === "local" ? localName("este servidor", "this server") : w);
   let d = {};
   try { d = await (await fetch("/api/performance")).json(); } catch (e) { box.textContent = "—"; return; }
   const todas = d.rows || [];
@@ -2853,6 +2860,13 @@ function renderSettings() {
           <option value="light" ${st.theme === "light" ? "selected" : ""}>${L("Claro", "Light")}</option>
         </select>
       </div>
+      <div class="setrow">
+        <label for="setservername">${L("Nombre de esta máquina", "Name of this machine")}</label>
+        <div>
+          <input id="setservername" type="text" maxlength="40" value="${esc(st.server_name || "")}" placeholder="${esc(L("este servidor", "this server"))}">
+          <div class="dim small">${L("Cómo se llama este servidor en la cola, los agentes y las pruebas. Vacío = «este servidor» / «esta máquina».", "What this server is called in the queue, the agents and the tests. Empty = “this server” / “this machine”.")}</div>
+        </div>
+      </div>
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Audio", "Audio")}</div>
@@ -2916,7 +2930,7 @@ function renderSettings() {
             const agentes = [...new Set([...(state.workers || []).map((w) => w.name).filter((n) => n !== "local"),
                                          ...Object.keys(guardados)])];
             return `<div class="wrow">
-              <span class="wlabel">${L("este servidor", "this server")}</span>
+              <span class="wlabel">${localName("este servidor", "this server")}</span>
               <input data-slots="local" type="number" min="1" max="16" step="1" value="${esc(guardados.local ?? "1")}">
             </div>` + agentes.filter((m) => m !== "local").map((m) => {
               // un agente sin actualizar tiene su propio tope: se dice aquí,
@@ -3017,7 +3031,7 @@ function renderSettings() {
           ${(() => {
             const elegidas = String(st.pause_nodes || "").split(",").map((x) => x.trim()).filter(Boolean);
             const lista = [...new Set(["local", ...(state.workers || []).map((w) => w.name), ...elegidas])];
-            return lista.map((m) => `<label class="pnode"><input type="checkbox" data-pausenode="${esc(m)}"${elegidas.includes(m) ? " checked" : ""}> ${esc(m === "local" ? L("este servidor", "this server") : m)}</label>`).join(" ");
+            return lista.map((m) => `<label class="pnode"><input type="checkbox" data-pausenode="${esc(m)}"${elegidas.includes(m) ? " checked" : ""}> ${esc(m === "local" ? localName("este servidor", "this server") : m)}</label>`).join(" ");
           })()}
           <div class="dim small">${L("Marca la máquina que comparte equipo con Jellyfin o Plex: solo esa se pausa y el resto sigue convirtiendo. Sin ninguna marcada se pausan todas.",
                                      "Tick the machine that shares hardware with Jellyfin or Plex: only that one pauses and the rest keep converting. With none ticked, all of them pause.")}</div>
@@ -3068,7 +3082,7 @@ function renderSettings() {
             });
             const lista = [...new Set(["local", ...(state.workers || []).map((w) => w.name), ...Object.keys(guardados)])];
             return lista.map((m) => `<div class="wrow">
-              <span class="wlabel">${esc(m === "local" ? L("este servidor", "this server") : m)}</span>
+              <span class="wlabel">${esc(m === "local" ? localName("este servidor", "this server") : m)}</span>
               <input data-watts="${esc(m)}" type="number" min="0" max="5000" step="1" placeholder="—" value="${esc(guardados[m] ?? "")}">
               <span class="dim small">W</span>
             </div>`).join("");
@@ -3081,7 +3095,7 @@ function renderSettings() {
         <div>
           <div class="benchrow">
             <select id="setbenchworker">${(state.workers.length ? state.workers : [{name:"local"}]).map((w) =>
-              `<option value="${esc(w.name)}" ${w.name === (state.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? L("este servidor", "this server") : w.name)}</option>`).join("")}</select>
+              `<option value="${esc(w.name)}" ${w.name === (state.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}</option>`).join("")}</select>
             <select id="setbenchpreset">${presets.map((p) =>
               `<option value="${esc(p.full)}" ${p.full === (st.default_preset || (presets[0] || {}).full) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
             <button class="btn tiny" id="setbenchgo">${L("Probar ahora", "Test now")}</button>
@@ -3192,7 +3206,7 @@ async function runBenchmark() {
   const preset = presetSel.value;
   const presetNombre = presetSel.options[presetSel.selectedIndex] ? presetSel.options[presetSel.selectedIndex].textContent : preset;
   const worker = $("#setbenchworker").value;
-  const nombre = worker === "local" ? L("este servidor", "this server") : worker;
+  const nombre = worker === "local" ? localName("este servidor", "this server") : worker;
   if (!preset) { toast(L("Elige un perfil", "Pick a profile"), "bad"); return; }
   const codecs = [];
   if ($("#benchh264") && $("#benchh264").checked) codecs.push("h264");
@@ -3221,7 +3235,7 @@ async function runBenchmark() {
 
 // Pinta el estado de las pruebas (y sigue sondeando) para una máquina.
 async function benchTick(worker, presetNombre) {
-  const nombre = worker === "local" ? L("este servidor", "this server") : worker;
+  const nombre = worker === "local" ? localName("este servidor", "this server") : worker;
   const paso = async () => {
     const caja = $("#benchprog");
     if (!caja) return;                      // se salió de Ajustes
@@ -3339,6 +3353,7 @@ $("#settingssave").addEventListener("click", async () => {
   const values = {
     lang: $("#setlang").value,
     theme: $("#settheme").value,
+    server_name: $("#setservername").value.trim(),
     audio_langs: $("#setaudio").value,
     audio_fallback: $("#setfallback").value,
     sub_langs: $("#setsublangs").value,
@@ -3515,7 +3530,7 @@ function creatorAudioOf(p) {
 
 function creatorMachinesText(enc) {
   if (!enc) return "";
-  const m = (enc.machines || []).map((x) => esc(x === "local" ? L("este servidor", "this server") : x));
+  const m = (enc.machines || []).map((x) => esc(x === "local" ? localName("este servidor", "this server") : x));
   return m.length
     ? L(`Disponible en: ${m.join(", ")}`, `Available on: ${m.join(", ")}`)
     : `⚠ ${L("Ninguna máquina conectada tiene este codificador.", "No connected machine has this encoder.")}`;
