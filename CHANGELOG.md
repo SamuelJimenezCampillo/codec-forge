@@ -1,5 +1,34 @@
 # Cambios
 
+## 1.5.1 — 2026-12-15
+
+Afinar perfiles buscando el RF que cumple un SSIM objetivo, pruebas de
+conversión con tres fragmentos repartidos y reproductor para la cola.
+
+- **Afinar perfil**: botón para buscar el RF/ICQ que da el SSIM objetivo
+  (± margen, configurables en Ajustes → Calidad; por defecto 0,98 ± 0,005).
+  Mide tres fragmentos de 10 s en huecos distintos de los de la prueba, ajusta
+  el RF con saltos y bisección (hasta 12 iteraciones) y, antes de guardarlo,
+  lanza una prueba independiente de 3×20 s en otros puntos. Solo guarda el RF
+  si esa prueba confirma el objetivo; si no, sigue afinando. Ventana inmediata
+  con el progreso de cada fragmento y tooltip con el SSIM de cada iteración;
+  evita sesiones duplicadas, se puede cancelar y limpia sus trozos.
+- **Pruebas de conversión**: tres fragmentos de 20 s (inicio, centro y final)
+  unidos sin pérdida en un único ffmpeg con marcas de tiempo continuas. Cada
+  prueba tiene un fichero propio (`… - prueba · #id.mkv`), muestra las pistas
+  de audio y subtítulos que conservará el original (con el idioma con nombre y
+  si son «original» o «convertida») y calcula el ahorro frente a la parte
+  proporcional del original, además de estimar tamaño y tiempo del vídeo
+  completo. La tarjeta aparece al instante mientras se cortan los fragmentos y
+  el refresco de la lista ya no pausa el vídeo de otra prueba.
+- **Cola**: reproductor para ver las conversiones terminadas desde la propia
+  web.
+- **Perfiles y ajustes**: reordenar perfiles con las flechas y nombre de la
+  máquina configurable (también en los mensajes del servidor).
+- **Corrección**: la prueba del afinado se lanza aunque ya hubiera otra prueba
+  del mismo vídeo y perfil en cola; los errores al lanzarla cierran la sesión
+  en vez de dejarla esperando. 440 pruebas.
+
 ## 1.5.0 — 2026-12-15
 
 Probar antes de convertir (trozo de 30 s con reproductor), autosustitución

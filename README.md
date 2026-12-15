@@ -103,7 +103,7 @@ Si no quieres el código en tu equipo, basta con un fichero:
 
 La imagen (`ghcr.io/samueljimenezcampillo/codec-forge`) se publica en cada
 versión para `amd64` y `arm64`. Por defecto baja `latest`; para fijar una
-versión, `TAG=1.5.0 docker compose up -d`.
+versión, `TAG=1.5.1 docker compose up -d`.
 
 ### Etiquetas de la imagen <a id="etiquetas-de-la-imagen"></a>
 
@@ -115,10 +115,10 @@ nueva. Se ven sin arrancar el contenedor:
 
     docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' codec-forge
 
-La versión la pone el workflow desde el tag (`v1.5.0` → `1.5.0`) y **falla el
+La versión la pone el workflow desde el tag (`v1.5.1` → `1.5.1`) y **falla el
 build si no coincide con `app/version.py`**, así que la etiqueta no puede decir
-una cosa y el código otra. Al construir a mano, `VERSION=1.5.0 docker compose
-build` (o `docker build --build-arg VERSION=1.5.0 .`); sin nada, la imagen se
+una cosa y el código otra. Al construir a mano, `VERSION=1.5.1 docker compose
+build` (o `docker build --build-arg VERSION=1.5.1 .`); sin nada, la imagen se
 identifica como `dev`.
 
 ### Con rutas propias <a id="con-rutas-propias"></a>
@@ -231,7 +231,7 @@ Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
 
 `.env`:
 
-    TAG=1.5.0
+    TAG=1.5.1
     PORT=8099
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
@@ -664,12 +664,13 @@ queda en cola y se hace al terminar, en vez de rechazarse. Los agentes necesitan
 ### Probar antes de convertir (tres fragmentos de 20 s) <a id="probar-conversion"></a>
 
 En Biblioteca, el botón **Probar conversión** (al lado de Convertir) coge **tres
-fragmentos de 20 s** repartidos por el vídeo (inicio, centro y final; cortados
-sin recodificar con `ffmpeg` y unidos en un montaje de 60 s), lo convierte con
-el perfil y la máquina elegidos y le pasa las mismas
-comprobaciones que a una conversión real, incluido el SSIM. El resultado se
-guarda en `Convertidos/pruebas/` y aparece en la pestaña **Prueba**, al lado de
-Cola, con un reproductor para verlo y escucharlo.
+fragmentos de 20 s** repartidos por el vídeo (inicio, centro y final) y los une
+sin pérdida en un montaje de 60 s con un único `ffmpeg` (para que las marcas de
+tiempo sean continuas). Lo convierte con el perfil y la máquina elegidos y le
+pasa las mismas comprobaciones que a una conversión real, incluido el SSIM. El
+resultado se guarda en `Convertidos/pruebas/` con un nombre propio
+(`… - prueba · #id.mkv`) y aparece en la pestaña **Prueba**, al lado de Cola,
+con un reproductor para verlo y escucharlo.
 
 - Por defecto espera a que su máquina quede libre: pasa delante de lo que haya
   en cola, pero no corta la conversión que ya esté en marcha. No sale en la
@@ -689,23 +690,32 @@ Cola, con un reproductor para verlo y escucharlo.
 - **Borrar prueba** elimina el vídeo de prueba y el trozo temporal.
 - El trozo se guarda en `Convertidos/pruebas/.fuente-…` mientras dura la prueba
   y se borra al terminar (o al medir el SSIM, si la prueba corrió en un agente).
+- La verificación enseña las pistas de audio y subtítulos que conserva el
+  original (idioma con nombre, y si son «original» o «convertida»), el ahorro
+  frente a la parte proporcional del original y una estimación de tamaño y
+  tiempo del vídeo completo. La tarjeta aparece al instante mientras se cortan
+  los fragmentos.
 
 ### Afinar el RF de un perfil (SSIM objetivo) <a id="afinar-perfil"></a>
 
 En **Perfiles**, cada perfil tiene un botón **Afinar perfil**. Se elige un vídeo
 de la biblioteca, la máquina, un **SSIM objetivo** (por defecto 0,98) y un
-**margen** (por defecto ±0,005). La app corta tres fragmentos de 10 s (al 10 %,
-50 % y 80 % del vídeo), los convierte con el perfil (un trabajo de prueba por
-fragmento) y calcula la media del SSIM.
+**margen** (por defecto ±0,005). La app corta tres fragmentos de 10 s en huecos
+distintos de los que usa la prueba (para no medir dos veces las mismas
+escenas), los convierte con el perfil (un trabajo de prueba por fragmento) y
+calcula la media del SSIM.
 
 - Si la media está fuera del objetivo, sube o baja el RF/ICQ y repite. El salto
   es de **2** cuando el SSIM está cerca del objetivo y de **5** cuando está
   lejos; si ya hay medidas a ambos lados del objetivo, prueba entre ellas para
   no pasarse. Como máximo 12 iteraciones.
-- Se para en cuanto la media queda dentro del objetivo ± margen y **guarda ese
-  RF en el perfil** (si el perfil es de sistema, HandBrake lo guarda como copia
-  en *Importados* con «(editado)», igual que Editar). Si no converge, guarda el
-  RF cuya media quedó más cerca e indica el SSIM obtenido.
+- Cuando la media queda dentro del objetivo ± margen, **no guarda todavía**:
+  lanza una prueba independiente de 3×20 s en otros puntos del vídeo. Solo
+  guarda ese RF en el perfil si esa prueba también queda dentro; si no, sigue
+  afinando. Si el perfil es de sistema, HandBrake lo guarda como copia en
+  *Importados* con «(editado)», igual que Editar.
+- Si no converge (o la prueba independiente no confirma y ya no hay más RF que
+  probar), guarda el RF cuya media quedó más cerca e indica el SSIM obtenido.
 - Usa exactamente la cola y las pausas de **Probar conversión**: es un trabajo
   de prueba más por máquina; si hay una prueba o un afinado en marcha, lo
   demás espera. Los fragmentos temporales se borran al terminar.
@@ -1266,7 +1276,7 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **426 pruebas**. La CI las pasa sin root y sin
+chat ajeno). Ahora mismo son **440 pruebas**. La CI las pasa sin root y sin
 `/data`: todo lo que escriben va a una carpeta temporal.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación
