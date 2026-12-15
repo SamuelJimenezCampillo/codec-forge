@@ -527,3 +527,8 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 #bulkcancel,#bulkdel{background:#f87171 !important;color:#071018 !important;border:0;font-weight:600}
 #bulkdelout,#replacestop{background:#f87171 !important;color:#071018 !important;border:0;font-weight:600}
 #bulkclear{background:#94a3b8 !important;color:#071018 !important;border:0;font-weight:600}
+/* prueba de conversión: acciones con color */
+#view-tests .testcard .btn[data-tact]{border:0;font-weight:600}
+#view-tests .testcard .btn[data-tact="full"]{background:#34d399;color:#071018}
+#view-tests .testcard .btn[data-tact="cancel"]{background:#eab308;color:#1b1404}
+#view-tests .testcard .btn[data-tact="del"]{background:#f87171;color:#071018}
