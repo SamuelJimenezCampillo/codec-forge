@@ -126,10 +126,10 @@ identifica como `dev`.
 `codec-forge-worker`); cada workflow comprueba su propia fuente, `app/version.py`
 o `WORKER_VERSION` en `worker.py`. Así una versión de la app no obliga a
 actualizar los agentes si `worker.py` no ha cambiado, y el agente puede sacar
-versión propia cuando cambie. La primera versión independiente del agente es
-`worker-v1.5.1` (coincide con la versión de la app en esta publicación). `VERSION`
+versión propia cuando cambie. La versión actual del agente es
+`worker-v1.5.2`, independiente de la versión de la app. `VERSION`
 en `worker.py` sigue siendo el nivel de protocolo con el servidor, no la versión
-comercial. Para fijar la imagen del agente: `WORKER_TAG=1.5.1 docker compose -f
+comercial. Para fijar la imagen del agente: `WORKER_TAG=1.5.2 docker compose -f
 docker-compose.worker.image.yml up -d`.
 
 ### Con rutas propias <a id="con-rutas-propias"></a>
@@ -1085,7 +1085,7 @@ la imagen publicada.
     LIBRARY_PATH=/ruta/a/la/biblioteca OUTPUT_PATH=/ruta/a/convertidos \
     docker compose up -d
 
-La imagen del agente tiene su **versión propia** (`WORKER_TAG=1.5.1`, o
+La imagen del agente tiene su **versión propia** (`WORKER_TAG=1.5.2`, o
 `latest` por defecto), independiente de la de la app: las versiones del agente
 se publican con tags `worker-vX.Y.Z` y solo se construyen cuando cambia
 `worker.py`. El agente no necesita actualizarse en cada versión de la app.
@@ -1293,7 +1293,7 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **446 pruebas**. La CI las pasa sin root y sin
+chat ajeno). Ahora mismo son **447 pruebas**. La CI las pasa sin root y sin
 `/data`: todo lo que escriben va a una carpeta temporal.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación

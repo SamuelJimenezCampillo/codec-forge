@@ -43,8 +43,8 @@ FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
 # 7: pide una prueba extra si el servidor permite «pruebas mientras codifica»
 VERSION = "7"
 # versión propia del agente (independiente de la versión de la app; tags
-# worker-v1.5.1). VERSION es el nivel de protocolo, no la versión comercial.
-WORKER_VERSION = "1.5.1"
+# worker-v1.5.2). VERSION es el nivel de protocolo, no la versión comercial.
+WORKER_VERSION = "1.5.2"
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 
@@ -524,12 +524,13 @@ def _hard_kill(pid):
         pass
 
 
-def _video_info(path):
-    """(ancho, alto, duración en s, es_10bit) del primer vídeo."""
+def _ssim_info(path):
+    """Ancho, alto, duración, 10 bits y retraso inicial del primer vídeo."""
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=width,height,pix_fmt:format=duration", "-of", "json", path],
+             "stream=width,height,pix_fmt,start_time:format=duration",
+             "-of", "json", path],
             capture_output=True, text=True, timeout=180)
         d = json.loads(r.stdout or "{}")
         v = (d.get("streams") or [{}])[0]
@@ -537,23 +538,63 @@ def _video_info(path):
         h = int(v.get("height") or 0) or None
         dur = float((d.get("format") or {}).get("duration") or 0)
         diez = "10" in str(v.get("pix_fmt") or "")
-        return w, h, dur, diez
+        try:
+            off = float(v.get("start_time") or 0)
+        except (TypeError, ValueError):
+            off = 0.0
+        return {"w": w, "h": h, "dur": dur, "diez": diez, "off": off}
     except Exception:  # noqa: BLE001
-        return None, None, 0.0, False
+        return {"w": None, "h": None, "dur": 0.0, "diez": False, "off": 0.0}
+
+
+def _ssim_ventana(src, out, w, h, fmt, ini, dur, out_w=None, out_h=None,
+                  src_off=0.0, out_off=0.0):
+    """SSIM de un tramo, buscando cada fichero con su propio retraso.
+
+    Si la salida viene recortada (bandas negras), estirarla a w×h desalinea
+    la imagen y hunde el SSIM: se escala conservando aspecto y se centra.
+    Tiene que coincidir con `_ssim_ventana` de app/jobs.py.
+    """
+    out_w = int(out_w or w)
+    out_h = int(out_h or h)
+    busca_s = ["-ss", f"{0.0 if ini <= 0 else ini + src_off:.3f}",
+               "-t", f"{dur:.3f}"]
+    busca_o = ["-ss", f"{0.0 if ini <= 0 else ini + out_off:.3f}",
+               "-t", f"{dur:.3f}"]
+    if (out_w, out_h) == (w, h):
+        cadena_o = f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b]"
+    else:
+        cadena_o = (f"[1:v]scale={w}:{h}:force_original_aspect_ratio=decrease:"
+                    f"flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,"
+                    f"format={fmt}[b]")
+    lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
+             f"{cadena_o};[a][b]ssim")
+    r = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostats", *busca_s, "-i", src,
+         *busca_o, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
+        capture_output=True, text=True, timeout=3600,
+    )
+    m = re.findall(r"All:([\d.]+)", r.stderr or "")
+    if not m:
+        raise RuntimeError("SSIM no disponible: " + (r.stderr or "")[-160:])
+    return float(m[-1])
 
 
 def run_ssim(task):
     """SSIM entre original y conversión: media de 5 tramos repartidos.
 
-    Como en el servidor: medir solo los primeros 60 s da falsos positivos
-    (el arranque de una película suele ser el peor trozo) y bajar el 10-bit a
-    8-bit penaliza el número sin motivo.
+    Igual que `compute_ssim` del servidor, incluyendo recortes de bandas
+    negras y desfases de start_time. Medir solo los primeros 60 s da falsos
+    positivos y bajar el 10-bit a 8-bit penaliza el número sin motivo.
     """
     src, out = task.get("path"), task.get("out_path")
-    w, h, total, diez = _video_info(src)
-    if not (w and h):
+    si = _ssim_info(src)
+    if not (si["w"] and si["h"]):
         raise RuntimeError("no pude leer la resolución del original")
-    fmt = "yuv420p10le" if diez else "yuv420p"
+    w, h, total = si["w"], si["h"], si["dur"]
+    oi = _ssim_info(out)
+    out_w, out_h = oi["w"] or w, oi["h"] or h
+    fmt = "yuv420p10le" if si["diez"] else "yuv420p"
     n, presupuesto = 5, 60.0
     if total <= 0 or total <= presupuesto:
         tramos = [(0.0, total if total > 0 else presupuesto)]
@@ -564,20 +605,9 @@ def run_ssim(task):
             centro = total * (i + 0.5) / n
             ini = min(max(0.0, centro - trozo / 2), total - trozo)
             tramos.append((ini, trozo))
-    valores = []
-    for ini, dur in tramos:
-        lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
-                 f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b];[a][b]ssim")
-        busca = ["-ss", f"{ini:.3f}", "-t", f"{dur:.3f}"]
-        r = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-nostats", *busca, "-i", src,
-             *busca, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
-            capture_output=True, text=True, timeout=3600,
-        )
-        m = re.findall(r"All:([\d.]+)", r.stderr or "")
-        if not m:
-            raise RuntimeError("SSIM no disponible: " + (r.stderr or "")[-160:])
-        valores.append(float(m[-1]))
+    valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur,
+                             out_w, out_h, si["off"], oi["off"])
+               for ini, dur in tramos]
     return sum(valores) / len(valores)
 
 

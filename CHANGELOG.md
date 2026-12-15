@@ -1,5 +1,13 @@
 # Cambios
 
+## Agente 1.5.2 — 2026-12-15
+
+- **Corrección**: el agente mide el SSIM igual que el servidor también cuando
+  HandBrake recorta bandas negras o el original y la salida tienen desfases de
+  `start_time`. Antes estiraba la salida recortada sobre el original y podía
+  dar un SSIM más bajo que el servidor, provocando avisos falsos o impidiendo
+  una autosustitución válida. Prueba de paridad entre ambos cálculos. 447 pruebas.
+
 ## 1.5.1 — 2026-12-15
 
 Afinar perfiles buscando el RF que cumple un SSIM objetivo, pruebas de
@@ -35,7 +43,7 @@ conversión con tres fragmentos repartidos y reproductor para la cola.
   en vez de dejarla esperando; cancelar o reiniciar durante la preparación ya no
   deja sesiones colgadas ni trozos temporales; la prueba comprueba las pistas
   simuladas contra las del original y el corte de los fragmentos funciona en
-  fuentes WebM. 446 pruebas.
+  fuentes WebM. 447 pruebas.
 
 ## 1.5.0 — 2026-12-15
 
