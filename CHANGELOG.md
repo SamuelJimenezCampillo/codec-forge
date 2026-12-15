@@ -26,12 +26,16 @@ conversión con tres fragmentos repartidos y reproductor para la cola.
   web.
 - **Perfiles y ajustes**: reordenar perfiles con las flechas y nombre de la
   máquina configurable (también en los mensajes del servidor).
+- **Versiones separadas**: la app se publica con tags `vX.Y.Z` y el agente con
+  tags `worker-vX.Y.Z` (`WORKER_VERSION` en `worker.py`); cada tag construye
+  solo su imagen. El agente estrena su propia versión independiente,
+  **1.6.0**, sin obligar a actualizar los agentes en cada versión de la app.
 - **Corrección**: la prueba del afinado se lanza aunque ya hubiera otra prueba
   del mismo vídeo y perfil en cola; los errores al lanzarla cierran la sesión
   en vez de dejarla esperando; cancelar o reiniciar durante la preparación ya no
   deja sesiones colgadas ni trozos temporales; la prueba comprueba las pistas
   simuladas contra las del original y el corte de los fragmentos funciona en
-  fuentes WebM. 444 pruebas.
+  fuentes WebM. 446 pruebas.
 
 ## 1.5.0 — 2026-12-15
 
