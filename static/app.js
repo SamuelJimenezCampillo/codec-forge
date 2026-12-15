@@ -3586,7 +3586,7 @@ async function renderPresetsList() {
         const abierto = state.presetEdit === p.full;
         const meta = [p.encoder, p.quality != null ? `q${p.quality}` : "",
                       p.speed ? `v${p.speed}` : ""].filter(Boolean).join(" · ");
-        return `<div class="plitem${abierto ? " editing" : ""}" style="--i:${items.indexOf(p)}">
+        return `<div class="plitem${abierto ? " editing" : ""}">
           <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
           <small class="dim">${esc(meta)}</small>
           <span class="plactions">
@@ -3687,6 +3687,14 @@ $("#presetsnew").addEventListener("click", () => {
 });
 
 $("#presetslist").addEventListener("click", async (e) => {
+  // los botones de acción (Duplicar/Editar/Borrar) hacen una animación corta
+  // al pulsarlos antes de ejecutar su acción
+  const pulsado = e.target.closest(".plactions button");
+  if (pulsado && !pulsado.classList.contains("pressing")) {
+    pulsado.classList.add("pressing");
+    setTimeout(() => pulsado.classList.remove("pressing"), 260);
+    await new Promise((ok) => setTimeout(ok, 190));
+  }
   const dele = e.target.closest("[data-delpreset]");
   if (dele) {
     const full = dele.dataset.delpreset;
@@ -3855,15 +3863,7 @@ $("#presetslist").addEventListener("click", async (e) => {
 function openPresets(on) {
   $("#presetsmodal").hidden = !on;
   state.creatorOpts = null;              // las máquinas (y sus codificadores) pueden haber cambiado
-  if (on) {
-    // animación de entrada solo al abrir el panel; los repintados de dentro
-    // (editar, duplicar…) no la repiten para que la lista no parpadee
-    const lista = $("#presetslist");
-    lista.classList.add("anim");
-    clearTimeout(openPresets._t);
-    openPresets._t = setTimeout(() => lista.classList.remove("anim"), 1600);
-    renderPresetsList();
-  }
+  if (on) renderPresetsList();
 }
 
 $("#presetsbtn").addEventListener("click", () => openPresets(true));
