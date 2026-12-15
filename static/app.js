@@ -874,13 +874,17 @@ function testChecksHtml(prueba) {
 
 function testCardHtml(t) {
   const maq = (t.worker || "local") === "local" ? esc(localName("este servidor", "this server")) : esc(t.worker);
+  const preparando = t.status === "preparing";
   const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
   const activo = t.status === "queued" || t.status === "running";
-  const barPct = t.status === "done" ? 100 : pct;
+  const barPct = t.status === "done" ? 100 : (preparando ? 0 : pct);
   const pctTxt = t.status === "running"
     ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "")
     : "";
-  const msg = t.message ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(t.message))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
+  const msgTxt = preparando
+    ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…")
+    : t.message;
+  const msg = msgTxt ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(msgTxt))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
   const video = (t.status === "done" && t.video && t.out_path)
     ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${t.id}/video"></video>
        <div class="dim small">${L("Guardado en", "Saved in")}: <code>${esc(t.out_path)}</code></div>`
@@ -895,14 +899,14 @@ function testCardHtml(t) {
     (t.status === "done")
       ? `<button class="btn tiny" data-tact="full" data-id="${t.id}">${L("Convertir completamente", "Convert full video")}</button>` : "",
     activo ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
-    !activo ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
+    !activo && !preparando ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
   ].filter(Boolean).join(" ");
   return `<div class="job testcard ${t.status}" data-id="${t.id}">
     <div class="jobtop">
       <div class="jobname" title="${esc(t.path || t.name)}">${esc(t.name)}</div>
       <span class="st ${t.status}">${statusLabel(t.status)}</span>
     </div>
-    <div class="jobmeta dim small">${esc(t.preset_full || t.preset || "")} · 🖥 ${maq} · ${L("del minuto", "from minute")} ${fmtMinSeg(t.test_at)} · ${Math.round(t.duration || 30)} s · ${fmtDate(t.created)}</div>
+    <div class="jobmeta dim small">${esc(t.preset_full || t.preset || "")} · 🖥 ${maq}${preparando ? "" : ` · ${L("del minuto", "from minute")} ${fmtMinSeg(t.test_at)}`} · ${Math.round(t.duration || 60)} s${preparando ? "" : ` · ${fmtDate(t.created)}`}</div>
     <div class="bar"><div class="bar-fill" data-testbar style="width:${barPct}%"></div></div>
     <div class="jobmeta dim small" data-testpct>${pctTxt}</div>
     ${msg}
@@ -918,12 +922,16 @@ function testCardHtml(t) {
 function renderTests(list) {
   const box = $("#tests");
   if (!box) return;
+  const pendientes = (state.testStarting || []).map((p, i) => ({
+    ...p, id: `pend${i}`, pending: true, status: "preparing", progress: 0,
+  }));
+  const todo = [...pendientes, ...list];
   const empty = $("#testsempty");
-  if (empty) empty.hidden = list.length > 0;
+  if (empty) empty.hidden = todo.length > 0;
   const existentes = new Map([...box.children].map((el) => [String(el.dataset.id), el]));
   const keep = new Set();
   let pos = 0;
-  for (const t of list) {
+  for (const t of todo) {
     const id = String(t.id);
     const sig = testSig(t);
     let el = existentes.get(id);
@@ -986,14 +994,44 @@ $("#testconv").addEventListener("click", async () => {
   state.testBusy = true;
   const btn = $("#testconv");
   btn.disabled = true;
+  // La tarjeta aparece ya en Prueba; se rellena cuando el servidor corta los
+  // fragmentos y encola el trabajo (igual que la ventana del afinado).
+  const presetName = ((state.presets || []).find((p) => p.full === state.preset) || {}).name
+    || state.preset;
+  state.testStarting = paths.map((path) => ({
+    name: String(path).split("/").pop(),
+    path,
+    preset_full: state.preset,
+    preset: presetName,
+    worker: state.worker || "local",
+    duration: 60,
+  }));
+  setView("tests");
+  renderTests(state.tests || []);
   try {
-    const r = await fetch("/api/tests", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) { toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad"); return; }
+    let r, d;
+    try {
+      r = await fetch("/api/tests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
+      });
+      d = await r.json().catch(() => ({}));
+    } catch (e) {
+      state.testStarting = [];
+      renderTests(state.tests || []);
+      setView("lib");
+      toast(L("No se pudo lanzar la prueba", "Could not start the test"), "bad");
+      return;
+    }
+    if (!r.ok) {
+      state.testStarting = [];
+      renderTests(state.tests || []);
+      setView("lib");
+      toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad");
+      return;
+    }
+    state.testStarting = [];
     const sk = d.skipped || [];
     let msg = L(`${d.created} prueba(s) en marcha: tres fragmentos de 20 s del vídeo`,
                `${d.created} test(s) running: three 20 s clips from the video`);
@@ -1015,6 +1053,9 @@ $("#testconv").addEventListener("click", async () => {
       markRows(false);
       syncSelectAll();
       setView("tests");
+    } else {
+      renderTests(state.tests || []);
+      setView("lib");
     }
   } finally {
     state.testBusy = false;
@@ -1071,8 +1112,8 @@ $("#tests").addEventListener("click", async (e) => {
 
 /* ---------------- cola ---------------- */
 const STATUS_LABEL = {
-  es: { queued: "en cola", running: "convirtiendo", done: "terminado", error: "error", canceled: "cancelado" },
-  en: { queued: "queued", running: "converting", done: "done", error: "error", canceled: "canceled" },
+  es: { queued: "en cola", preparing: "preparando", running: "convirtiendo", done: "terminado", error: "error", canceled: "cancelado" },
+  en: { queued: "queued", preparing: "preparing", running: "converting", done: "done", error: "error", canceled: "canceled" },
 };
 const statusLabel = (st) => (STATUS_LABEL[LANG] || STATUS_LABEL.es)[st] || st;
 
