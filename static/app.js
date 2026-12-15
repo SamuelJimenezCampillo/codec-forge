@@ -928,6 +928,14 @@ function renderTests(list) {
   const todo = [...pendientes, ...list];
   const empty = $("#testsempty");
   if (empty) empty.hidden = todo.length > 0;
+  // Quita primero lo que sobra o ha cambiado de firma. Así, al insertar una
+  // tarjeta nueva arriba, las demás no se tienen que mover: mover un <video>
+  // en el DOM lo pausa y reinicia (se notaba al refrescar con otra prueba).
+  const quiero = new Map(todo.map((t) => [String(t.id), testSig(t)]));
+  for (const el of [...box.children]) {
+    const id = String(el.dataset.id);
+    if (!quiero.has(id) || quiero.get(id) !== el.dataset.sig) el.remove();
+  }
   const existentes = new Map([...box.children].map((el) => [String(el.dataset.id), el]));
   const keep = new Set();
   let pos = 0;
@@ -947,9 +955,10 @@ function renderTests(list) {
       }
       const msgEl = el.querySelector("[data-testmsg]");
       if (msgEl) msgEl.innerHTML = t.message ? `<span>${esc(tmsg(t.message))}</span>` : "";
-      // solo mover si no está ya en su sitio: quitar y reinsertar un <video>
-      // lo pausa aunque el orden no haya cambiado
-      if (box.children[pos] !== el) box.insertBefore(el, box.children[pos] || null);
+      // Si lleva un vídeo, nunca se mueve: quitar y reinsertar lo pausa.
+      if (box.children[pos] !== el && !el.querySelector("video")) {
+        box.insertBefore(el, box.children[pos] || null);
+      }
       pos += 1;
       continue;
     }
