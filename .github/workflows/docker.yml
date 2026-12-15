@@ -1,21 +1,34 @@
 name: imagen
 
-# Publica la imagen en GitHub Container Registry al empujar una etiqueta (v1.0.0
-# → ghcr.io/samueljimenezcampillo/codec-forge:1.0.0) y deja :latest.
-# También se puede lanzar a mano desde la pestaña Actions.
+# Publica las imágenes en GitHub Container Registry con versiones SEPARADAS:
+#   - app:    tag v1.5.0        → ghcr.io/.../codec-forge:1.5.0        (app/version.py)
+#   - agente: tag worker-v1.6.0 → ghcr.io/.../codec-forge-worker:1.6.0 (WORKER_VERSION en worker.py)
+# Cada tag construye solo su imagen; una versión de la app no toca el agente si
+# worker.py no ha cambiado. También se puede lanzar a mano desde Actions.
 #
 # Las etiquetas OCI (org.opencontainers.image.*) viven en los Dockerfile; aquí
-# solo se les pasan los valores. La versión sale del tag y se compara con
-# app/version.py: si no cuadran, el build falla antes de publicar una imagen que
-# diga una versión y contenga otra.
+# solo se les pasan los valores. La versión sale del tag y se compara con su
+# fuente: si no cuadran, el build falla antes de publicar una imagen que diga
+# una versión y contenga otra.
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "worker-v*"]
   workflow_dispatch:
+    inputs:
+      componente:
+        description: Qué imagen construir a mano
+        type: choice
+        options: [ambos, app, worker]
+        default: ambos
 
 jobs:
   publicar:
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (github.event.inputs.componente == 'ambos' || github.event.inputs.componente == 'app'))
+      || (github.event_name == 'push' &&
+          startsWith(github.ref_name, 'v') && !startsWith(github.ref_name, 'worker-v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -46,8 +59,8 @@ jobs:
             # lanzado a mano, sin tag: versión de la app + commit corto
             etiqueta="${version}-$(echo "${GITHUB_SHA}" | cut -c1-7)"
           fi
-          echo "tag=${etiqueta}" >> "$GITHUB_OUTPUT"
-          echo "fecha=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "tag=${etiqueta}" >> "${GITHUB_OUTPUT}"
+          echo "fecha=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
           echo "versión de la imagen: ${etiqueta} (app/version.py: ${version})"
 
       - uses: docker/build-push-action@v6
@@ -63,8 +76,13 @@ jobs:
             BUILD_DATE=${{ steps.etiquetas.outputs.fecha }}
             VCS_REF=${{ github.sha }}
 
-  # agente de conversión (la otra máquina), mismo trato
+  # agente de conversión (la otra máquina), con su propia versión: solo se
+  # construye al empujar un tag worker-v* (o a mano eligiendo «worker»)
   publicar-agente:
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (github.event.inputs.componente == 'ambos' || github.event.inputs.componente == 'worker'))
+      || (github.event_name == 'push' && startsWith(github.ref_name, 'worker-v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -84,18 +102,24 @@ jobs:
       - name: Etiquetas
         id: etiquetas
         run: |
-          version="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' app/version.py)"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "${GITHUB_REF_NAME#v}" ]; then
-            etiqueta="${GITHUB_REF_NAME#v}"
+          version="$(sed -n 's/^WORKER_VERSION = "\(.*\)"$/\1/p' worker.py)"
+          if [ -z "${version}" ]; then
+            echo "::error::no encuentro WORKER_VERSION en worker.py"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "${GITHUB_REF_NAME#worker-v}" ]; then
+            etiqueta="${GITHUB_REF_NAME#worker-v}"
             if [ "${etiqueta}" != "${version}" ]; then
-              echo "::error::el tag ${GITHUB_REF_NAME} no coincide con app/version.py (${version})"
+              echo "::error::el tag ${GITHUB_REF_NAME} no coincide con worker.py (WORKER_VERSION ${version})"
               exit 1
             fi
           else
+            # lanzado a mano, sin tag: versión del agente + commit corto
             etiqueta="${version}-$(echo "${GITHUB_SHA}" | cut -c1-7)"
           fi
-          echo "tag=${etiqueta}" >> "$GITHUB_OUTPUT"
-          echo "fecha=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "tag=${etiqueta}" >> "${GITHUB_OUTPUT}"
+          echo "fecha=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+          echo "versión de la imagen: ${etiqueta} (worker.py: ${version})"
 
       - uses: docker/build-push-action@v6
         with:

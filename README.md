@@ -121,6 +121,17 @@ una cosa y el código otra. Al construir a mano, `VERSION=1.5.1 docker compose
 build` (o `docker build --build-arg VERSION=1.5.1 .`); sin nada, la imagen se
 identifica como `dev`.
 
+**El agente se versiona por separado.** La app usa tags `vX.Y.Z` (solo construye
+`codec-forge`) y el agente usa tags `worker-vX.Y.Z` (solo construye
+`codec-forge-worker`); cada workflow comprueba su propia fuente, `app/version.py`
+o `WORKER_VERSION` en `worker.py`. Así una versión de la app no obliga a
+actualizar los agentes si `worker.py` no ha cambiado, y el agente puede sacar
+versión propia cuando cambie. La primera versión independiente del agente es
+`worker-v1.6.0` (continúa desde el 1.5.0 que compartía tag con la app). `VERSION`
+en `worker.py` sigue siendo el nivel de protocolo con el servidor, no la versión
+comercial. Para fijar la imagen del agente: `WORKER_TAG=1.6.0 docker compose -f
+docker-compose.worker.image.yml up -d`.
+
 ### Con rutas propias <a id="con-rutas-propias"></a>
 
     cp docker-compose.example.yml docker-compose.yml
@@ -250,7 +261,7 @@ Va aparte y no abre puertos: pide trabajo al servidor.
 
     services:
       worker:
-        image: ghcr.io/samueljimenezcampillo/codec-forge-worker:1.1.0
+        image: ghcr.io/samueljimenezcampillo/codec-forge-worker:${WORKER_TAG:-latest}
         container_name: codec-forge-worker
         restart: unless-stopped
         environment:
@@ -1074,6 +1085,11 @@ la imagen publicada.
     LIBRARY_PATH=/ruta/a/la/biblioteca OUTPUT_PATH=/ruta/a/convertidos \
     docker compose up -d
 
+La imagen del agente tiene su **versión propia** (`WORKER_TAG=1.6.0`, o
+`latest` por defecto), independiente de la de la app: las versiones del agente
+se publican con tags `worker-vX.Y.Z` y solo se construyen cuando cambia
+`worker.py`. El agente no necesita actualizarse en cada versión de la app.
+
 Variables del agente (`docker-compose.worker.yml`):
 
 | Variable | Descripción |
@@ -1082,6 +1098,7 @@ Variables del agente (`docker-compose.worker.yml`):
 | `WORKER_NAME` | Nombre visible en la web (por defecto, el hostname) |
 | `WORKER_POLL` | Segundos entre sondeos |
 | `LOGS_DIR` | Carpeta de logs dentro del contenedor (`/data/logs`) |
+| `WORKER_TAG` | Versión de la imagen del agente (solo `docker-compose.worker.image.yml`; por defecto `latest`) |
 
 La biblioteca y la carpeta de salida deben estar montadas **en las mismas rutas
 que en el servidor** (`/media` y `/output`), porque los comandos de HandBrake
