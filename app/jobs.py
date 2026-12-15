@@ -4984,6 +4984,17 @@ def _tune_finish(tune_id, quality, ssim, history, status, message):
     finally:
         conn.close()
     _tune_cleanup(tune_id)
+    # Al terminar el afinado se lanza una prueba de conversión con el perfil
+    # ya afinado para que el usuario pueda ver el resultado final en «Prueba».
+    if res_full:
+        try:
+            creados, _skipped = start_test([tune["path"]], res_full,
+                                           worker=tune.get("worker") or LOCAL_WORKER)
+            if not creados:
+                print(f"[tune {tune_id}] no se lanzó la prueba final (duplicada o no válida)", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[tune {tune_id}] no se pudo lanzar la prueba final: {type(e).__name__}: {e}",
+                  flush=True)
 
 
 def _tune_fail(tune_id, message):
@@ -5173,6 +5184,7 @@ def _tune_reconcile():
             conn.close()
         for tid in cerradas:
             _tune_cleanup(tid)
+        _resume_stale_test_pause()
     except Exception:  # noqa: BLE001
         pass
 
@@ -5214,7 +5226,33 @@ def cancel_tune(tune_id):
         except Exception:  # noqa: BLE001
             pass
     _tune_cleanup(tune_id)
+    _resume_stale_test_pause(tune.get("worker") or LOCAL_WORKER)
     return True, None
+
+
+def _resume_stale_test_pause(worker=None):
+    """Quita una pausa por prueba si ya no queda ninguna prueba activa.
+
+    Si una sesión de afinado se cancela o la app se reinicia a mitad, un
+    trabajo puede quedarse con pause_test=1 esperando una prueba que ya no
+    existe; se reanuda aquí.
+    """
+    conn = db.connect()
+    try:
+        if worker:
+            workers = [worker]
+        else:
+            workers = [r[0] for r in conn.execute(
+                "SELECT DISTINCT COALESCE(worker, 'local') FROM jobs"
+                " WHERE status = 'running' AND COALESCE(pause_test, 0) = 1")]
+        for w in workers:
+            activa = conn.execute(
+                "SELECT 1 FROM jobs WHERE kind = 'test' AND status IN ('queued', 'running')"
+                " AND COALESCE(worker, 'local') = ? LIMIT 1", (w,)).fetchone()
+            if not activa:
+                _resume_test_pause(w)
+    finally:
+        conn.close()
 
 
 

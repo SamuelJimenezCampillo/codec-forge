@@ -3973,6 +3973,15 @@ class TestRevision150(Base):
         self.assertEqual(float(guardado["quality"]), 32.0)
         # los trozos se borran al terminar
         self.assertFalse(os.path.exists(os.path.join(jobs.OUTPUT_ROOT, "pruebas", "clip-60.0.mkv")))
+        # y se lanza una prueba de conversión con el perfil ya afinado
+        conn = jobs.db.connect()
+        prueba = conn.execute(
+            "SELECT preset_full, status FROM jobs WHERE kind = 'test' AND path = ?"
+            " AND preset_full = ? AND COALESCE(tune_id, 0) = 0 ORDER BY id DESC",
+            (video, tune["result_full"])).fetchone()
+        conn.close()
+        self.assertIsNotNone(prueba)
+        self.assertEqual(prueba["status"], "queued")
 
 if __name__ == "__main__":
     unittest.main()
