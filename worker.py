@@ -42,6 +42,9 @@ FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
 # la vez, perfiles por la ruta de agentes y entrega del resultado con reintentos;
 # 7: pide una prueba extra si el servidor permite «pruebas mientras codifica»
 VERSION = "7"
+# versión propia del agente (independiente de la versión de la app; tags
+# worker-v1.6.0). VERSION es el nivel de protocolo, no la versión comercial.
+WORKER_VERSION = "1.6.0"
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 

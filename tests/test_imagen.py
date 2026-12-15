@@ -62,6 +62,27 @@ class TestEtiquetasOCI(unittest.TestCase):
         assert m is not None          # para el analizador, no para el test
         self.assertRegex(m.group(1), r"^\d+\.\d+\.\d+$")
 
+    def test_el_agente_tiene_version_propia_y_tags_separados(self):
+        """La imagen del agente se versiona aparte: worker-vX.Y.Z y WORKER_VERSION."""
+        yml = leer(".github", "workflows", "docker.yml")
+        self.assertIn("worker-v*", yml)
+        self.assertIn("WORKER_VERSION", yml)
+        self.assertIn("WORKER_VERSION =", yml)
+        self.assertIn("no coincide con worker.py (WORKER_VERSION", yml)
+        # la versión del agente sale de worker.py, no de app/version.py
+        self.assertIn('s/^WORKER_VERSION =', yml)
+        linea = [l for l in leer("worker.py").splitlines()
+                 if l.startswith("WORKER_VERSION")][0]
+        m = re.match(r'^WORKER_VERSION = "(.*)"$', linea)
+        self.assertIsNotNone(m, linea)
+        assert m is not None
+        self.assertRegex(m.group(1), r"^\d+\.\d+\.\d+$")
+
+    def test_el_compose_del_agente_usa_su_propio_tag(self):
+        texto = leer("docker-compose.worker.image.yml")
+        self.assertIn("codec-forge-worker:${WORKER_TAG:-latest}", texto)
+        self.assertNotIn("codec-forge-worker:${TAG", texto)
+
     def test_los_compose_de_construccion_pasan_la_version(self):
         """Los compose que construyen la imagen (no los que bajan la publicada)."""
         for fichero in ("docker-compose.example.yml", "docker-compose.quickstart.yml"):
