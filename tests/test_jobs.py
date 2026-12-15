@@ -3439,12 +3439,15 @@ class TestPruebaConversion(Base):
         self.assertEqual(cmd[cmd.index("-i") + 1], clip)
         self.assertEqual(out, os.path.join(OUT, "pruebas", "Peli - prueba.mkv"))
         self.assertEqual(cmd[cmd.index("-o") + 1], out)
+        self.assertIn("--crop", cmd)
+        self.assertEqual(cmd[cmd.index("--crop") + 1], "0:0:0:0")
         # una conversión normal no cambia
         jid2 = self.add_job("Peli.mkv", status="queued", preset_full="AV1 Prueba")
         with mock.patch.object(jobs, "_audio_plan", return_value=(["-a", "none"], "")):
             cmd2, out2, _ = jobs._build_cmd(self.job(jid2))
         self.assertEqual(cmd2[cmd2.index("-i") + 1], self.job(jid2)["path"])
         self.assertEqual(out2, os.path.join(OUT, "Peliculas", "Peli.mkv"))
+        self.assertNotIn("--crop", cmd2)
 
     def test_cierre_verifica_contra_el_trozo_y_calcula_ssim(self):
         out = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)

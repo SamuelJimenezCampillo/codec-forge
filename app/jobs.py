@@ -3832,6 +3832,11 @@ def _build_cmd(job):
         "--preset", job["preset"],
         "--no-markers",
     ]
+    if es_prueba:
+        # HandBrake decide el recorte automático mirando el trozo; dos trozos
+        # del mismo vídeo pueden salir con anchos distintos. Un píxel menos
+        # desalinea el SSIM y lo hunde aunque el encode sea bueno.
+        cmd += ["--crop", "0:0:0:0"]
     audio_args, note = _audio_plan(origen, job["preset_full"] or "")
     if job.get("tune_q") is not None:
         # afinado de perfil: el RF de esa iteración manda sobre el del perfil
@@ -4469,12 +4474,34 @@ def _test_output_base(rel, ext):
 
 
 def _cut_test_clip(src, at, seconds, ext):
-    """Corta un trozo del original (sin recodificar) y devuelve su ruta."""
+    """Corta un trozo del original sin pérdida y con marcas de tiempo a cero.
+
+    No se copia el flujo (-c copy): al buscar entre fotogramas clave el trozo
+    empezaba con retraso o con B-frames descuadrados y HandBrake descartaba
+    fotogramas al codificarlo. Eso desalineaba la comparación y el SSIM salía
+    igual de bajo aunque se bajara mucho el RF. Recodificar el trozo en
+    sin pérdida (libx264 qp 0) apenas cuesta unos segundos y lo deja limpio.
+    """
     os.makedirs(_pruebas_root(), exist_ok=True)
     clip = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}{ext}")
+    try:
+        v = _vstream(_probe(src)) or {}
+    except Exception:  # noqa: BLE001
+        v = {}
+    pix = str(v.get("pix_fmt") or "yuv420p")
+    soportados = {"yuv420p", "yuv422p", "yuv444p", "yuv420p10le", "yuv422p10le",
+                  "yuv444p10le", "gray", "gray10le"}
+    if pix in soportados:
+        vargs = ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", pix]
+    else:
+        vargs = ["-c:v", "ffv1", "-level", "3", "-pix_fmt", pix]
+    # el audio se recodifica (no se copia): al copiarlo con -ss entran
+    # paquetes de antes del corte, que con make_zero retrasan el vídeo varios
+    # segundos y estiran el trozo más allá de los 10 s
     cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y",
            "-ss", f"{at:.3f}", "-i", src, "-t", f"{seconds:.3f}",
-           "-map", "0:v:0?", "-map", "0:a?", "-c", "copy", "-map_metadata", "0",
+           "-map", "0:v:0?", "-map", "0:a?", "-c:a", "aac", "-b:a", "192k"] + vargs + [
+           "-map_metadata", "0", "-map_chapters", "-1",
            "-avoid_negative_ts", "make_zero", clip]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
