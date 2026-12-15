@@ -3058,7 +3058,7 @@ def _fmt_dur(sec):
     return f"{sec / 3600:.2f} h"
 
 
-def verify_output(src, out, preset_full):
+def verify_output(src, out, preset_full, size_src=None):
     """Comprobaciones baratas tras convertir: estructura, duración, pistas y decodificación."""
     checks = []
 
@@ -3189,7 +3189,8 @@ def verify_output(src, out, preset_full):
     if ok_ts is not None:
         add("Marcas de tiempo", ok_ts, det_ts, "timestamps")
 
-    src_size = os.path.getsize(src) if os.path.exists(src) else 0
+    src_size = (float(size_src) if size_src
+                else (os.path.getsize(src) if os.path.exists(src) else 0))
     out_size = os.path.getsize(out)
     if src_size:
         saved = (1 - out_size / src_size) * 100
@@ -4157,6 +4158,23 @@ def _drop_outputs(out_base):
             pass
 
 
+def _test_source_share(conn, job):
+    """Bytes del original que corresponden a la duración codificada en la prueba."""
+    try:
+        full = job.get("path")
+        full_size = os.path.getsize(full) if full else 0
+        fila = conn.execute("SELECT duration FROM files WHERE path = ?", (full,)).fetchone()
+        full_dur = float(fila["duration"]) if fila and fila["duration"] else 0.0
+        if full_dur <= 0:
+            full_dur = float(_probe_duration(full) or 0)
+        clip_dur = float(job.get("duration") or 0)
+        if full_size and full_dur > 0 and clip_dur > 0:
+            return float(full_size) * clip_dur / full_dur
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def _test_estimates(conn, job, size, fin):
     """(tamaño, segundos) estimados del vídeo completo a partir de la prueba.
 
@@ -4232,8 +4250,12 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             except OSError:
                 size = None
             _fix_owner(final)
+            # El ahorro debe compararse con la parte proporcional del original,
+            # no con el trozo sin comprimir: si no, salta un «97 % menos» falso.
+            size_src = _test_source_share(conn, job)
             try:
-                checks = verify_output(src, final, job.get("preset_full") or "")
+                checks = verify_output(src, final, job.get("preset_full") or "",
+                                       size_src=size_src)
             except Exception as e:  # noqa: BLE001
                 checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
             ok = bool(checks) and all(c["ok"] for c in checks)
@@ -4830,6 +4852,30 @@ def list_tests(limit=50):
         for r in rows:
             d = dict(r)
             d["video"] = bool(output_file(d))
+            if d["status"] == "done" and d.get("verify") and d.get("out_size"):
+                # Corrige pruebas antiguas que comparaban el ahorro con el trozo
+                # sin comprimir en vez de con la parte proporcional del original.
+                try:
+                    checks = json.loads(d["verify"])
+                except (TypeError, ValueError):
+                    checks = []
+                src_share = _test_source_share(conn, d)
+                if src_share and checks:
+                    cambiado = False
+                    for c in checks:
+                        if c.get("key") == "size" or c.get("label") == "Ahorro de espacio":
+                            saved = (1 - float(d["out_size"]) / src_share) * 100
+                            cuanto = (f"{saved:.0f}% menos" if saved >= 0
+                                      else f"{-saved:.0f}% más")
+                            c["detail"] = (f"{_fmt_bytes(src_share)} → "
+                                           f"{_fmt_bytes(d['out_size'])} ({cuanto})")
+                            c["ok"] = d["out_size"] <= src_share * 1.05
+                            cambiado = True
+                    if cambiado:
+                        d["verify"] = json.dumps(checks, ensure_ascii=False)
+                        conn.execute("UPDATE jobs SET verify = ? WHERE id = ?",
+                                     (d["verify"], d["id"]))
+                        conn.commit()
             if (d["status"] == "done" and d.get("est_size") is None
                     and d.get("out_size") and d.get("duration")):
                 es, et = _test_estimates(conn, d, d["out_size"], d.get("finished"))
