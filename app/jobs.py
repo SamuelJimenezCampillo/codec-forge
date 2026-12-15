@@ -1595,10 +1595,11 @@ def test_preset(base_full, fields, seconds=5):
     enc = (nodo.get("VideoEncoder") or "").lower()
     if aqui is not None and enc not in aqui:
         otras = [m for m in machines_with(enc) if m != LOCAL_WORKER]
+        quien = _server_name()
         return {"ok": False, "log": "", "detail": _T(
-            f"este servidor no tiene el codificador {enc}, así que aquí no se puede probar"
+            f"{quien} no tiene el codificador {enc}, así que aquí no se puede probar"
             + (f"; lo tienen: {', '.join(otras)}" if otras else "; ninguna máquina conectada lo tiene"),
-            f"this server does not have the {enc} encoder, so it can't be tested here"
+            f"{quien} does not have the {enc} encoder, so it can't be tested here"
             + (f"; available on: {', '.join(otras)}" if otras else "; no connected machine has it"))}
     tmpdir = tempfile.mkdtemp(prefix="cf-prueba-")
     try:
@@ -1643,18 +1644,19 @@ def test_preset(base_full, fields, seconds=5):
                                 "--preset", nodo["PresetName"], "--no-markers"],
                                capture_output=True, text=True, timeout=300)
         except FileNotFoundError:
-            return {"ok": False, "detail": _T("HandBrakeCLI no está instalado en este servidor",
-                                              "HandBrakeCLI is not installed on this server"), "log": ""}
+            return {"ok": False, "detail": _T(f"HandBrakeCLI no está instalado en {_server_name()}",
+                                              f"HandBrakeCLI is not installed on {_server_name()}"), "log": ""}
         except subprocess.TimeoutExpired:
             return {"ok": False, "detail": _T("HandBrake tardó demasiado (más de 5 min)",
                                               "HandBrake took too long (over 5 min)"), "log": ""}
         log = ((r.stdout or "") + (r.stderr or ""))[-3000:]
         if r.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
+            quien = _server_name()
             return {"ok": False, "log": log, "detail": _T(
                 f"HandBrake no pudo convertir con este perfil (código {r.returncode}). "
-                "Si el codificador es de tarjeta (NVENC, QSV, VCE), puede que este servidor no la tenga.",
+                f"Si el codificador es de tarjeta (NVENC, QSV, VCE), puede que {quien} no la tenga.",
                 f"HandBrake could not convert with this profile (code {r.returncode}). "
-                "If the encoder is a GPU one (NVENC, QSV, VCE), this server may not have it.")}
+                f"If the encoder is a GPU one (NVENC, QSV, VCE), {quien} may not have it.")}
         data = _probe(out)
         audio = [f'{(s.get("tags") or {}).get("language", "und")} {s.get("codec_name")}'
                  for s in data.get("streams", []) if s.get("codec_type") == "audio"]
@@ -1912,6 +1914,15 @@ def _T(es, en):
         return en if idioma.startswith("en") else es
     except Exception:  # noqa: BLE001
         return es
+
+
+def _server_name(capital=False):
+    """Nombre de esta máquina en los mensajes (Ajustes); si no hay, «este servidor»."""
+    n = (cfg.get("server_name") or "").strip()
+    if n:
+        return n
+    return _T("Este servidor" if capital else "este servidor",
+              "This server" if capital else "this server")
 
 
 def _chk_label(c):
@@ -6570,8 +6581,9 @@ def encoder_problem(worker, preset_full):
     tiene = machine_encoders(worker)
     if not enc or tiene is None or enc in tiene:
         return None
-    quien = worker if (worker or LOCAL_WORKER) != LOCAL_WORKER else _T("este servidor", "this server")
-    otras = [m if m != LOCAL_WORKER else _T("este servidor", "this server") for m in machines_with(enc)]
+    nombre = _server_name()
+    quien = worker if (worker or LOCAL_WORKER) != LOCAL_WORKER else nombre
+    otras = [m if m != LOCAL_WORKER else nombre for m in machines_with(enc)]
     donde = (_T(f"; lo tienen: {', '.join(otras)}", f"; available on: {', '.join(otras)}") if otras
              else _T("; ninguna máquina lo tiene", "; no machine has it"))
     return _T(f"{quien} no tiene el codificador {enc}{donde}",
@@ -6646,7 +6658,7 @@ def workers_status():
         cur.setdefault(w, {"id": r["id"], "name": r["name"], "progress": r["progress"]})
     conn.close()
     raw_slots = cfg.get("worker_slots") or ""
-    out = [{"name": LOCAL_WORKER, "label": "Esta máquina", "host": "",
+    out = [{"name": LOCAL_WORKER, "label": _server_name(capital=True), "host": "",
             "online": True, "current": cur.get(LOCAL_WORKER),
             "running": n_running.get(LOCAL_WORKER, 0),
             "slots": worker_slots(LOCAL_WORKER, raw_slots), "slots_cap": SLOTS_MAX,

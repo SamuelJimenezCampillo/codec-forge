@@ -3599,7 +3599,7 @@ function creatorForm(base, list, opts) {
           ["none", "foreign", "first"].includes(base.sub_burn) ? base.sub_burn : "none"))}
     <div class="pleditfoot">
       <button class="btn tiny" data-pc="create">${editMode ? L("Guardar cambios", "Save changes") : L("Crear perfil", "Create profile")}</button>
-      <button class="btn tiny ghost" data-pc="test" data-tip="${esc(L("Convierte 5 s de un vídeo de prueba con HandBrake en este servidor, sin guardar el perfil.", "Converts 5 s of a test video with HandBrake on this server, without saving the profile."))}">${L("Probar", "Test")}</button>
+      <button class="btn tiny ghost" data-pc="test" data-tip="${esc(L(`Convierte 5 s de un vídeo de prueba con HandBrake en ${localName("este servidor", "this server")}, sin guardar el perfil.`, `Converts 5 s of a test video with HandBrake on ${localName("este servidor", "this server")}, without saving the profile.`))}">${L("Probar", "Test")}</button>
       <button class="btn tiny ghost" data-pc="cancel">${L("Cancelar", "Cancel")}</button>
       <span class="dim small">${L("Se guarda en «Importados». El audio usa un único códec para todas las pistas.", "It is saved under «Importados». Audio uses a single codec for every track.")}</span>
     </div>
@@ -3901,7 +3901,7 @@ $("#presetslist").addEventListener("click", async (e) => {
         const r = await fetch("/api/presets/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         const d = await r.json().catch(() => ({}));
         const lineas = d.ok
-          ? [L("✓ HandBrake acepta el perfil en este servidor.", "✓ HandBrake accepts the profile on this server."),
+          ? [L(`✓ HandBrake acepta el perfil en ${localName("este servidor", "this server")}.`, `✓ HandBrake accepts the profile on ${localName("este servidor", "this server")}.`),
              `${L("Vídeo", "Video")}: ${d.video || "?"}`,
              `${L("Audio", "Audio")} (${L("de", "from")} spa ac3 5.1 + eng aac): ${(d.audio || []).join(", ") || "—"}`,
              `${L("Subtítulos", "Subtitles")} (${L("de", "from")} spa): ${(d.subs || []).join(", ") || "—"}`]
