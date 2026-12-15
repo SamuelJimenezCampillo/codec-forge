@@ -29,6 +29,7 @@ sustitución del original y cálculo de ahorro.
   - [Crear un perfil sin salir de la app](#crear-un-perfil)
   - [Cambiar el CRF y la velocidad de un perfil](#cambiar-el-crf-y-la-velocidad-de-un-perfil)
 - [Verificación de cada conversión](#verificacion-de-cada-conversion)
+  - [Probar antes de convertir (trozo de 30 s)](#probar-conversion)
 - [Sustituir el original (con tu aprobación)](#sustituir-el-original)
   - [Sustituir varios a la vez](#sustituir-varios-a-la-vez)
 - [Vista «Pendientes»](#vista-pendientes)
@@ -643,6 +644,24 @@ otro equipo, su agente lo analiza en cuanto está libre (y avisa del resultado p
 el mismo canal). En este servidor, si hay una conversión en curso el análisis
 queda en cola y se hace al terminar, en vez de rechazarse. Los agentes necesitan
 `ffmpeg` (ya va en `Dockerfile.worker`).
+
+### Probar antes de convertir (trozo de 30 s) <a id="probar-conversion"></a>
+
+En Biblioteca, el botón **Probar conversión** (al lado de Convertir) coge un
+trozo de 30 s de la **mitad** del vídeo (cortado sin recodificar con `ffmpeg`),
+lo convierte con el perfil y la máquina elegidos y le pasa las mismas
+comprobaciones que a una conversión real, incluido el SSIM. El resultado se
+guarda en `Convertidos/pruebas/` y aparece en la pestaña **Prueba**, al lado de
+Cola, con un reproductor para verlo y escucharlo.
+
+- La prueba pasa delante de lo que haya en cola en su máquina, pero no corta
+  la conversión que ya esté en marcha; no sale en la Cola, no cuenta en las
+  estimaciones y no manda avisos de Telegram.
+- **Convertir completamente** encola la conversión del fichero entero con el
+  mismo perfil y máquina, y borra la prueba.
+- **Borrar prueba** elimina el vídeo de prueba y el trozo temporal.
+- El trozo se guarda en `Convertidos/pruebas/.fuente-…` mientras dura la prueba
+  y se borra al terminar (o al medir el SSIM, si la prueba corrió en un agente).
 
 ## Sustituir el original (con tu aprobación) <a id="sustituir-el-original"></a>
 
