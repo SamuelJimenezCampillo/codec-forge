@@ -24,7 +24,7 @@ a{color:var(--accent);text-decoration:none}
 
 /* header */
 .top{
-  display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;
+  display:flex;justify-content:flex-start;align-items:center;gap:16px;flex-wrap:wrap;
   padding:12px 18px;background:var(--panel);border-bottom:1px solid var(--line);
   position:sticky;top:0;z-index:20;
 }
@@ -35,7 +35,7 @@ a{color:var(--accent);text-decoration:none}
 .crumbs a:hover{color:var(--accent)}
 .crumbs .sep{opacity:.4}
 .crumbs .cur{color:var(--txt)}
-.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}
 input[type=search]{
   background:var(--panel2);border:1px solid var(--line);color:var(--txt);
   border-radius:8px;padding:8px 12px;min-width:220px;font-size:13px;outline:none;
@@ -174,9 +174,11 @@ tbody tr.sel{background:#12283f}
 #selcount{font-weight:600}
 
 .queuehead{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:18px 18px 6px;flex-wrap:wrap}
-/* en Ajustes el botón Guardar baja pegado a la cabecera mientras haces scroll */
-.setssave{position:sticky;top:var(--top-h, 0px);z-index:19;display:flex;justify-content:flex-end;
-  padding:0 18px 8px;pointer-events:none;background:linear-gradient(var(--bg) 65%, transparent)}
+/* en Ajustes el botón Guardar está siempre visible, pegado bajo la cabecera,
+   alineado con el borde derecho del contenido centrado */
+.setssave{position:fixed;top:calc(var(--top-h, 66px) + 10px);
+  right:max(18px, calc((100vw - 860px) / 2 + 18px));z-index:19;display:flex;
+  justify-content:flex-end;padding:0;pointer-events:none}
 .setssave .btn{pointer-events:auto;box-shadow:0 6px 16px rgba(0,0,0,.35)}
 .queuehead h2{font-size:15px;margin:0}
 .queuehead p{margin:2px 0 0;font-size:12px}
@@ -354,7 +356,8 @@ body.browsing #folders .folder{cursor:progress}
 .dropzone.busy{opacity:.55}
 
 /* ---------- ajustes ---------- */
-.settings{padding:8px 18px 80px;max-width:860px;display:flex;flex-direction:column;gap:14px}
+.settings{padding:8px 18px 80px;max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+#view-settings .queuehead{max-width:860px;margin:0 auto;padding-left:18px;padding-right:18px;width:100%}
 .setgroup{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 .settitle{font-size:12px;font-weight:700;color:var(--accent);text-transform:uppercase;
   letter-spacing:.4px;margin-bottom:8px}
