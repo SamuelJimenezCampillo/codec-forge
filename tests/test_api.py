@@ -433,7 +433,7 @@ class TestPruebasApi(Base):
 
     def test_ajustes_de_autosustituir(self):
         r = self.client.put("/api/settings", json={"values": {
-            "auto_replace": True, "auto_replace_ssim": "0,975"}})
+            "ssim_auto": True, "auto_replace": True, "auto_replace_ssim": "0,975"}})
         self.assertEqual(r.status_code, 200)
         st = self.client.get("/api/settings").json()["settings"]
         self.assertTrue(st["auto_replace"])
@@ -445,6 +445,21 @@ class TestPruebasApi(Base):
         r = self.client.put("/api/settings", json={"values": {"auto_replace_ssim": 5}})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["settings"]["auto_replace_ssim"], 1.0)
+        self.assertTrue(r.json()["notes"])
+
+    def test_no_deja_autosustituir_sin_analizar_ssim(self):
+        r = self.client.put("/api/settings", json={"values": {
+            "ssim_auto": True, "auto_replace": True}})
+        self.assertTrue(r.json()["settings"]["auto_replace"])
+        # apagar el SSIM apaga la autosustitución y lo dice
+        r = self.client.put("/api/settings", json={"values": {"ssim_auto": False}})
+        st = r.json()["settings"]
+        self.assertFalse(st["auto_replace"])
+        self.assertTrue(any(n["key"] == "auto_replace" for n in r.json()["notes"]))
+        # y no se puede activar con el SSIM apagado
+        r = self.client.put("/api/settings", json={"values": {
+            "ssim_auto": False, "auto_replace": True}})
+        self.assertFalse(r.json()["settings"]["auto_replace"])
         self.assertTrue(r.json()["notes"])
 
 

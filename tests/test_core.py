@@ -141,6 +141,11 @@ class TestEscaneo(Base):
             "#recycle", "@eaDir", "$RECYCLE.BIN"])
         self.assertEqual(vistas, {"Peliculas"})
 
+    def test_no_escanea_la_carpeta_de_salida_de_handbrake(self):
+        vistas = self._arbol(["Peliculas", "HandBrake/Convertidos/Peliculas",
+                              "Otra/convertidos"])
+        self.assertEqual(vistas, {"Peliculas"})
+
     def test_carpetas_propias_por_nombre_o_por_ruta(self):
         settings.update({"scan_skip": "extras, Series/Viejas/ ;"})
         vistas = self._arbol(["Peliculas", "Peliculas/A/Extras", "Series/Viejas/T1",

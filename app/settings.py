@@ -283,6 +283,8 @@ def get_all():
             data.update(_clean(json.loads(raw)))
         except json.JSONDecodeError:
             pass
+    if data.get("auto_replace") and not data.get("ssim_auto"):
+        data["auto_replace"] = False
     return data
 
 
@@ -295,6 +297,14 @@ def update(values, notes=None):
     (una lista) quedan los valores que se descartaron o se ajustaron."""
     data = get_all()
     data.update(_clean(values, notes))
+    # sin medir el SSIM no se puede decidir si sustituir: la autosustitución
+    # depende de «Analizar SSIM tras cada conversión»
+    if data.get("auto_replace") and not data.get("ssim_auto"):
+        data["auto_replace"] = False
+        if notes is not None:
+            notes.append({"key": "auto_replace",
+                          "es": "para sustituir automáticamente hace falta «Analizar SSIM tras cada conversión»: se ha desactivado",
+                          "en": "automatic replace needs “Run SSIM after every conversion”: it has been turned off"})
     conn = db.connect()
     try:
         db.set_meta(conn, KEY, json.dumps(data, ensure_ascii=False))

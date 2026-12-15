@@ -453,6 +453,8 @@ cola conservan el comando con el que se crearon.
   ficheros que hay dentro de las subcarpetas, no solo los de la carpeta actual;
   las carpetas siguen ahí para entrar. Solo aparece en la pestaña Biblioteca:
   en las demás no sirve de nada y se oculta (igual que el buscador).
+- La carpeta `HandBrake` (y `Convertidos`) donde la app deja las conversiones
+  no se escanea ni sale en Biblioteca: no es parte de la biblioteca.
 - **Ocultar convertidos sin sustituir**: casilla en la fila de chips de
   Biblioteca y en los alcances de Pendientes. Esconde los ficheros que ya tienen
   una conversión terminada cuyo original todavía no se ha sustituido (los
@@ -699,10 +701,10 @@ tras convertir»** y fijar el **SSIM mínimo para sustituir** (0,5–1; por defe
 - El **SSIM** medido entre el original y la conversión es **igual o mayor** que
   el mínimo. Si es menor, no se sustituye y se queda en la Cola para revisarla.
 
-Con la autosustitución activada, el SSIM se calcula siempre al terminar aunque
-«Analizar SSIM tras cada conversión» esté apagado. Solo afecta a las
-conversiones terminadas desde que se activó (analizar a mano una conversión
-antigua no la sustituye). Si hay otra sustitución en curso, espera y reintenta;
+La autosustitución **necesita «Analizar SSIM tras cada conversión» activado**:
+sin él la casilla no se puede marcar (y en el servidor, apagar el SSIM apaga
+también la autosustitución). Solo afecta a las conversiones terminadas desde
+que se activó (analizar a mano una conversión antigua no la sustituye). Si hay otra sustitución en curso, espera y reintenta;
 y todo lo demás de sustituir (copia en `_Originales` según `keep_originals`,
 avisos, reescaneo de Jellyfin/Plex) funciona igual que con el botón manual.
 

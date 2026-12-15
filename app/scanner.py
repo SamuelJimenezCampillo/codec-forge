@@ -34,6 +34,8 @@ SKIP_DIRS = {
     "~snapshot",              # NetApp y otros por SMB
     "@__thumb",               # miniaturas de QNAP
     ORIGINALS_NAME.lower(),
+    "handbrake",              # salida de Codec Forge (HandBrake/Convertidos) dentro
+    "convertidos",            # de la biblioteca: no es biblioteca, es ruido
 }
 
 # codec_name de ffprobe -> etiqueta normalizada

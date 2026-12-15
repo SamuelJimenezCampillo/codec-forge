@@ -2905,10 +2905,16 @@ function renderSettings() {
         <label for="setssimmin">${L("Avisar si el SSIM baja de", "Warn if SSIM drops below")}</label>
         <div><input id="setssimmin" type="number" min="0.5" max="1" step="0.01" value="${Number(st.ssim_min ?? 0.95)}"></div>
       </div>
-      ${check("setautoreplace", st.auto_replace, L("Sustituir el original automáticamente tras convertir", "Replace the original automatically after converting"))}
+      <div class="setrow">
+        <label for="setautoreplace">${L("Sustituir el original automáticamente tras convertir", "Replace the original automatically after converting")}</label>
+        <div>
+          <input id="setautoreplace" type="checkbox"${st.auto_replace && st.ssim_auto ? " checked" : ""}${st.ssim_auto ? "" : " disabled"}>
+          ${st.ssim_auto ? "" : `<div class="dim small">${L("Primero activa «Analizar SSIM tras cada conversión»: sin el SSIM no se puede decidir si sustituir.", "First enable “Run SSIM after every conversion”: without SSIM there is no way to decide whether to replace.")}</div>`}
+        </div>
+      </div>
       <div class="setrow">
         <label for="setautoreplacessim">${L("SSIM mínimo para sustituir", "Minimum SSIM to replace")}</label>
-        <div><input id="setautoreplacessim" type="number" min="0.5" max="1" step="0.01" value="${Number(st.auto_replace_ssim ?? 0.98)}">
+        <div><input id="setautoreplacessim" type="number" min="0.5" max="1" step="0.01" value="${Number(st.auto_replace_ssim ?? 0.98)}"${st.ssim_auto && st.auto_replace ? "" : " disabled"}>
           <div class="dim small">${L("Solo sustituye si pasan todas las comprobaciones (las 10) y el SSIM es igual o mayor que este valor. Si alguna falla o el SSIM es menor, la conversión se queda en la Cola sin sustituir.", "Only replaces when every check passes (all 10) and SSIM is equal to or above this value. If any check fails or SSIM is lower, the conversion stays in the Queue unreplaced.")}</div>
         </div>
       </div>
@@ -4015,6 +4021,16 @@ function fmtNum(n) {
 }
 
 document.addEventListener("change", (e) => {
+  const el0 = e.target;
+  if (el0 && (el0.id === "setssimauto" || el0.id === "setautoreplace")) {
+    const ssim = $("#setssimauto"), ar = $("#setautoreplace"), val = $("#setautoreplacessim");
+    if (ssim && ar) {
+      if (!ssim.checked) ar.checked = false;
+      ar.disabled = !ssim.checked;
+      if (val) val.disabled = !ssim.checked || !ar.checked;
+    }
+    return;
+  }
   const el = e.target;
   if (!(el instanceof HTMLInputElement) || el.type !== "number" || el.disabled) return;
   const soloAvisar = !!el.closest("#presetsmodal");
