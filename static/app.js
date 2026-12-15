@@ -3551,7 +3551,11 @@ async function creatorOptions() {
 
 async function renderPresetsList() {
   const box = $("#presetslist");
-  box.innerHTML = `<p class="dim small">${L("Cargando…", "Loading…")}</p>`;
+  // sin «Cargando…» cuando ya hay lista: quitarla y volver a pintarla hacía
+  // parpadear el panel entero en cada clic (editar, duplicar, borrar…)
+  const tenia = box.children.length > 0;
+  const scroll = box.scrollTop;
+  if (!tenia) box.innerHTML = `<p class="dim small">${L("Cargando…", "Loading…")}</p>`;
   const d = await (await fetch("/api/presets")).json();
   const list = d.presets || [];
   let creador = "";
@@ -3597,6 +3601,7 @@ async function renderPresetsList() {
         </div>${abierto ? presetEditor(p) : ""}`;
       }).join("")}
     </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
+  if (tenia) box.scrollTop = scroll;
   creatorRestore();
 }
 
@@ -3680,10 +3685,11 @@ $("#presetslist").addEventListener("change", (e) => {
   }
 });
 
-$("#presetsnew").addEventListener("click", () => {
+$("#presetsnew").addEventListener("click", async () => {
   state.presetCreate = { base: state.preset || "", name: "", mode: "new" };
   state.presetEdit = null;
-  renderPresetsList();
+  await renderPresetsList();
+  $("#presetslist").scrollTop = 0;
 });
 
 $("#presetslist").addEventListener("click", async (e) => {
