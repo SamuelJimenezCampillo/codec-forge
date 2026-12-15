@@ -4846,6 +4846,18 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005):
     src = library_path(path)
     if not src or not os.path.isfile(src):
         raise ValueError(_T("no encuentro ese vídeo en la biblioteca", "that video is not in the library"))
+    # Evitar sesiones duplicadas por pulsar varias veces: si ya hay un afinado
+    # en marcha para el mismo vídeo, perfil y máquina, se devuelve ese.
+    conn = db.connect()
+    try:
+        fila = conn.execute(
+            "SELECT id FROM tunes WHERE status IN ('running', 'queued')"
+            " AND path = ? AND preset_full = ? AND worker = ? ORDER BY id LIMIT 1",
+            (src, preset, worker or LOCAL_WORKER)).fetchone()
+        if fila:
+            return _tune_fields(_tune_get(conn, fila["id"]), with_parts=True)
+    finally:
+        conn.close()
     dur = _probe_duration(src)
     if not dur or dur <= 0:
         conn = db.connect()
