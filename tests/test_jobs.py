@@ -1950,6 +1950,45 @@ class TestSsimMuestreo(unittest.TestCase):
         _, llamadas = self.analizar(3600, pix_fmt="yuv420p")
         self.assertIn("format=yuv420p[", llamadas[0][llamadas[0].index("-lavfi") + 1])
 
+    def test_salida_recortada_se_encaja_con_bandas_no_se_estira(self):
+        """HandBrake quita el letterbox: la salida se encaja y centra, no se estira."""
+        src = {"format": {"duration": "3600"},
+               "streams": [{"codec_type": "video", "width": 1920, "height": 1080,
+                            "pix_fmt": "yuv420p", "start_time": "0.000000"}]}
+        out = {"format": {"duration": "3600"},
+               "streams": [{"codec_type": "video", "width": 1920, "height": 804,
+                            "pix_fmt": "yuv420p", "start_time": "0.000000"}]}
+        llamadas = []
+        def falso_run(cmd, **kw):
+            llamadas.append(cmd)
+            return mock.Mock(stderr="SSIM Y:0.9 All:0.98 (12.0)\n", returncode=0)
+        with mock.patch.object(jobs, "_probe", side_effect=[src, out]), \
+             mock.patch.object(jobs.subprocess, "run", side_effect=falso_run):
+            jobs.compute_ssim("orig.mkv", "out.mkv")
+        lav = llamadas[0][llamadas[0].index("-lavfi") + 1]
+        self.assertIn("force_original_aspect_ratio=decrease", lav)
+        self.assertIn("pad=1920:1080", lav)
+        self.assertNotIn("bicubic,format=yuv420p[b]", lav)
+
+    def test_desfase_de_inicio_no_se_come_la_ventana(self):
+        """Un start_time > 0 en el original se suma al seek de cada ventana."""
+        src = {"format": {"duration": "3600"},
+               "streams": [{"codec_type": "video", "width": 1920, "height": 1080,
+                            "pix_fmt": "yuv420p", "start_time": "0.083000"}]}
+        out = {"format": {"duration": "3600"},
+               "streams": [{"codec_type": "video", "width": 1920, "height": 1080,
+                            "pix_fmt": "yuv420p", "start_time": "0.000000"}]}
+        llamadas = []
+        def falso_run(cmd, **kw):
+            llamadas.append(cmd)
+            return mock.Mock(stderr="SSIM Y:0.9 All:0.98 (12.0)\n", returncode=0)
+        with mock.patch.object(jobs, "_probe", side_effect=[src, out]), \
+             mock.patch.object(jobs.subprocess, "run", side_effect=falso_run):
+            jobs.compute_ssim("orig.mkv", "out.mkv")
+        cmd = llamadas[0]
+        ss = [float(cmd[i + 1]) for i, a in enumerate(cmd) if a == "-ss"]
+        self.assertAlmostEqual(ss[0], ss[1] + 0.083, places=3)
+
     def test_sin_ventana_util_avisa(self):
         with mock.patch.object(jobs, "_probe", return_value={
                 "format": {"duration": "3600"},

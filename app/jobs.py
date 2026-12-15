@@ -3182,14 +3182,35 @@ def verify_output(src, out, preset_full):
     return checks
 
 
-def _ssim_ventana(src, out, w, h, fmt, inicio, duracion):
-    """SSIM de un tramo concreto, con los dos ficheros buscados igual."""
+def _ssim_ventana(src, out, w, h, fmt, inicio, duracion,
+                  out_w=None, out_h=None, src_off=0.0, out_off=0.0):
+    """SSIM de un tramo concreto, con los dos ficheros buscados igual.
+
+    `out_w`/`out_h` son las medidas reales de la salida. Si HandBrake recortó
+    las bandas negras (letterbox/pillarbox), la salida tiene menos alto o
+    ancho que el original: estirarla a `w`x`h` desalinea la imagen y hunde el
+    SSIM aunque el encode sea bueno. En ese caso se escala conservando el
+    aspecto y se centra sobre un lienzo del tamaño original. `src_off`/`out_off`
+    son los start_time de cada fichero, para que un desfase de inicio no
+    desplace la comparación más allá del primer fotograma.
+    """
+    out_w = int(out_w or w)
+    out_h = int(out_h or h)
+    busca_s = ["-ss", f"{0.0 if inicio <= 0 else inicio + src_off:.3f}",
+               "-t", f"{duracion:.3f}"]
+    busca_o = ["-ss", f"{0.0 if inicio <= 0 else inicio + out_off:.3f}",
+               "-t", f"{duracion:.3f}"]
+    if (out_w, out_h) == (w, h):
+        cadena_o = f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b]"
+    else:
+        cadena_o = (f"[1:v]scale={w}:{h}:force_original_aspect_ratio=decrease:"
+                    f"flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,"
+                    f"format={fmt}[b]")
     lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
-             f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b];[a][b]ssim")
-    busca = ["-ss", f"{inicio:.3f}", "-t", f"{duracion:.3f}"]
+             f"{cadena_o};[a][b]ssim")
     r = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-nostats", *busca, "-i", src,
-         *busca, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
+        ["ffmpeg", "-hide_banner", "-nostats", *busca_s, "-i", src,
+         *busca_o, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
         capture_output=True, text=True, timeout=3600,
     )
     m = re.findall(r"All:([\d.]+)", r.stderr or "")
@@ -3214,6 +3235,16 @@ def compute_ssim(src, out, seconds=60, ventanas=5):
         raise RuntimeError("el original no tiene pista de vídeo")
     w, h = v["width"], v["height"]
     fmt = "yuv420p10le" if "10" in str(v.get("pix_fmt") or "") else "yuv420p"
+    ov = _vstream(_probe(out)) or {}
+    out_w, out_h = int(ov.get("width") or w), int(ov.get("height") or h)
+    try:
+        src_off = float(v.get("start_time") or 0)
+    except (TypeError, ValueError):
+        src_off = 0.0
+    try:
+        out_off = float(ov.get("start_time") or 0)
+    except (TypeError, ValueError):
+        out_off = 0.0
     try:
         total = float((d.get("format") or {}).get("duration") or 0)
     except (TypeError, ValueError):
@@ -3228,7 +3259,9 @@ def compute_ssim(src, out, seconds=60, ventanas=5):
             centro = total * (i + 0.5) / n
             ini = min(max(0.0, centro - trozo / 2), total - trozo)
             tramos.append((ini, trozo))
-    valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur) for ini, dur in tramos]
+    valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur,
+                             out_w, out_h, src_off, out_off)
+               for ini, dur in tramos]
     return sum(valores) / len(valores)
 
 
