@@ -3687,25 +3687,28 @@ $("#presetsnew").addEventListener("click", () => {
 });
 
 $("#presetslist").addEventListener("click", async (e) => {
-  // los botones de acción (Duplicar/Editar/Borrar) hacen una animación corta
-  // al pulsarlos antes de ejecutar su acción
-  const pulsado = e.target.closest(".plactions button");
-  if (pulsado && !pulsado.classList.contains("pressing")) {
-    pulsado.classList.add("pressing");
-    setTimeout(() => pulsado.classList.remove("pressing"), 260);
-    await new Promise((ok) => setTimeout(ok, 190));
-  }
   const dele = e.target.closest("[data-delpreset]");
   if (dele) {
     const full = dele.dataset.delpreset;
     const nombre = full.split("/").pop();
     if (!confirm(L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`, `Delete the profile “${nombre}”? This cannot be undone.`))) return;
+    // la fila se va desvaneciendo y encogiendo antes de desaparecer
+    const fila = dele.closest(".plitem");
+    if (fila) {
+      fila.style.height = fila.offsetHeight + "px";
+      fila.classList.add("removing");
+      await new Promise((ok) => setTimeout(ok, 300));
+    }
     const r = await fetch("/api/presets/delete", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ full }),
     });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { toast(d.detail || L("No se pudo borrar el perfil", "Could not delete the profile"), "bad"); return; }
+    if (!r.ok) {
+      if (fila) { fila.classList.remove("removing"); fila.style.height = ""; }
+      toast(d.detail || L("No se pudo borrar el perfil", "Could not delete the profile"), "bad");
+      return;
+    }
     if (state.presetEdit === full) state.presetEdit = null;
     await loadPresets();
     await renderPresetsList();
