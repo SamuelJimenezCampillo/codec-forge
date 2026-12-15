@@ -3158,10 +3158,27 @@ def verify_output(src, out, preset_full):
             subs_tracks.append({"lang": (t.get("lang") or "und").lower(),
                                 "codec": (t.get("codec") or "?").lower(),
                                 "forced": False, "src": "burn"})
+    quemado = any(t.get("src") == "burn" for t in subs_tracks)
     if s_src or subs_tracks:
-        add("Subtítulos", len(s_out) > 0 or any(t.get("src") == "burn" for t in subs_tracks),
-            f"{len(s_out)} pista(s) en la salida vs {len(s_src)} en el original",
-            "subs", tracks=subs_tracks)
+        if prev is not None:
+            # Lo previsto con el perfil y los ajustes manda: si el perfil no
+            # conserva subtítulos (o un MP4 descarta los de imagen) no es un
+            # fallo que la salida no los traiga. Se compara el número de
+            # pistas copiadas, no solo «hay alguna».
+            copias = sum(1 for t in (prev.get("subs_out") or [])
+                         if t.get("how") != "quemado")
+            quema = any(t.get("how") == "quemado" for t in (prev.get("subs_out") or []))
+            ok_subs = len(s_out) >= copias and (not quema or quemado)
+            if copias or quema:
+                det = f"{len(s_out)} pista(s) en la salida vs {copias} previstas"
+                if quema:
+                    det += " + 1 quemada"
+            else:
+                det = "el perfil no conserva subtítulos"
+        else:
+            ok_subs = len(s_out) > 0 or quemado
+            det = f"{len(s_out)} pista(s) en la salida vs {len(s_src)} en el original"
+        add("Subtítulos", ok_subs, det, "subs", tracks=subs_tracks)
     else:
         add("Subtítulos", True, "el original no tenía subtítulos", "subs", tracks=[])
 
@@ -3559,7 +3576,7 @@ def _pause_for_test(worker):
     conn = db.connect()
     try:
         rows = conn.execute(
-            "SELECT id FROM jobs WHERE status = 'running' AND COALESCE(worker, ?) = ?"
+            "SELECT id FROM jobs WHERE status = 'running' AND finish_rc IS NULL AND COALESCE(worker, ?) = ?"
             " AND COALESCE(kind, '') != 'test'"
             " AND COALESCE(pause_manual, 0) = 0 AND COALESCE(pause_auto, 0) = 0"
             " AND COALESCE(pause_test, 0) = 0", (LOCAL_WORKER, worker)).fetchall()
@@ -3574,10 +3591,19 @@ def _pause_for_test(worker):
 
 
 def _resume_test_pause(worker):
-    """Quita la pausa puesta para una prueba, sin pisar una pausa manual."""
+    """Quita la pausa puesta para una prueba, sin pisar una pausa manual.
+
+    Si en esa máquina queda otra prueba activa (los otros trozos de un afinado
+    o una prueba en cola) no se reanuda todavía: se reanudaría entre trozos.
+    """
     worker = worker or LOCAL_WORKER
     conn = db.connect()
     try:
+        activa = conn.execute(
+            "SELECT 1 FROM jobs WHERE kind = 'test' AND status IN ('queued', 'running')"
+            " AND COALESCE(worker, ?) = ? LIMIT 1", (LOCAL_WORKER, worker)).fetchone()
+        if activa:
+            return
         now = time.time()
         rows = [dict(r) for r in conn.execute(
             "SELECT id, pause_manual, pause_auto, pause_since, paused_sec FROM jobs"
@@ -4208,6 +4234,8 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         _resume_test_pause(job.get("worker") or LOCAL_WORKER)
         if job.get("tune_id"):
             _tune_job_closed(job["id"])
+        elif job.get("verify_tune"):
+            _tune_verify_finish(job["id"])
         return
     if rc == 0 and not canceled and job.get("kind") == "bench":
         # prueba de velocidad: solo interesa la muestra (velocidad y ratio),
@@ -4322,6 +4350,8 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         if not (canceled and jf_interrupt):
             if job.get("tune_id"):
                 _tune_job_failed_async(job["id"])
+            elif job.get("verify_tune"):
+                _tune_verify_failed_async(job["id"])
             else:
                 _rm_file(job.get("test_src"))  # una prueba que falla o se cancela no deja el trozo
     try:
@@ -4590,7 +4620,9 @@ def _cut_test_montage(src, inicios, seconds, ext):
     calidad y deja un flujo constante.
     """
     os.makedirs(_pruebas_root(), exist_ok=True)
-    out = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}{ext}")
+    # Matroska admite tanto libx264 como FFV1; usar la extensión del original
+    # (WebM/MP4) hacía fallar la prueba con códecs que su contenedor no admite.
+    out = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}.mkv")
     try:
         info = _probe(src)
     except Exception as e:  # noqa: BLE001
@@ -4648,7 +4680,7 @@ def _cut_test_montage(src, inicios, seconds, ext):
     return out
 
 
-def start_test(paths, preset, worker=LOCAL_WORKER):
+def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=None):
     """Encola pruebas de conversión: 3 fragmentos de 20 s repartidos por el vídeo.
 
     Los trozos se cortan ya (sin recodificar) y se unen en OUTPUT_ROOT/pruebas;
@@ -4718,12 +4750,13 @@ def start_test(paths, preset, worker=LOCAL_WORKER):
             prio = (prio if prio is not None else 0) - 10   # la prueba pasa delante
             cur = conn.execute(
                 "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
-                " status, created, worker, priority, kind, test_src, test_at)"
-                " VALUES (?,?,?,?,?,?,?,'queued',?,?,?,'test',?,?)",
+                " status, created, worker, priority, kind, test_src, test_at,"
+                " verify_tune, tune_q)"
+                " VALUES (?,?,?,?,?,?,?,'queued',?,?,?,'test',?,?,?,?)",
                 (p, p[len(LIBRARY_ROOT) + 1:],
                  fila["name"] if fila else os.path.basename(p),
                  clip_size, clip_dur, leaf, preset, ahora, worker or LOCAL_WORKER,
-                 prio, clip, at))
+                 prio, clip, at, verify_tune, quality))
             created.append(cur.lastrowid)
             conn.commit()
         except Exception:
@@ -4915,6 +4948,39 @@ def _tune_enqueue(conn, tune, quality, iteration):
     return ids
 
 
+def _tune_fragments(dur):
+    """Elige los 3 trozos del afinado SIN solapar los de la prueba.
+
+    La prueba usa 3×20 s centrados en los tercios; el afinado usa 3×10 s en los
+    huecos libres (los tres más anchos), así ninguna escena se mide dos veces y
+    el afinado no puede «aprobar» un RF mirando las mismas imágenes que validan.
+    """
+    dur = float(dur)
+    largo = float(TUNE_CLIP_SECONDS)
+    partes = len(TUNE_OFFSETS)
+    test_largo, test_inicios = _test_fragments(dur)
+    ocupados = sorted((float(a), float(a) + float(test_largo)) for a in test_inicios)
+    huecos = []
+    prev = 0.0
+    for a, b in ocupados:
+        if a - prev >= largo + 2.0:
+            huecos.append((prev, a))
+        prev = max(prev, b)
+    if dur - prev >= largo + 2.0:
+        huecos.append((prev, dur))
+    huecos.sort(key=lambda g: g[1] - g[0], reverse=True)
+    if len(huecos) >= partes:
+        huecos = huecos[:partes]
+        inicios = [round(a + (b - a - largo) / 2.0, 3) for a, b in huecos]
+        return largo, sorted(inicios)
+    # Vídeo demasiado corto para seis trozos disjuntos: reparto en tercios.
+    if dur <= largo * partes:
+        trozo = dur / partes
+        return trozo, [i * trozo for i in range(partes)]
+    trozo = largo
+    return trozo, [max(0.0, min(dur * pct, dur - trozo)) for pct in TUNE_OFFSETS]
+
+
 def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005):
     """Crea una sesión de afinado y encola la primera iteración (3 trozos de 10 s)."""
     presets = {p["full"]: p for p in load_presets()}
@@ -4968,9 +5034,11 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005):
         ext = ".mkv"
     clips, hechos = [], []
     try:
-        for i, pct in enumerate(TUNE_OFFSETS):
-            trozo = min(float(TUNE_CLIP_SECONDS), float(dur))
-            at = max(0.0, min(float(dur) * pct, float(dur) - trozo))
+        # El afinado y la prueba usan fragmentos DISTINTOS a propósito: si se
+        # miden las mismas escenas, un RF que solo va bien en ellas pasa por
+        # bueno. La prueba (3×20 s en los tercios) es la validación independiente.
+        trozo, inicios = _tune_fragments(dur)
+        for i, (pct, at) in enumerate(zip(TUNE_OFFSETS, inicios)):
             clip = _cut_test_clip(src, at, trozo, ext)
             hechos.append(clip)
             dclip = _probe_duration(clip) or trozo
@@ -5002,6 +5070,12 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005):
         conn.close()
 
 
+# Serializa las transiciones de estado de una sesión de afinado: el cierre de
+# un trozo (hilo de trabajo) y _tune_reconcile pueden coincidir y encolar dos
+# veces la misma iteración.
+_TUNE_LOCK = threading.RLock()
+
+
 def _tune_next(history, target, margin, qmin, qmax):
     """Siguiente RF con saltos progresivos; None si ya no puede afinar más."""
     if not history:
@@ -5018,8 +5092,12 @@ def _tune_next(history, target, margin, qmin, qmax):
     abajo = [float(h["quality"]) for h in history if h["ssim"] <= target]
     tried = {round(float(h["quality"]), 3) for h in history}
     if arriba and abajo:
-        # arriba del objetivo suele ser un RF menor; abajo uno mayor
-        lo, hi = min(arriba), max(abajo)
+        # arriba del objetivo suele ser un RF menor; abajo uno mayor. Se
+        # biseca en el intervalo MÁS ESTRECHO: si hay 30→alto, 35→alto y
+        # 37→bajo, el siguiente punto es 36, no 33,5 (ya probado y alejado).
+        lo, hi = max(arriba), min(abajo)
+        if lo > hi:
+            lo, hi = min(arriba), max(abajo)
         cand = (lo + hi) / 2.0
         if round(cand, 3) in tried:
             return None
@@ -5037,59 +5115,238 @@ def _tune_next(history, target, margin, qmin, qmax):
     return cand
 
 
-def _tune_finish(tune_id, quality, ssim, history, status, message):
+def _tune_finish(tune_id, quality, ssim, history, status, message, launch_test=True):
     """Guarda el RF en el perfil y cierra la sesión (limpia los trozos)."""
-    conn = db.connect()
-    try:
-        tune = _tune_get(conn, tune_id)
-    finally:
-        conn.close()
-    if not tune:
-        return
-    res_full = res_name = None
-    err = None
-    actual = None
-    try:
-        for p in load_presets():
-            if p["full"] == tune["preset_full"]:
-                actual = p.get("quality")
-                break
-    except Exception:  # noqa: BLE001
-        pass
-    if quality is not None and actual is not None and abs(float(actual) - float(quality)) < 1e-6:
-        # ya tenía ese RF: no hace falta tocar el perfil
-        res_full, res_name = tune["preset_full"], tune["preset_name"]
-    elif quality is not None:
+    with _TUNE_LOCK:
+        conn = db.connect()
         try:
-            res, err = edit_preset(tune["preset_full"], quality=quality)
-            if res:
-                res_full, res_name = res.get("full"), res.get("name")
-        except Exception as e:  # noqa: BLE001
-            err = f"{type(e).__name__}: {e}"[:160]
-    if err and not message:
-        message = _T("no se pudo guardar el RF en el perfil: ", "could not save the RF into the profile: ") + str(err)
-    conn = db.connect()
-    try:
-        conn.execute(
-            "UPDATE tunes SET status = ?, quality = ?, ssim = ?, result_full = ?, result_name = ?,"
-            " result_quality = ?, message = ?, history = ?, finished = ? WHERE id = ?",
-            (status, quality, ssim, res_full, res_name, quality, (message or "")[:400],
-             json.dumps(history, ensure_ascii=False), time.time(), tune_id))
-        conn.commit()
-    finally:
-        conn.close()
+            tune = _tune_get(conn, tune_id)
+        finally:
+            conn.close()
+        if not tune or tune["status"] != "running":
+            return
+        res_full = res_name = None
+        err = None
+        actual = None
+        try:
+            for p in load_presets():
+                if p["full"] == tune["preset_full"]:
+                    actual = p.get("quality")
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        if quality is not None and actual is not None and abs(float(actual) - float(quality)) < 1e-6:
+            # ya tenía ese RF: no hace falta tocar el perfil
+            res_full, res_name = tune["preset_full"], tune["preset_name"]
+        elif quality is not None:
+            try:
+                res, err = edit_preset(tune["preset_full"], quality=quality)
+                if res:
+                    res_full, res_name = res.get("full"), res.get("name")
+            except Exception as e:  # noqa: BLE001
+                err = f"{type(e).__name__}: {e}"[:160]
+        if err:
+            if not res_full:
+                status = "failed"
+            if not message:
+                message = _T("no se pudo guardar el RF en el perfil: ",
+                             "could not save the RF into the profile: ") + str(err)
+        conn = db.connect()
+        try:
+            # Solo cierra si sigue en marcha: una cancelación concurrente gana.
+            cur = conn.execute(
+                "UPDATE tunes SET status = ?, quality = ?, ssim = ?, result_full = ?, result_name = ?,"
+                " result_quality = ?, message = ?, history = ?, finished = ?"
+                " WHERE id = ? AND status = 'running'",
+                (status, quality, ssim, res_full, res_name, quality, (message or "")[:400],
+                 json.dumps(history, ensure_ascii=False), time.time(), tune_id))
+            conn.commit()
+            aplicado = cur.rowcount > 0
+        finally:
+            conn.close()
+        if not aplicado:
+            return
     _tune_cleanup(tune_id)
-    # Al terminar el afinado se lanza una prueba de conversión con el perfil
-    # ya afinado para que el usuario pueda ver el resultado final en «Prueba».
-    if res_full:
+    # La prueba final se lanza en segundo plano: el cierre del trabajo no debe
+    # esperar al montaje de 60 s en lossless.
+    if res_full and launch_test:
+        def lanzar():
+            try:
+                creados, _skipped = start_test([tune["path"]], res_full,
+                                               worker=tune.get("worker") or LOCAL_WORKER)
+                if not creados:
+                    print(f"[tune {tune_id}] no se lanzó la prueba final (duplicada o no válida)", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[tune {tune_id}] no se pudo lanzar la prueba final: {type(e).__name__}: {e}",
+                      flush=True)
+        threading.Thread(target=lanzar, daemon=True, name=f"tune-test-{tune_id}").start()
+
+
+def _tune_start_verify(tune_id):
+    """Lanza la prueba independiente (3×20 s en otros puntos) para validar el RF."""
+    with _TUNE_LOCK:
+        conn = db.connect()
         try:
-            creados, _skipped = start_test([tune["path"]], res_full,
-                                           worker=tune.get("worker") or LOCAL_WORKER)
-            if not creados:
-                print(f"[tune {tune_id}] no se lanzó la prueba final (duplicada o no válida)", flush=True)
+            tune = _tune_get(conn, tune_id)
+        finally:
+            conn.close()
+        if not tune or tune["status"] != "running" or tune.get("verify_job"):
+            return
+        try:
+            creados, skipped = start_test(
+                [tune["path"]], tune["preset_full"],
+                worker=tune.get("worker") or LOCAL_WORKER,
+                verify_tune=tune_id, quality=float(tune["quality"]))
         except Exception as e:  # noqa: BLE001
-            print(f"[tune {tune_id}] no se pudo lanzar la prueba final: {type(e).__name__}: {e}",
-                  flush=True)
+            _tune_fail(tune_id, _T("no se pudo lanzar la prueba independiente: ",
+                                   "could not launch the independent test: ")
+                       + f"{type(e).__name__}: {e}")
+            return
+        if not creados:
+            print(f"[tune {tune_id}] prueba independiente no lanzada: {skipped}", flush=True)
+            return
+        jid = creados[0]
+        conn = db.connect()
+        try:
+            cur = conn.execute(
+                "UPDATE tunes SET verify_job = ?, message = ?"
+                " WHERE id = ? AND status = 'running' AND COALESCE(verify_job, 0) = 0",
+                (jid, _T("comprobando el RF con la prueba independiente…",
+                         "checking the RF with the independent test…"), tune_id))
+            conn.commit()
+            guardado = cur.rowcount > 0
+        finally:
+            conn.close()
+        if not guardado:
+            try:
+                cancel(jid)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _tune_verify_finish(job_id):
+    """La prueba independiente ha terminado: guarda el RF o sigue afinando."""
+    with _TUNE_LOCK:
+        conn = db.connect()
+        try:
+            job = conn.execute(
+                "SELECT verify_tune, status, ssim, tune_q FROM jobs WHERE id = ?",
+                (job_id,)).fetchone()
+            if not job or not job["verify_tune"]:
+                return
+            tid = job["verify_tune"]
+            tune = _tune_get(conn, tid)
+            if not tune or tune["status"] != "running":
+                return
+            if int(tune.get("verify_job") or 0) != int(job_id):
+                return
+            if job["status"] in ("queued", "running"):
+                return
+            if job["status"] != "done" or job["ssim"] is None:
+                conn.execute("UPDATE tunes SET verify_job = NULL WHERE id = ?", (tid,))
+                conn.commit()
+                conn.close()
+                _tune_fail(tid, _T("no se pudo medir el SSIM de la prueba independiente",
+                                   "could not measure the SSIM of the independent test"))
+                return
+            q = float(job["tune_q"] if job["tune_q"] is not None else tune["quality"])
+            s = round(float(job["ssim"]), 5)
+            try:
+                history = json.loads(tune.get("history") or "[]")
+            except (TypeError, ValueError):
+                history = []
+            # Sustituye la medición del afinado por la de la prueba independiente
+            # para el mismo RF: así la bisección no ve dos valores del mismo punto.
+            entrada = None
+            for h in reversed(history):
+                if abs(float(h.get("quality", -999)) - q) < 1e-6 and not h.get("verify"):
+                    entrada = h
+                    break
+            if entrada is not None:
+                entrada["tune_ssim"] = entrada.get("ssim")
+                entrada["ssim"] = s
+                entrada["verified"] = True
+            else:
+                history.append({"quality": q, "iteration": tune["iteration"],
+                                "ssim": s, "parts": [], "verified": True})
+            objetivo, margen = float(tune["target"]), float(tune["margin"])
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+        prec = None
+        try:
+            for p in load_presets():
+                if p["full"] == tune["preset_full"]:
+                    prec = p
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        qmin = prec.get("quality_min") if prec else None
+        qmax = prec.get("quality_max") if prec else None
+        if abs(s - objetivo) <= margen + 1e-9:
+            tune_ssim = (entrada or {}).get("tune_ssim")
+            if tune_ssim is None:
+                msg = _T(f"prueba independiente {s:.4f} dentro del objetivo "
+                         f"({objetivo:g} ± {margen:g})",
+                         f"independent test {s:.4f} within the target "
+                         f"({objetivo:g} ± {margen:g})")
+            else:
+                msg = _T(f"afinado {float(tune_ssim):.4f} (3×10 s); prueba independiente "
+                         f"{s:.4f} (3×20 s) dentro de {objetivo:g} ± {margen:g}",
+                         f"tuned {float(tune_ssim):.4f} (3×10 s); independent test "
+                         f"{s:.4f} (3×20 s) within {objetivo:g} ± {margen:g}")
+            conn = db.connect()
+            try:
+                conn.execute("UPDATE tunes SET verify_job = NULL, history = ? WHERE id = ?",
+                             (json.dumps(history, ensure_ascii=False), tid))
+                conn.commit()
+            finally:
+                conn.close()
+            _tune_finish(tid, q, s, history, "done", msg, launch_test=False)
+            return
+        it = int(tune["iteration"])
+        nxt = None if it >= TUNE_MAX_ITER else _tune_next(history, objetivo, margen, qmin, qmax)
+        if nxt is None:
+            msg = _T(f"la prueba independiente da {s:.4f}, fuera de {objetivo:g} ± {margen:g}; "
+                     f"no se cambia el RF del perfil",
+                     f"the independent test gives {s:.4f}, outside {objetivo:g} ± {margen:g}; "
+                     f"the profile RF is left unchanged")
+            conn = db.connect()
+            try:
+                conn.execute("UPDATE tunes SET verify_job = NULL, history = ? WHERE id = ?",
+                             (json.dumps(history, ensure_ascii=False), tid))
+                conn.commit()
+            finally:
+                conn.close()
+            _tune_finish(tid, None, s, history, "failed", msg, launch_test=False)
+            return
+        conn = db.connect()
+        try:
+            tune["iteration"] = it + 1
+            conn.execute(
+                "UPDATE tunes SET verify_job = NULL, history = ?, quality = ?, iteration = ?,"
+                " message = NULL WHERE id = ?",
+                (json.dumps(history, ensure_ascii=False), nxt, it + 1, tid))
+            _tune_enqueue(conn, tune, nxt, it + 1)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def _tune_verify_failed_async(job_id):
+    """Cierra una prueba de validación fallida/error fuera de la transacción."""
+    def run():
+        time.sleep(0.3)
+        try:
+            _tune_verify_finish(job_id)
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=run, daemon=True, name="tune-verify-finish").start()
 
 
 def _tune_fail(tune_id, message):
@@ -5102,8 +5359,9 @@ def _tune_fail(tune_id, message):
         conn.execute("UPDATE tunes SET status = 'failed', message = ?, finished = ? WHERE id = ?",
                      ((message or "")[:400], time.time(), tune_id))
         conn.execute("UPDATE jobs SET status = 'canceled', finished = ?,"
-                     " message = 'afinado cancelado' WHERE tune_id = ? AND status = 'queued'",
-                     (time.time(), tune_id))
+                     " message = 'afinado cancelado'"
+                     " WHERE (tune_id = ? OR verify_tune = ?) AND status = 'queued'",
+                     (time.time(), tune_id, tune_id))
         conn.commit()
     finally:
         conn.close()
@@ -5120,7 +5378,9 @@ def _tune_cleanup(tune_id):
         if activos:
             return
         tune = _tune_get(conn, tune_id)
-        if not tune:
+        if not tune or tune["status"] == "running":
+            # mientras el afinado siga vivo (p. ej. verificando) los trozos
+            # todavía pueden hacer falta en la siguiente iteración
             return
         try:
             clips = json.loads(tune.get("clips") or "[]")
@@ -5144,10 +5404,21 @@ def _tune_cleanup(tune_id):
 
 def _tune_advance(tune_id):
     """Revisa una sesión: si la iteración ha terminado, decide o encola la siguiente."""
+    with _TUNE_LOCK:
+        return _tune_advance_locked(tune_id)
+
+
+def _tune_advance_locked(tune_id):
     conn = db.connect()
     try:
         tune = _tune_get(conn, tune_id)
         if not tune or tune["status"] != "running":
+            return
+        if tune.get("verify_job"):
+            # Hay una prueba independiente pendiente o terminada sin procesar.
+            jid = tune["verify_job"]
+            conn.close()
+            _tune_verify_finish(jid)
             return
         it = tune["iteration"]
         rows = [dict(r) for r in conn.execute(
@@ -5182,13 +5453,15 @@ def _tune_advance(tune_id):
         qmin = prec.get("quality_min") if prec else None
         qmax = prec.get("quality_max") if prec else None
         if abs(mean - objetivo) <= margen + 1e-9:
-            conn.execute("UPDATE tunes SET history = ? WHERE id = ?",
-                         (json.dumps(history, ensure_ascii=False), tune_id))
+            # No se guarda todavía: la prueba independiente (3×20 s en otros
+            # puntos) tiene que confirmar el RF antes de tocar el perfil.
+            conn.execute("UPDATE tunes SET history = ?, message = ? WHERE id = ?",
+                         (json.dumps(history, ensure_ascii=False),
+                          _T("comprobando el RF con la prueba independiente…",
+                             "checking the RF with the independent test…"), tune_id))
             conn.commit()
             conn.close()
-            _tune_finish(tune_id, float(tune["quality"]), round(mean, 5), history, "done",
-                         _T(f"SSIM {mean:.4f} dentro del objetivo ({objetivo:g} ± {margen:g})",
-                            f"SSIM {mean:.4f} within the target ({objetivo:g} ± {margen:g})"))
+            _tune_start_verify(tune_id)
             return
         nxt = None if it >= TUNE_MAX_ITER else _tune_next(history, objetivo, margen, qmin, qmax)
         if nxt is None:
@@ -5297,24 +5570,31 @@ def list_tunes(limit=20):
 
 def cancel_tune(tune_id):
     """Cancela una sesión en marcha y lo que tenga en cola."""
-    conn = db.connect()
-    try:
-        tune = _tune_get(conn, tune_id)
-        if not tune:
-            return False, _T("no existe esa sesión de afinado", "no such tuning session")
-        if tune["status"] != "running":
-            return False, _T("esa sesión ya ha terminado", "that session has already finished")
-        conn.execute("UPDATE tunes SET status = 'canceled', finished = ?, message = ? WHERE id = ?",
-                     (time.time(), _T("cancelado por el usuario", "cancelled by the user"), tune_id))
-        ids = [r["id"] for r in conn.execute(
-            "SELECT id FROM jobs WHERE tune_id = ? AND status IN ('queued', 'running')",
-            (tune_id,))]
-        conn.execute("UPDATE jobs SET status = 'canceled', finished = ?,"
-                     " message = 'afinado cancelado' WHERE tune_id = ? AND status = 'queued'",
-                     (time.time(), tune_id))
-        conn.commit()
-    finally:
-        conn.close()
+    with _TUNE_LOCK:
+        conn = db.connect()
+        try:
+            tune = _tune_get(conn, tune_id)
+            if not tune:
+                return False, _T("no existe esa sesión de afinado", "no such tuning session")
+            if tune["status"] != "running":
+                return False, _T("esa sesión ya ha terminado", "that session has already finished")
+            cur = conn.execute(
+                "UPDATE tunes SET status = 'canceled', finished = ?, message = ?"
+                " WHERE id = ? AND status = 'running'",
+                (time.time(), _T("cancelado por el usuario", "cancelled by the user"), tune_id))
+            if cur.rowcount == 0:
+                conn.rollback()
+                return False, _T("esa sesión ya ha terminado", "that session has already finished")
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM jobs WHERE (tune_id = ? OR verify_tune = ?)"
+                " AND status IN ('queued', 'running')", (tune_id, tune_id))]
+            conn.execute("UPDATE jobs SET status = 'canceled', finished = ?,"
+                         " message = 'afinado cancelado'"
+                         " WHERE (tune_id = ? OR verify_tune = ?) AND status = 'queued'",
+                         (time.time(), tune_id, tune_id))
+            conn.commit()
+        finally:
+            conn.close()
     for jid in ids:
         try:
             cancel(jid)   # el que esté en marcha (HandBrake) se para en la siguiente vuelta

@@ -802,7 +802,7 @@ _VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-mat
 def test_video(test_id: int):
     """Vídeo de una prueba, para el reproductor de la web (admite Range)."""
     job = jobs.get_job(test_id)
-    if not job or (job.get("kind") or "") != "test":
+    if not job or (job.get("kind") or "") != "test" or job.get("tune_id"):
         raise HTTPException(404, jobs._T("no existe esa prueba", "no such test"))
     f = jobs.output_file(job)
     if not f:

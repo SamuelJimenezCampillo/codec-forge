@@ -627,7 +627,7 @@ async function loadWorkers() {
       : (w.online ? L("Sin trabajo ahora mismo", "Idle right now") : L("Sin conexión", "Offline"));
     const label = w.name === "local" ? esc(`${localName("Esta máquina", "This machine")}${cur}`) : `${esc(w.name)}${st}${cur}`;
     return `<option value="${esc(w.name)}" title="${esc(title)}" ${w.name === prev ? "selected" : ""}>${label}</option>`;
-  }).join("") || `<option value="local">${localName("Esta máquina", "This machine")}</option>`;
+  }).join("") || `<option value="local">${esc(localName("Esta máquina", "This machine"))}</option>`;
   state.worker = sel.value || "local";
   if (!sel.dataset.bound) {
     sel.addEventListener("change", () => { state.worker = sel.value; });
@@ -873,7 +873,7 @@ function testChecksHtml(prueba) {
 }
 
 function testCardHtml(t) {
-  const maq = (t.worker || "local") === "local" ? localName("este servidor", "this server") : esc(t.worker);
+  const maq = (t.worker || "local") === "local" ? esc(localName("este servidor", "this server")) : esc(t.worker);
   const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
   const activo = t.status === "queued" || t.status === "running";
   const barPct = t.status === "done" ? 100 : pct;
@@ -2971,7 +2971,7 @@ function renderSettings() {
             const agentes = [...new Set([...(state.workers || []).map((w) => w.name).filter((n) => n !== "local"),
                                          ...Object.keys(guardados)])];
             return `<div class="wrow">
-              <span class="wlabel">${localName("este servidor", "this server")}</span>
+              <span class="wlabel">${esc(localName("este servidor", "this server"))}</span>
               <input data-slots="local" type="number" min="1" max="16" step="1" value="${esc(guardados.local ?? "1")}">
             </div>` + agentes.filter((m) => m !== "local").map((m) => {
               // un agente sin actualizar tiene su propio tope: se dice aquí,

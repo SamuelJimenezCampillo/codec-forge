@@ -3947,6 +3947,31 @@ class TestRevision150(Base):
         self.assertEqual(jobs._tune_next([{"quality": 30, "ssim": 0.99}], 0.98, 0.005, 0, 63), 32.0)
         self.assertEqual(jobs._tune_next([{"quality": 25, "ssim": 0.97},
                                           {"quality": 30, "ssim": 0.985}], 0.98, 0.005, 0, 63), 27.5)
+        # con tres muestras se biseca en el intervalo más estrecho, no en el más ancho
+        self.assertEqual(jobs._tune_next([{"quality": 30, "ssim": 0.99},
+                                          {"quality": 35, "ssim": 0.988},
+                                          {"quality": 37, "ssim": 0.97}], 0.985, 0.003, 0, 63), 36.0)
+
+    def test_afinar_no_pisa_una_cancelacion(self):
+        from unittest.mock import patch
+        lib = jobs.LIBRARY_ROOT
+        video = self.write(os.path.join(lib, "Peliculas", "peli.mkv"), b"V" * 10)
+
+        def fake_cut(src, at, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           f"clip-{at:.1f}{ext}"), b"C" * 10)
+
+        with patch.object(jobs, "_cut_test_clip", side_effect=fake_cut), \
+                patch.object(jobs, "_probe_duration", return_value=600.0), \
+                patch.object(jobs, "start_worker", lambda: None):
+            t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005)
+            ok, _ = jobs.cancel_tune(t["id"])
+            self.assertTrue(ok)
+            jobs._tune_finish(t["id"], 30.0, 0.98, [], "done", "tarde")
+        conn = jobs.db.connect()
+        tune = dict(conn.execute("SELECT * FROM tunes WHERE id=?", (t["id"],)).fetchone())
+        conn.close()
+        self.assertEqual(tune["status"], "canceled")
 
     def test_afinar_itera_sin_pasarse_y_guarda_el_rf(self):
         from unittest.mock import patch
@@ -3987,6 +4012,28 @@ class TestRevision150(Base):
             conn.close()
             jobs._tune_reconcile()
             conn = jobs.db.connect()
+            tune = dict(conn.execute("SELECT * FROM tunes WHERE id=?",
+                                     (t["id"],)).fetchone())
+            ver = conn.execute(
+                "SELECT id, status, verify_tune, tune_q FROM jobs WHERE kind = 'test'"
+                " AND path = ? AND verify_tune = ? ORDER BY id DESC",
+                (video, t["id"])).fetchone()
+            conn.close()
+            # 0.979 está dentro del margen, pero NO se guarda aún: primero la
+            # prueba independiente, con fragmentos distintos, debe confirmarlo.
+            self.assertEqual(tune["status"], "running")
+            self.assertEqual(tune["iteration"], 2)
+            self.assertIsNotNone(tune["verify_job"])
+            self.assertIsNotNone(ver)
+            self.assertEqual(ver["status"], "queued")
+            self.assertEqual(ver["verify_tune"], t["id"])
+            self.assertEqual(float(ver["tune_q"]), 32.0)
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.978 WHERE id=?", (ver["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_verify_finish(ver["id"])
+            conn = jobs.db.connect()
             tune = dict(conn.execute("SELECT * FROM tunes WHERE id=?", (t["id"],)).fetchone())
             conn.close()
         self.assertEqual(tune["status"], "done")
@@ -3995,16 +4042,68 @@ class TestRevision150(Base):
         guardado = {p["full"]: p for p in jobs.load_presets()}[tune["result_full"]]
         self.assertEqual(float(guardado["quality"]), 32.0)
         # los trozos se borran al terminar
-        self.assertFalse(os.path.exists(os.path.join(jobs.OUTPUT_ROOT, "pruebas", "clip-60.0.mkv")))
-        # y se lanza una prueba de conversión con el perfil ya afinado
-        conn = jobs.db.connect()
-        prueba = conn.execute(
-            "SELECT preset_full, status FROM jobs WHERE kind = 'test' AND path = ?"
-            " AND preset_full = ? AND COALESCE(tune_id, 0) = 0 ORDER BY id DESC",
-            (video, tune["result_full"])).fetchone()
-        conn.close()
-        self.assertIsNotNone(prueba)
-        self.assertEqual(prueba["status"], "queued")
+        self.assertFalse(os.path.exists(os.path.join(jobs.OUTPUT_ROOT, "pruebas", "clip-190.0.mkv")))
+
+    def test_afinado_y_prueba_no_comparten_fragmentos(self):
+        for dur in (600.0, 1421.9, 3600.0):
+            t_largo, t_ini = jobs._test_fragments(dur)
+            a_largo, a_ini = jobs._tune_fragments(dur)
+            self.assertEqual(len(a_ini), 3)
+            for a in a_ini:
+                for b in t_ini:
+                    self.assertTrue(a + a_largo <= b or b + t_largo <= a,
+                                    f"solapan afinado {a} y prueba {b} (duración {dur})")
+            # los del afinado tampoco se solapan entre sí
+            orden = sorted(a_ini)
+            for x, y in zip(orden, orden[1:]):
+                self.assertLessEqual(x + a_largo, y)
+
+    def test_afinar_sigue_si_la_prueba_independiente_no_confirma(self):
+        from unittest.mock import patch
+        lib = jobs.LIBRARY_ROOT
+        video = self.write(os.path.join(lib, "Peliculas", "peli2.mkv"), b"V" * 10)
+
+        def fake_cut(src, at, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           f"clip-{at:.1f}{ext}"), b"C" * 10)
+
+        def fake_montage(path, inicios, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           ".fuente-montaje.mkv"), b"M" * 10)
+
+        with patch.object(jobs, "_cut_test_clip", side_effect=fake_cut), \
+                patch.object(jobs, "_cut_test_montage", side_effect=fake_montage), \
+                patch.object(jobs, "_probe_duration", return_value=600.0), \
+                patch.object(jobs, "start_worker", lambda: None):
+            t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005)
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.99 WHERE tune_id=? AND tune_iter=1",
+                         (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_reconcile()          # 0.99 -> RF 32
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.979 WHERE tune_id=? AND tune_iter=2",
+                         (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_reconcile()          # dentro del margen -> lanza la prueba
+            conn = jobs.db.connect()
+            ver = conn.execute(
+                "SELECT id FROM jobs WHERE verify_tune = ? ORDER BY id DESC", (t["id"],)).fetchone()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.968 WHERE id=?", (ver["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_verify_finish(ver["id"])   # la prueba independiente no confirma
+            conn = jobs.db.connect()
+            tune = dict(conn.execute("SELECT * FROM tunes WHERE id=?", (t["id"],)).fetchone())
+            conn.close()
+        # la medición de la prueba (0.968) sustituye a la del afinado (0.979):
+        # biseca entre 30 (0.99) y 32 (0.968) en vez de repetir el 32
+        self.assertEqual(tune["status"], "running")
+        self.assertEqual(tune["iteration"], 3)
+        self.assertEqual(float(tune["quality"]), 31.0)
+        self.assertIsNone(tune["verify_job"])
 
 if __name__ == "__main__":
     unittest.main()

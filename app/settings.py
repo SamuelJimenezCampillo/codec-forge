@@ -216,6 +216,7 @@ def _clean(values, notes=None):
             if key == "server_name":
                 # un nombre corto para la interfaz: sin saltos ni triples espacios
                 val = re.sub(r"\s+", " ", str(val)).strip()[:40]
+                val = val.replace("<", "").replace(">", "")
             if key == "public_url":
                 val = str(val).strip().rstrip("/")
                 if val and not val.lower().startswith(("http://", "https://")):

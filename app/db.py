@@ -162,6 +162,9 @@ MIGRATIONS = [
     ("jobs", "tune_q", "REAL"),
     ("jobs", "tune_part", "INTEGER"),
     ("jobs", "tune_iter", "INTEGER"),
+    # prueba independiente que valida el RF antes de guardarlo en el perfil
+    ("jobs", "verify_tune", "INTEGER"),
+    ("tunes", "verify_job", "INTEGER"),
 ]
 
 
