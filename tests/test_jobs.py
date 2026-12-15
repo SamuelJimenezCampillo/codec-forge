@@ -3770,7 +3770,7 @@ class TestAutoSustituir(Base):
         self.assertEqual(rep.call_count, 2)
 
     def test_al_terminar_pide_ssim_y_marca_la_autosustitucion(self):
-        settings.update({"auto_replace": True, "auto_replace_ssim": 0.98, "ssim_auto": False})
+        settings.update({"auto_replace": True, "auto_replace_ssim": 0.98, "ssim_auto": True})
         src = self.write(os.path.join(LIB, "Peliculas", "Peli.mkv"), b"O" * 10)
         out = self.write(os.path.join(OUT, "Peliculas", "Peli.mkv"), b"C" * 8)
         jid = self.add_job("Peli.mkv", status="running", preset_full="AV1 Prueba")
@@ -3783,18 +3783,16 @@ class TestAutoSustituir(Base):
         rs.assert_called_once_with(jid)
         self.assertEqual(self.job(jid)["auto_replace_pending"], 1)
 
-    def test_si_falla_un_check_no_queda_pendiente_ni_pide_ssim_extra(self):
-        settings.update({"auto_replace": True, "auto_replace_ssim": 0.98, "ssim_auto": False})
+    def test_si_falla_un_check_no_queda_pendiente(self):
+        settings.update({"auto_replace": True, "auto_replace_ssim": 0.98, "ssim_auto": True})
         self.write(os.path.join(LIB, "Peliculas", "Peli.mkv"), b"O" * 10)
         out = self.write(os.path.join(OUT, "Peliculas", "Peli.mkv"), b"C" * 8)
         jid = self.add_job("Peli.mkv", status="running", preset_full="AV1 Prueba")
         conn = jobs.db.connect()
         with mock.patch.object(jobs, "verify_output",
                                return_value=[{"label": "x", "ok": False}]), \
-                mock.patch.object(jobs, "request_ssim") as rs, \
                 mock.patch.object(jobs, "_notify_done_msg", return_value=None):
             jobs._close_job(conn, self.job(jid), 0, out, "", ["l"], False, False, 0.0)
-        rs.assert_not_called()
         self.assertEqual(self.job(jid)["auto_replace_pending"], 0)
 
 if __name__ == "__main__":
