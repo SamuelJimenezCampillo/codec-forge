@@ -742,7 +742,7 @@ def tune_create(req: TuneRequest):
     """Afinar un perfil: busca el RF que da el SSIM objetivo (± margen)."""
     try:
         return {"tune": jobs.start_tune(req.preset, req.path, req.worker,
-                                        req.target, req.margin)}
+                                        req.target, req.margin, background=True)}
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 

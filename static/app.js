@@ -3691,7 +3691,7 @@ function tuneFormHtml(p) {
       <label>${L("Máquina", "Machine")} <select id="tune-worker">${tuneWorkerOptions()}</select></label>
       <button class="btn tiny" id="tune-go">${L("Empezar afinado", "Start tuning")}</button>
       <button class="btn tiny ghost" id="tune-cancelform">${L("Cerrar", "Close")}</button>
-      <span class="dim small">${L("3 fragmentos de 10 s (10 %, 50 % y 80 %). Usa la cola de pruebas: si hay una prueba en marcha, espera.", "3 clips of 10 s (10 %, 50 % and 80 %). Uses the test queue: if a test is running, it waits.")}</span>
+      <span class="dim small">${L("3 fragmentos de 10 s en escenas distintas a las de la prueba. Usa la cola de pruebas: si hay una prueba en marcha, espera.", "3 clips of 10 s at scenes different from the test's. Uses the test queue: if a test is running, it waits.")}</span>
     </div>
   </div>`;
 }
@@ -3714,6 +3714,16 @@ async function tuneSearch() {
   box.innerHTML = files.map((f) => `<button class="tuneresult" data-tunepick="${esc(f.path)}" data-tunerel="${esc(f.rel || f.name || "")}">${esc(f.rel || f.name || f.path)}</button>`).join("");
 }
 
+function renderTuneStarting() {
+  const box = $("#tunebox");
+  const s = state.tuneStarting;
+  if (!box || !s) return;
+  box.innerHTML = `<div class="tunebox"><div class="tunehead"><b>${esc(s.preset)}</b> · ${esc(s.name)} · ${L("Preparando…", "Preparing…")}</div>`
+    + `<div class="dim small">${esc(s.worker === "local" ? localName("esta máquina", "this machine") : s.worker)} · SSIM ${esc(String(s.target))} ± ${esc(String(s.margin))}</div>`
+    + `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:0%"></div></div>`
+    + `<div class="dim small">${L("Cortando los fragmentos del afinado…", "Cutting the tuning clips…")}</div></div></div>`;
+}
+
 async function tuneStart(full) {
   const target = Number($("#tune-target").value);
   const margin = Number($("#tune-margin").value);
@@ -3721,13 +3731,36 @@ async function tuneStart(full) {
   if (!state.tuneVideo) { toast(L("Elige un vídeo de la biblioteca", "Choose a library video"), "bad"); return; }
   if (!Number.isFinite(target) || target <= 0 || target >= 1) { toast(L("SSIM objetivo entre 0 y 1", "Target SSIM between 0 and 1"), "bad"); return; }
   if (!Number.isFinite(margin) || margin <= 0 || margin > 0.05) { toast(L("Margen entre 0,001 y 0,05", "Margin between 0.001 and 0.05"), "bad"); return; }
+  // La ventana aparece antes de esperar al servidor: si no, el botón parece
+  // roto mientras se cortan los fragmentos.
+  const btn = $("#tune-go");
+  if (btn) { btn.disabled = true; btn.textContent = L("Empezando…", "Starting…"); }
+  state.tuneStarting = {
+    preset: (full || "").split("/").pop() || full,
+    name: (state.tuneVideoRel || state.tuneVideo).split("/").pop(),
+    worker, target, margin,
+  };
+  renderTuneStarting();
   let r, d;
   try {
     r = await fetch("/api/tunes", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ preset: full, path: state.tuneVideo, worker, target, margin }) });
     d = await r.json();
-  } catch (e) { toast(L("No se pudo lanzar el afinado", "Could not start the tuning"), "bad"); return; }
-  if (!r.ok) { toast(d.detail || L("No se pudo lanzar el afinado", "Could not start the tuning"), "bad"); return; }
+  } catch (e) {
+    state.tuneStarting = null;
+    if (btn) { btn.disabled = false; btn.textContent = L("Empezar afinado", "Start tuning"); }
+    renderTuneBox();
+    toast(L("No se pudo lanzar el afinado", "Could not start the tuning"), "bad");
+    return;
+  }
+  if (!r.ok) {
+    state.tuneStarting = null;
+    if (btn) { btn.disabled = false; btn.textContent = L("Empezar afinado", "Start tuning"); }
+    renderTuneBox();
+    toast(d.detail || L("No se pudo lanzar el afinado", "Could not start the tuning"), "bad");
+    return;
+  }
+  state.tuneStarting = null;
   state.tuneForm = null; state.tuneVideo = null; state.tuneVideoRel = ""; state.tuneHide = null;
   toast(L("Afinado en marcha", "Tuning started"));
   await renderPresetsList();
@@ -3744,6 +3777,7 @@ function tuneStatusText(t) {
 async function renderTuneBox() {
   const box = $("#tunebox");
   if (!box || $("#presetsmodal").hidden) return;
+  if (state.tuneStarting) { renderTuneStarting(); return; }
   let d;
   try { d = await (await fetch("/api/tunes?limit=5")).json(); } catch (e) { return; }
   const list = d.tunes || [];
@@ -3755,10 +3789,22 @@ async function renderTuneBox() {
   let body = `<div class="dim small">${esc(t.name || "")} · ${esc(t.worker === "local" ? localName("esta máquina", "this machine") : t.worker)} · SSIM ${esc(String(t.target))} ± ${esc(String(t.margin))}</div>`;
   const hist = (t.history || []).map((h) => {
     const det = (h.parts || []).map((v, i) => L(`Trozo ${i + 1}: ${Number(v).toFixed(4)}`, `Clip ${i + 1}: ${Number(v).toFixed(4)}`)).join(" · ");
-    const tip = det ? `${L("SSIM de cada trozo", "SSIM of each clip")} — ${det}` : "";
+    const tipParts = [];
+    if (det) tipParts.push(`${L("SSIM de cada trozo", "SSIM of each clip")} — ${det}`);
+    if (h.tune_ssim != null) {
+      const noPasa = Math.abs(h.ssim - t.target) > t.margin;
+      tipParts.push(L(`Prueba independiente (3×20 s): ${Number(h.ssim).toFixed(4)} · afinado (3×10 s): ${Number(h.tune_ssim).toFixed(4)}`,
+        `Independent test (3×20 s): ${Number(h.ssim).toFixed(4)} · tuned (3×10 s): ${Number(h.tune_ssim).toFixed(4)}`)
+        + (noPasa ? L(" · no llega al objetivo; se siguió afinando", " · misses the target; tuning continued") : ""));
+    }
+    const tip = tipParts.join(" — ");
     return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(Number(h.ssim).toFixed(4))}</span>`;
   }).join(" ");
-  if (t.status === "running") {
+  if (t.status === "running" && !(t.parts || []).length) {
+    body += `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:0%"></div></div>`
+      + `<div class="dim small">${esc(t.message || L("preparando los fragmentos del afinado…", "preparing the tuning clips…"))}</div></div>`;
+  }
+  if (t.status === "running" && (t.parts || []).length) {
     const parts = (t.parts || []).map((p) => {
       const lbl = L(`Trozo ${p.tune_part + 1}`, `Clip ${p.tune_part + 1}`);
       if (p.status === "done" && p.ssim != null) return `<span class="tunepart ok">${lbl}: SSIM ${Number(p.ssim).toFixed(4)}</span>`;
@@ -3783,6 +3829,19 @@ async function renderTuneBox() {
       + `<div class="dim small">${L("Iteración", "Iteration")} ${esc(String(t.iteration))} · RF ${esc(String(t.quality))} · `
       + `<b>${pctIter} %</b> ${L(`(${hechos}/${total} trozos)`, `(${hechos}/${total} clips)`)}</div></div>`;
     body += `<div class="tuneparts">${parts}</div>`;
+  }
+  if (t.status === "running" && t.verify) {
+    const v = t.verify;
+    const pct = Math.max(0, Math.min(100, Number(v.progress) || 0));
+    const extra = [
+      v.status === "queued" ? L("en cola", "queued") : "",
+      Number(v.fps) > 0 ? `${Number(v.fps).toFixed(1)} fps` : "",
+      Number(v.eta) > 0 ? L(`quedan ${fmtDur(v.eta)}`, `${fmtDur(v.eta)} left`) : "",
+    ].filter(Boolean).join(" · ");
+    const pctV = v.status === "queued" ? 0 : pct;
+    body += `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:${pctV}%"></div></div>`
+      + `<div class="dim small">${L("Prueba independiente", "Independent test")} (3×20 s) · RF ${esc(String(v.tune_q ?? t.quality))} · `
+      + `<b>${pctV.toFixed(1)} %</b>${extra ? ` · ${esc(extra)}` : ""}</div></div>`;
   }
   if (hist) body += `<div class="tunehistory">${hist}</div>`;
   if (t.status !== "running") {

@@ -4913,6 +4913,16 @@ def _tune_fields(tune, with_parts=False):
         finally:
             conn.close()
         out["parts"] = [dict(r) for r in parts]
+        if tune.get("verify_job"):
+            conn = db.connect()
+            try:
+                ver = conn.execute(
+                    "SELECT id, status, ssim, message, progress, fps, eta, tune_q"
+                    " FROM jobs WHERE id = ?", (tune["verify_job"],)).fetchone()
+            finally:
+                conn.close()
+            if ver:
+                out["verify"] = dict(ver)
     return out
 
 
@@ -4981,7 +4991,71 @@ def _tune_fragments(dur):
     return trozo, [max(0.0, min(dur * pct, dur - trozo)) for pct in TUNE_OFFSETS]
 
 
-def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005):
+def _tune_prepare(tune_id, src, ext, worker):
+    """Corta los trozos y encola la primera iteración fuera de la petición HTTP.
+
+    Así el botón de empezar afinado responde enseguida: la sesión ya existe y la
+    ventana se puede pintar mientras se preparan los fragmentos.
+    """
+    hechos = []
+    try:
+        dur = _probe_duration(src)
+        if not dur or dur <= 0:
+            conn = db.connect()
+            try:
+                fila = conn.execute("SELECT duration FROM files WHERE path = ?", (src,)).fetchone()
+            finally:
+                conn.close()
+            dur = fila["duration"] if fila else None
+        if not dur or dur <= 0:
+            raise ValueError(_T("no se pudo leer la duración del vídeo",
+                                "could not read the video duration"))
+        trozo, inicios = _tune_fragments(dur)
+        clips = []
+        for pct, at in zip(TUNE_OFFSETS, inicios):
+            clip = _cut_test_clip(src, at, trozo, ext)
+            hechos.append(clip)
+            dclip = _probe_duration(clip) or trozo
+            clips.append({"at": at, "src": clip, "duration": dclip, "pct": pct})
+        with _TUNE_LOCK:
+            conn = db.connect()
+            try:
+                tune = _tune_get(conn, tune_id)
+                if not tune or tune["status"] != "running":
+                    for f in hechos:
+                        _rm_file(f)
+                    return
+                cur = conn.execute(
+                    "UPDATE tunes SET clips = ?, message = NULL"
+                    " WHERE id = ? AND status = 'running'",
+                    (json.dumps(clips, ensure_ascii=False), tune_id))
+                if cur.rowcount == 0:
+                    for f in hechos:
+                        _rm_file(f)
+                    return
+                tune = _tune_get(conn, tune_id)
+                _tune_enqueue(conn, tune, float(tune["quality"]), int(tune["iteration"]))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+        if (worker or LOCAL_WORKER) == LOCAL_WORKER:
+            start_worker()
+    except Exception as e:  # noqa: BLE001
+        for f in hechos:
+            _rm_file(f)
+        if isinstance(e, ValueError):
+            msg = str(e)
+        else:
+            msg = _T("no se pudieron preparar los trozos del afinado: ",
+                     "could not prepare the tuning clips: ") + f"{type(e).__name__}: {e}"
+        _tune_fail(tune_id, msg[:400])
+
+
+def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005,
+               background=False):
     """Crea una sesión de afinado y encola la primera iteración (3 trozos de 10 s)."""
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
@@ -5019,6 +5093,32 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005):
             return _tune_fields(_tune_get(conn, fila["id"]), with_parts=True)
     finally:
         conn.close()
+    ext = os.path.splitext(src)[1].lower()
+    if ext not in (".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".webm"):
+        ext = ".mkv"
+    if background:
+        conn = db.connect()
+        try:
+            cur = conn.execute(
+                "INSERT INTO tunes (preset_full, preset_name, path, name, worker, target, margin,"
+                " quality, iteration, status, history, clips, created, message)"
+                " VALUES (?,?,?,?,?,?,?,?,?, 'running', '[]', '[]', ?, ?)",
+                (preset, p["name"], src, os.path.basename(src), worker or LOCAL_WORKER,
+                 target, margin, q0, 1, time.time(),
+                 _T("preparando los fragmentos del afinado…",
+                    "preparing the tuning clips…")))
+            tune_id = cur.lastrowid
+            conn.commit()
+        finally:
+            conn.close()
+        threading.Thread(target=_tune_prepare,
+                         args=(tune_id, src, ext, worker or LOCAL_WORKER),
+                         daemon=True, name="tune-prepare").start()
+        conn = db.connect()
+        try:
+            return _tune_fields(_tune_get(conn, tune_id), with_parts=True)
+        finally:
+            conn.close()
     dur = _probe_duration(src)
     if not dur or dur <= 0:
         conn = db.connect()
@@ -5028,10 +5128,8 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005):
             conn.close()
         dur = fila["duration"] if fila else None
     if not dur or dur <= 0:
-        raise ValueError(_T("no se pudo leer la duración del vídeo", "could not read the video duration"))
-    ext = os.path.splitext(src)[1].lower()
-    if ext not in (".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".webm"):
-        ext = ".mkv"
+        raise ValueError(_T("no se pudo leer la duración del vídeo",
+                            "could not read the video duration"))
     clips, hechos = [], []
     try:
         # El afinado y la prueba usan fragmentos DISTINTOS a propósito: si se

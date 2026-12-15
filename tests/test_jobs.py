@@ -4058,6 +4058,31 @@ class TestRevision150(Base):
             for x, y in zip(orden, orden[1:]):
                 self.assertLessEqual(x + a_largo, y)
 
+    def test_afinar_en_segundo_plano_responde_antes_de_cortar(self):
+        import threading
+        from unittest.mock import patch
+        lib = jobs.LIBRARY_ROOT
+        video = self.write(os.path.join(lib, "Peliculas", "peli3.mkv"), b"V" * 10)
+        started, release = threading.Event(), threading.Event()
+
+        def fake_prepare(tid, src, ext, worker):
+            started.set()
+            release.wait(3)
+
+        with patch.object(jobs, "_tune_prepare", side_effect=fake_prepare), \
+                patch.object(jobs, "start_worker", lambda: None):
+            t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005, background=True)
+            self.assertTrue(started.wait(2))
+            self.assertEqual(t["status"], "running")
+            conn = jobs.db.connect()
+            fila = conn.execute("SELECT clips FROM tunes WHERE id=?", (t["id"],)).fetchone()
+            n = conn.execute("SELECT COUNT(*) FROM jobs WHERE tune_id=?", (t["id"],)).fetchone()[0]
+            conn.close()
+            # la petición ya ha vuelto con la sesión creada, sin trozos ni trabajos
+            self.assertEqual(fila["clips"], "[]")
+            self.assertEqual(n, 0)
+            release.set()
+
     def test_afinar_sigue_si_la_prueba_independiente_no_confirma(self):
         from unittest.mock import patch
         lib = jobs.LIBRARY_ROOT
