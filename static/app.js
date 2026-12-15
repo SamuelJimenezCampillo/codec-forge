@@ -815,6 +815,28 @@ $("#convert").addEventListener("click", async () => {
 });
 
 
+/* ---------------- reproductor de un trabajo terminado ---------------- */
+function openVideo(job) {
+  const modal = $("#videomodal");
+  if (!modal || !job) return;
+  const v = $("#jobvideo");
+  $("#videotitle").textContent = job.name || "";
+  $("#videopath").textContent = job.out_path || "";
+  v.src = `/api/jobs/${job.id}/video`;
+  modal.hidden = false;
+  v.play().catch(() => {});
+}
+
+function closeVideo() {
+  const modal = $("#videomodal");
+  if (!modal || modal.hidden) return;
+  const v = $("#jobvideo");
+  v.pause();
+  v.removeAttribute("src");
+  v.load();
+  modal.hidden = true;
+}
+
 /* ---------------- prueba de conversión ---------------- */
 function fmtMinSeg(s) {
   s = Math.max(0, Math.round(Number(s) || 0));
@@ -1644,6 +1666,8 @@ function renderJobs() {
       </div>`;
     }
     const buttons = [
+      (j.status === "done" && j.out_path)
+        ? `<button class="btn tiny" data-act="video" data-id="${j.id}" title="${esc(L("Abrir el vídeo convertido para ver el resultado", "Open the converted video to check the result"))}">▶ ${L("Ver vídeo", "Play")}</button>` : "",
       canCancel ? `<button class="btn tiny ghost" data-act="cancel" data-id="${j.id}">${L("Cancelar", "Cancel")}</button>` : "",
       (j.status === "running" && pausedNow)
         ? `<button class="btn tiny" data-act="resume" data-id="${j.id}">${L("Reanudar", "Resume")}</button>`
@@ -1704,6 +1728,11 @@ function renderJobs() {
     b.addEventListener("click", async () => {
       const id = b.dataset.id;
       const act = b.dataset.act;
+      if (act === "video") {
+        const job = state.jobs.find((x) => String(x.id) === String(id));
+        if (job) openVideo(job);
+        return;
+      }
       if (act === "log") {
         const el = document.getElementById("log-" + id);
         const key = Number(id);
@@ -4235,8 +4264,13 @@ $("#presetsclose").addEventListener("click", () => openPresets(false));
 $("#presetsmodal").addEventListener("click", (e) => {
   if (e.target.id === "presetsmodal") openPresets(false);
 });
+$("#videoclose").addEventListener("click", closeVideo);
+$("#videomodal").addEventListener("click", (e) => {
+  if (e.target.id === "videomodal") closeVideo();
+});
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("#presetsmodal").hidden) openPresets(false);
+  if (e.key === "Escape" && !$("#videomodal").hidden) closeVideo();
+  else if (e.key === "Escape" && !$("#presetsmodal").hidden) openPresets(false);
 });
 
 async function importPresetFiles(files) {

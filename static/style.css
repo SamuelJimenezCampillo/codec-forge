@@ -569,3 +569,7 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 .tunepart.bad{border-color:#f85149;color:#f85149}
 .tuneprog{display:flex;flex-direction:column;gap:4px}
 .tunesaved{font-size:13px}
+
+/* reproductor de un trabajo terminado */
+.videobox{width:min(1000px,100%)}
+.jobvideo{display:block;width:100%;max-height:75vh;margin-top:8px;background:#000;border-radius:8px}

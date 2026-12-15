@@ -5987,6 +5987,26 @@ def output_file(job):
     return real if os.path.isfile(real) else None
 
 
+def playable_file(job):
+    """Fichero que se puede reproducir de un trabajo terminado.
+
+    Si ya se sustituyó el original, la conversión vive en la biblioteca; si no,
+    en la carpeta de salida. Solo se devuelven rutas dentro de la biblioteca o
+    de la salida.
+    """
+    out = (job.get("out_path") or "").strip()
+    if job.get("replaced") and out:
+        src = (job.get("path") or "").strip()
+        if src:
+            same_ext = os.path.splitext(src)[1].lower() == os.path.splitext(out)[1].lower()
+            dest = src if same_ext else os.path.splitext(src)[0] + os.path.splitext(out)[1]
+            real = os.path.realpath(dest)
+            root = os.path.realpath(LIBRARY_ROOT)
+            if real.startswith(root + os.sep) and os.path.isfile(real):
+                return real
+    return output_file(job)
+
+
 def _remove_output(job):
     """Borra la conversión descartada. Devuelve (ruta borrada, error)."""
     f = output_file(job)

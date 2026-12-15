@@ -813,6 +813,22 @@ def test_video(test_id: int):
                         headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/jobs/{job_id}/video")
+def job_video(job_id: int):
+    """Vídeo de un trabajo terminado, para ver el resultado (admite Range)."""
+    job = jobs.get_job(job_id)
+    if not job or (job.get("kind") or "") == "test" or job.get("status") != "done":
+        raise HTTPException(404, jobs._T("no existe ese trabajo terminado",
+                                        "no such finished job"))
+    f = jobs.playable_file(job)
+    if not f:
+        raise HTTPException(404, jobs._T("el vídeo convertido ya no está",
+                                        "the converted video is gone"))
+    ext = os.path.splitext(f)[1].lower()
+    return FileResponse(f, media_type=_VIDEO_TYPES.get(ext, "video/x-matroska"),
+                        headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/jobs/preview")
 def job_preview(req: JobRequest):
     """Pistas de audio y subtítulos que tendrá cada salida, antes de encolar."""
