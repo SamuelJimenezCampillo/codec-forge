@@ -2008,7 +2008,7 @@ class TestVariasALaVez(Base):
         r = c.post("/api/worker/heartbeat", json={"worker": "nas", "version": "4", "job_ids": []})
         self.assertEqual(r.json()["slots"], 3)
         r = c.post("/api/worker/claim", json={"worker": "nas", "version": "4"})
-        self.assertEqual(r.json(), {"job": None, "slots": 3})
+        self.assertEqual(r.json(), {"job": None, "slots": 3, "test_slot": False})
         st = {w["name"]: w for w in jobs.workers_status()}
         self.assertEqual((st["nas"]["slots"], st["local"]["slots"]), (3, 1))
 
@@ -3399,7 +3399,7 @@ class TestPruebaConversion(Base):
         self.assertFalse(rs.called)
         self.assertFalse(sc.called)
 
-    def test_prueba_remota_pide_ssim_y_conserva_el_trozo_hasta_medir(self):
+    def test_prueba_remota_mide_ssim_en_el_servidor(self):
         out = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)
         clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
         jid = self.add_job("Peli.mkv", status="running", kind="test", test_src=clip,
@@ -3407,17 +3407,12 @@ class TestPruebaConversion(Base):
                            worker="pcsamuel", preset_full="AV1 Prueba")
         with mock.patch.object(jobs, "verify_output",
                                return_value=[{"label": "códec", "ok": True}]), \
-                mock.patch.object(jobs, "compute_ssim") as cs:
+                mock.patch.object(jobs, "compute_ssim", return_value=0.975) as cs:
             self.close(jid)
-        self.assertFalse(cs.called)
+        self.assertEqual(cs.call_args.args, (clip, out))
         job = self.job(jid)
-        self.assertEqual(job["ssim_requested"], 1)
-        self.assertIsNone(job["ssim"])
-        self.assertTrue(os.path.exists(clip))
-        tareas = jobs.pending_ssim("pcsamuel")
-        self.assertEqual(tareas[0]["path"], clip)          # el agente mide el trozo
-        jobs.save_ssim(jid, 0.975)
-        self.assertAlmostEqual(self.job(jid)["ssim"], 0.975)
+        self.assertAlmostEqual(job["ssim"], 0.975)
+        self.assertFalse(job["ssim_requested"])
         self.assertFalse(os.path.exists(clip))             # al medir se borra el trozo
 
     def test_prueba_con_error_borra_el_trozo_y_no_avisa(self):
@@ -3484,6 +3479,128 @@ class TestPruebaConversion(Base):
         self.assertIsNotNone(self.job(jid))
         self.assertTrue(os.path.exists(salida))
         self.assertTrue(os.path.exists(clip))
+
+
+class TestPruebaMientrasConvierte(Base):
+    """Ajustes: pruebas mientras se convierte y pausa del encode durante la prueba."""
+
+    def _trabajo_prueba(self, **kw):
+        campos = dict(status="queued", kind="test", preset_full="AV1 Prueba",
+                      duration=30.0, size=30)
+        campos.update(kw)
+        return campos
+
+    def test_por_defecto_no_hay_hueco_extra(self):
+        self.add_job("encode.mkv", status="running", worker="nas")
+        tid = self.add_job("prueba.mkv", worker="nas", **self._trabajo_prueba())
+        self.assertIsNone(jobs.claim("nas", extra=True))
+        settings.update({"tests_while_encoding": True})
+        res = jobs.claim("nas", extra=True)
+        self.assertEqual(res["job_id"], tid)
+
+    def test_prueba_extra_solo_de_una_en_una(self):
+        settings.update({"tests_while_encoding": True})
+        enc = self.add_job("encode.mkv", status="running", worker="nas")
+        t1 = self.add_job("prueba1.mkv", worker="nas", **self._trabajo_prueba())
+        self.add_job("prueba2.mkv", worker="nas", **self._trabajo_prueba())
+        self.add_job("normal.mkv", worker="nas")
+        res = jobs.claim("nas", extra=True)
+        self.assertEqual(res["job_id"], t1)
+        # con la prueba en marcha no se da otra prueba
+        self.assertIsNone(jobs.claim("nas", extra=True))
+        # pero el encode que estaba en marcha terminó: su hueco normal vuelve a usarse
+        self.conn.execute("UPDATE jobs SET status = 'done' WHERE id = ?", (enc,))
+        self.conn.commit()
+        res2 = jobs.claim("nas", extra=True)
+        self.assertEqual(self.job(res2["job_id"])["name"], "normal.mkv")
+
+    def test_con_dos_huecos_no_se_lanzan_dos_pruebas(self):
+        settings.update({"tests_while_encoding": True, "worker_slots": "nas=2"})
+        self.add_job("prueba1.mkv", worker="nas", **self._trabajo_prueba(status="running"))
+        self.add_job("prueba2.mkv", worker="nas", **self._trabajo_prueba())
+        nid = self.add_job("normal.mkv", worker="nas")
+        res = jobs.claim("nas")
+        self.assertEqual(res["job_id"], nid)
+
+    def test_local_pick_prueba_con_encode_en_marcha_o_pausado(self):
+        enc = self.add_job("encode.mkv", status="running", worker="local",
+                           pause_manual=1)      # un encode en pausa ocupa su hueco
+        tid = self.add_job("prueba.mkv", worker="local", **self._trabajo_prueba())
+        self.assertIsNone(jobs._local_pick(self.conn))
+        settings.update({"tests_while_encoding": True})
+        self.assertEqual(jobs._local_pick(self.conn)["id"], tid)
+        self.conn.execute("UPDATE jobs SET status = 'done' WHERE id = ?", (enc,))
+        self.conn.commit()
+        self.assertEqual(jobs._local_pick(self.conn)["id"], tid)
+
+    def test_local_pick_serializa_pruebas_y_respeta_hueco_normal(self):
+        settings.update({"tests_while_encoding": True})
+        self.add_job("prueba1.mkv", worker="local", **self._trabajo_prueba(status="running"))
+        self.add_job("prueba2.mkv", worker="local", **self._trabajo_prueba())
+        self.assertIsNone(jobs._local_pick(self.conn))
+        nid = self.add_job("normal.mkv", worker="local")
+        self.assertEqual(jobs._local_pick(self.conn)["id"], nid)
+
+    def test_pausa_y_reanudacion_del_encode_remoto(self):
+        enc = self.add_job("encode.mkv", status="running", worker="nas")
+        settings.update({"pause_encode_on_test": True})
+        jobs._pause_for_test("nas")
+        j = self.job(enc)
+        self.assertEqual(j["pause_test"], 1)
+        self.assertEqual(j["pause_requested"], 1)
+        self.conn.execute("UPDATE jobs SET pause_since = ? WHERE id = ?",
+                          (time.time() - 10, enc))
+        self.conn.commit()
+        jobs._resume_test_pause("nas")
+        j = self.job(enc)
+        self.assertEqual(j["pause_test"], 0)
+        self.assertEqual(j["pause_requested"], 0)
+        self.assertGreaterEqual(j["paused_sec"], 9)
+
+    def test_pausa_local_sin_pisar_pausa_manual(self):
+        enc = self.add_job("encode.mkv", status="running", worker="local")
+        manual = self.add_job("manual.mkv", status="running", worker="local",
+                              pause_manual=1)
+        settings.update({"pause_encode_on_test": True})
+        jobs._pause_for_test("local")
+        self.assertEqual(self.job(enc)["pause_test"], 1)
+        self.assertEqual(self.job(manual)["pause_test"], 0)   # ya estaba en pausa
+        jobs._resume_test_pause("local")
+        self.assertEqual(self.job(enc)["pause_test"], 0)
+        self.assertIsNone(self.job(enc)["pause_since"])
+
+    def test_sin_ajuste_no_se_pausa_nada(self):
+        enc = self.add_job("encode.mkv", status="running", worker="local")
+        jobs._pause_for_test("local")
+        self.assertEqual(self.job(enc)["pause_test"], 0)
+
+    def test_al_empezar_una_prueba_se_pausa_el_encode_en_marcha(self):
+        settings.update({"tests_while_encoding": True, "pause_encode_on_test": True})
+        enc = self.add_job("encode.mkv", status="running", worker="nas")
+        self.add_job("prueba.mkv", worker="nas", **self._trabajo_prueba())
+        res = jobs.claim("nas", extra=True)
+        self.assertIsNotNone(res)
+        j = self.job(enc)
+        self.assertEqual(j["pause_test"], 1)
+        self.assertEqual(j["pause_requested"], 1)
+
+    def test_al_terminar_la_prueba_se_reanuda_el_encode(self):
+        settings.update({"pause_encode_on_test": True})
+        enc = self.add_job("encode.mkv", status="running", worker="nas",
+                           pause_test=1, pause_requested=1, pause_since=time.time())
+        out = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        tid = self.add_job("Peli.mkv", status="running", kind="test", test_src=clip,
+                           out_path=out, out_size=7, duration=30.0, size=30,
+                           worker="nas", preset_full="AV1 Prueba")
+        with mock.patch.object(jobs, "verify_output",
+                               return_value=[{"label": "códec", "ok": True}]), \
+                mock.patch.object(jobs, "compute_ssim", return_value=0.98):
+            conn = jobs.db.connect()
+            jobs._close_job(conn, self.job(tid), 0, out, "", ["linea"], False, False, 0.0)
+        j = self.job(enc)
+        self.assertEqual(j["pause_test"], 0)
+        self.assertEqual(j["pause_requested"], 0)
 
 if __name__ == "__main__":
     unittest.main()

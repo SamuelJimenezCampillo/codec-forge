@@ -654,9 +654,19 @@ comprobaciones que a una conversión real, incluido el SSIM. El resultado se
 guarda en `Convertidos/pruebas/` y aparece en la pestaña **Prueba**, al lado de
 Cola, con un reproductor para verlo y escucharlo.
 
-- La prueba pasa delante de lo que haya en cola en su máquina, pero no corta
-  la conversión que ya esté en marcha; no sale en la Cola, no cuenta en las
-  estimaciones y no manda avisos de Telegram.
+- Por defecto espera a que su máquina quede libre: pasa delante de lo que haya
+  en cola, pero no corta la conversión que ya esté en marcha. No sale en la
+  Cola, no cuenta en las estimaciones y no manda avisos de Telegram.
+- En **Ajustes → Conversión** hay dos casillas para decidir qué pasa si la
+  máquina está convirtiendo:
+  - **Poder ejecutar pruebas mientras codificas**: lanza la prueba aunque la
+    máquina esté ocupada, con un hueco extra y de una en una por máquina.
+  - **Pausar la conversión actual mientras se ejecuta una prueba**: congela el
+    encode en marcha mientras dura la prueba y lo reanuda solo al terminar. Si
+    se deja sin marcar, encode y prueba siguen en paralelo y se reparten la CPU.
+  La pausa no pisa una pausa manual ni la de Jellyfin/Plex. En máquinas
+  remotas, el hueco extra necesita el agente en la versión 7 o superior; un
+  agente viejo sigue esperando a quedar libre.
 - **Convertir completamente** encola la conversión del fichero entero con el
   mismo perfil y máquina, y borra la prueba.
 - **Borrar prueba** elimina el vídeo de prueba y el trozo temporal.

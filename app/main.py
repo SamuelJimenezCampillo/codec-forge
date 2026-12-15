@@ -363,6 +363,7 @@ class WorkerReq(BaseModel):
     job_id: int | None = None
     job_ids: list[int] | None = None      # agentes 4+: todos los que convierte ahora
     encoders: list[str] | None = None     # agentes nuevos: codificadores de su HandBrake
+    extra: bool = False                   # agente lleno: pide hueco extra (pruebas)
 
 
 class WorkerProgress(BaseModel):
@@ -389,14 +390,18 @@ def worker_heartbeat(req: WorkerReq):
     # solo los agentes nuevos informan de su trabajo en curso
     jobs.touch_worker(req.worker, req.host, req.version, req.job_id, reports_jobs=v >= 2,
                       encoders=req.encoders, job_ids=req.job_ids if v >= 4 else None)
-    return {"ok": True, "local": jobs.LOCAL_WORKER, "slots": jobs.worker_slots(req.worker)}
+    return {"ok": True, "local": jobs.LOCAL_WORKER, "slots": jobs.worker_slots(req.worker),
+            "test_slot": jobs.tests_while_encoding()}
 
 
 @app.post("/api/worker/claim")
 def worker_claim(req: WorkerReq):
     jobs.touch_worker(req.worker, req.host, req.version, encoders=req.encoders)
     # `slots`: cuántos puede llevar a la vez (los agentes 4+ piden hasta llenarlos)
-    return {"job": jobs.claim(req.worker), "slots": jobs.worker_slots(req.worker)}
+    # `test_slot`: puede pedir una prueba extra estando lleno (agentes 7+)
+    return {"job": jobs.claim(req.worker, extra=req.extra),
+            "slots": jobs.worker_slots(req.worker),
+            "test_slot": jobs.tests_while_encoding()}
 
 
 @app.post("/api/worker/{job_id}/progress")

@@ -148,6 +148,22 @@ def worker_slots(worker, raw=None):
     return 1
 
 
+def tests_while_encoding():
+    """¿Se pueden lanzar pruebas de conversión mientras la máquina convierte?"""
+    try:
+        return bool(cfg.get("tests_while_encoding"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def pause_encode_on_test():
+    """¿Se pausa la conversión en marcha mientras dura una prueba?"""
+    try:
+        return bool(cfg.get("pause_encode_on_test"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def worker_cap(version):
     """Cuántas a la vez admite un agente según su versión: los anteriores a
     la 4 van de una en una; 4 y 5 tenían el tope en 8."""
@@ -2035,12 +2051,15 @@ def _update_if(conn, job_id, _was, **fields):
 LOCAL_WORKER = "local"
 
 
-def _first_doable(conn, worker):
+def _first_doable(conn, worker, only_tests=False, skip_tests=False):
     """Primer trabajo en cola de esa máquina que su HandBrake puede hacer.
 
     Los que necesitan un codificador que la máquina no tiene (un perfil QSV en
     un equipo sin QSV) se saltan y se quedan en cola con el motivo, en vez de
     entregarse y fallar al instante con un «error 3» que no explica nada.
+
+    `only_tests` / `skip_tests` sirven para el hueco extra de las pruebas:
+    las pruebas van de una en una aunque la máquina tenga varios huecos.
     """
     tiene = machine_encoders(worker)
     rows = conn.execute(
@@ -2048,6 +2067,11 @@ def _first_doable(conn, worker):
         " ORDER BY COALESCE(priority, id), id", (LOCAL_WORKER, worker)).fetchall()
     for row in rows:
         job = dict(row)
+        es_prueba = (job.get("kind") or "") == "test"
+        if only_tests and not es_prueba:
+            continue
+        if skip_tests and es_prueba:
+            continue
         enc = preset_encoder(job.get("preset_full") or "")
         if tiene is None or not enc or enc in tiene:
             return job
@@ -2281,6 +2305,30 @@ def _spawn_watch(job, pid, out_path, note=""):
     threading.Thread(target=run, daemon=True, name="job-%s" % job["id"]).start()
 
 
+def _local_pick(conn):
+    """Siguiente trabajo para este servidor, mirando huecos y la prueba extra.
+
+    - Un trabajo normal solo si hay hueco normal (los encodes en pausa ocupan
+      hueco igual: siguen siendo un trabajo en marcha).
+    - Una prueba de conversión si queda hueco normal; y, con el ajuste
+      «Poder ejecutar pruebas mientras codificas» activo, una extra cuando la
+      máquina está llena. Las pruebas van de una en una por máquina.
+    """
+    running = [dict(r) for r in conn.execute(
+        "SELECT COALESCE(kind, '') AS kind FROM jobs WHERE status = 'running'"
+        " AND COALESCE(worker, ?) = ? AND finish_rc IS NULL",
+        (LOCAL_WORKER, LOCAL_WORKER))]
+    normales = sum(1 for r in running if r["kind"] != "test")
+    en_prueba = any(r["kind"] == "test" for r in running)
+    if normales < worker_slots(LOCAL_WORKER):
+        job = _first_doable(conn, LOCAL_WORKER, skip_tests=en_prueba)
+        if job:
+            return job
+    if tests_while_encoding() and not en_prueba:
+        return _first_doable(conn, LOCAL_WORKER, only_tests=True)
+    return None
+
+
 def _loop(orphans=()):
     """Reparte la cola de este servidor: lanza trabajos mientras queden huecos
     (Ajustes → Conversiones a la vez) y cada uno se vigila en su hilo."""
@@ -2297,16 +2345,12 @@ def _loop(orphans=()):
                 _set(paused=_T("cola en pausa", "queue paused"))
                 time.sleep(2)
                 continue
-            if len(local_running()) >= worker_slots(LOCAL_WORKER):
-                _set(paused=None)
-                time.sleep(1)
-                continue
             conn = db.connect()
-            job = _next_queued(conn)
+            job = _local_pick(conn)
             conn.close()
             if not job:
                 _set(paused=None)
-                time.sleep(2)
+                time.sleep(1)
                 continue
             if jf_pause() and pause_hits(LOCAL_WORKER):
                 busy, why, _m = jellyfin_transcode_state()
@@ -2315,6 +2359,8 @@ def _loop(orphans=()):
                     time.sleep(15)
                     continue
             _set(paused=None)
+            if (job.get("kind") or "") == "test":
+                _pause_for_test(LOCAL_WORKER)
             _run(job)             # prepara y lanza; el seguimiento va en su hilo
         except Exception as e:  # noqa: BLE001
             time.sleep(3)
@@ -3193,6 +3239,62 @@ def _pid_suspended(pid):
         return False
 
 
+def _pause_for_test(worker):
+    """Pausa los encodes en marcha de esa máquina mientras dura una prueba.
+
+    Solo si el ajuste «Pausar la conversión actual mientras se ejecuta una
+    prueba» está activo; una pausa manual o de Jellyfin/Plex manda y no se toca.
+    En local, `_pause_monitor` congela el proceso al ver `pause_test`; en un
+    agente, se pide con `pause_requested` y se reanuda al quitar la bandera.
+    """
+    if not pause_encode_on_test():
+        return
+    worker = worker or LOCAL_WORKER
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            "SELECT id FROM jobs WHERE status = 'running' AND COALESCE(worker, ?) = ?"
+            " AND COALESCE(kind, '') != 'test'"
+            " AND COALESCE(pause_manual, 0) = 0 AND COALESCE(pause_auto, 0) = 0"
+            " AND COALESCE(pause_test, 0) = 0", (LOCAL_WORKER, worker)).fetchall()
+        for r in rows:
+            campos = dict(pause_test=1, pause_since=time.time(),
+                          message="⏸ pausado mientras se hace una prueba")
+            if worker != LOCAL_WORKER:
+                campos["pause_requested"] = 1
+            _update(conn, r["id"], **campos)
+    finally:
+        conn.close()
+
+
+def _resume_test_pause(worker):
+    """Quita la pausa puesta para una prueba, sin pisar una pausa manual."""
+    worker = worker or LOCAL_WORKER
+    conn = db.connect()
+    try:
+        now = time.time()
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, pause_manual, pause_auto, pause_since, paused_sec FROM jobs"
+            " WHERE COALESCE(pause_test, 0) = 1 AND COALESCE(worker, ?) = ?",
+            (LOCAL_WORKER, worker))]
+        for r in rows:
+            if r.get("pause_manual") or r.get("pause_auto"):
+                # sigue pausada a mano o por Jellyfin: solo se quita la bandera
+                _update(conn, r["id"], pause_test=0)
+                continue
+            if worker == LOCAL_WORKER:
+                # el monitor local acumula la pausa en memoria y reanuda el
+                # proceso al ver pause_test=0
+                _update(conn, r["id"], pause_test=0, pause_since=None)
+                continue
+            extra = max(0.0, now - float(r["pause_since"])) if r.get("pause_since") else 0.0
+            _update(conn, r["id"], pause_test=0, pause_requested=0,
+                    paused_sec=float(r.get("paused_sec") or 0.0) + extra,
+                    pause_since=None, message="▶ reanudado")
+    finally:
+        conn.close()
+
+
 def _pause_monitor(pid, job_id):
     """Congela/reanuda HandBrakeCLI por pausa manual o por transcodificación de Jellyfin.
 
@@ -3208,7 +3310,13 @@ def _pause_monitor(pid, job_id):
             if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
                 cache = jellyfin_state(6)
                 auto, why = cache["busy"], cache["why"]
-            want = manual or auto
+            try:
+                fila = conn.execute("SELECT COALESCE(pause_test, 0) AS pt FROM jobs"
+                                    " WHERE id = ?", (job_id,)).fetchone()
+                test_pause = bool(fila and fila["pt"])
+            except Exception:  # noqa: BLE001
+                test_pause = False
+            want = manual or auto or test_pause
             suspended = bool(_lget(job_id, "suspended"))
 
             if want and not suspended:
@@ -3221,13 +3329,21 @@ def _pause_monitor(pid, job_id):
                 elif manual:
                     motivo = "⏸ pausado por ti"
                     banner = "pausa manual"
+                elif test_pause and not auto:
+                    motivo = "⏸ pausado mientras se hace una prueba"
+                    banner = "pausa por prueba"
                 else:
                     motivo = f"⏸ pausado: {media_names()} transcodificando — {why}"
                     banner = f"{media_names()} transcodificando — {why}"
                 _lset(job_id, suspended=True, paused=banner)
                 # también en la fila: el filtro «Pausados» de la cola la cuenta
-                _update(conn, job_id, message=motivo[:250], pause_auto=0 if manual else 1)
-                if not manual:
+                _update(conn, job_id, message=motivo[:250],
+                        pause_auto=1 if (auto and not manual) else 0)
+                if test_pause and not manual and not auto:
+                    notify_event("pause", _T(
+                        "⏸ <b>Conversión pausada</b>\nSe está haciendo una prueba de conversión; se reanuda sola al terminar.",
+                        "⏸ <b>Conversion paused</b>\nA conversion test is running; it resumes by itself when done."))
+                elif not manual:
                     notify_event("pause", _T(
                         f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.",
                         f"⏸ <b>Conversion paused</b>\n{why}\nIt resumes by itself when done."))
@@ -3307,7 +3423,7 @@ def resume(job_id):
                     conn.close()
                     return False, _T(f'no se puede reanudar: {cache["why"]}', f'cannot resume: {cache["why"]}')
             _update(conn, job_id, pause_requested=0, pause_manual=0, pause_auto=0,
-                    paused_sec=_sum_paused(job), pause_since=None,
+                    pause_test=0, paused_sec=_sum_paused(job), pause_since=None,
                     message="▶ reanudando en %s" % job["worker"])
             conn.close()
             return True, None
@@ -3333,7 +3449,7 @@ def resume(job_id):
     _mark_resumed(job_id)
     conn = db.connect()
     _update(conn, job_id, message="▶ reanudado", pause_manual=0, pause_auto=0,
-            paused_sec=_sum_paused(job) if row else 0.0, pause_since=None)
+            pause_test=0, paused_sec=_sum_paused(job) if row else 0.0, pause_since=None)
     conn.close()
     return True, None
 
@@ -3609,8 +3725,11 @@ def _requeue_interrupted(conn, job, why, count=False):
     _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
             started=None, claimed_at=None, out_path=None, pid=None,
             cancel_requested=0, requeue_after_jf=0, pause_requested=0,
-            pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0, finish_rc=None,
-            interrupted=veces, message=_T(f"reencolado: {why}", f"re-queued: {why}"))
+            pause_auto=0, pause_manual=0, pause_test=0, pause_since=None, paused_sec=0,
+            finish_rc=None, interrupted=veces,
+            message=_T(f"reencolado: {why}", f"re-queued: {why}"))
+    if (job.get("kind") or "") == "test":
+        _resume_test_pause(job.get("worker") or LOCAL_WORKER)
     return True
 
 
@@ -3705,14 +3824,15 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             except Exception as e:  # noqa: BLE001
                 checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
             ok = bool(checks) and all(c["ok"] for c in checks)
-            worker = job.get("worker") or LOCAL_WORKER
             ssim = None
-            if worker == LOCAL_WORKER:
-                try:
-                    ssim = compute_ssim(src, final)
-                except Exception as e:  # noqa: BLE001
-                    log_lines.append(f"SSIM: {type(e).__name__}: {e}"[:200])
-                _rm_file(src)
+            try:
+                # el SSIM de la prueba se mide aquí, sea local o remota: es un
+                # trozo de 30 s (segundos) y así sale al momento sin esperar a
+                # que el agente quede libre de la conversión en marcha
+                ssim = compute_ssim(src, final)
+            except Exception as e:  # noqa: BLE001
+                log_lines.append(f"SSIM: {type(e).__name__}: {e}"[:200])
+            _rm_file(src)                    # el trozo ya no hace falta
             _update(conn, job["id"], status="done", progress=100.0, finished=fin,
                     out_path=final, out_size=size, eta=0, paused_sec=pausado,
                     verify=json.dumps(checks, ensure_ascii=False),
@@ -3721,8 +3841,6 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                     message=((("completado y verificado" if ok else "completado, revisar")
                               + note + _T(" (prueba)", " (test)"))[:250]),
                     log="\n".join(log_lines[-25:]))
-            if worker != LOCAL_WORKER:
-                _mark_ssim(job["id"])        # lo analiza la máquina que hizo la prueba
         else:
             _update(conn, job["id"], status="done", progress=100.0, finished=fin,
                     out_path=out_path or out_base, out_size=None, eta=0,
@@ -3738,6 +3856,7 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         except OSError:
             pass
         conn.close()
+        _resume_test_pause(job.get("worker") or LOCAL_WORKER)
         return
     if rc == 0 and not canceled and job.get("kind") == "bench":
         # prueba de velocidad: solo interesa la muestra (velocidad y ratio),
@@ -3841,8 +3960,10 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                                      f"code {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}"),
                          {"name": job.get("name"),
                           "why": (motivo or _T(f"código {rc}", f"code {rc}"))})
-    if (job.get("kind") or "") == "test" and not (canceled and jf_interrupt):
-        _rm_file(job.get("test_src"))      # una prueba que falla o se cancela no deja el trozo
+    if (job.get("kind") or "") == "test":
+        _resume_test_pause(job.get("worker") or LOCAL_WORKER)
+        if not (canceled and jf_interrupt):
+            _rm_file(job.get("test_src"))  # una prueba que falla o se cancela no deja el trozo
     try:
         os.remove(_cancel_flag(job["id"]))
     except OSError:
@@ -4322,7 +4443,8 @@ JOB_FILTERS = {
     # pausados: a mano (pause_manual) o la pausa pedida a un agente; en este
     # servidor, la pausa a mano también queda en la fila
     "paused": "status = 'running' AND (COALESCE(pause_requested, 0) = 1"
-              " OR COALESCE(pause_manual, 0) = 1 OR COALESCE(pause_auto, 0) = 1)",
+              " OR COALESCE(pause_manual, 0) = 1 OR COALESCE(pause_auto, 0) = 1"
+              " OR COALESCE(pause_test, 0) = 1)",
     "queued": "status = 'queued'",
     "done": "status = 'done'",
     "review": "status = 'done' AND COALESCE(verify_ok, 0) != 1",
@@ -6254,8 +6376,15 @@ def workers_status():
 _claim_lock = threading.Lock()
 
 
-def claim(worker_name):
-    """Entrega a una máquina el siguiente trabajo suyo (atómico)."""
+def claim(worker_name, extra=False):
+    """Entrega a una máquina el siguiente trabajo suyo (atómico).
+
+    Con varias conversiones a la vez, como mucho las que tenga en Ajustes.
+    `extra=True` lo manda un agente ya lleno cuando el ajuste «Poder ejecutar
+    pruebas mientras codificas» está activo: si le queda un hueco normal, se le
+    da trabajo normal (saltando pruebas si ya hay una); si no, se le da una
+    prueba extra, y solo una a la vez por máquina.
+    """
     if queue_hold():                    # «Pausar cola»: nada nuevo en ninguna
         return None
     # con Jellyfin transcodificando no se arranca nada nuevo en ninguna máquina:
@@ -6266,23 +6395,33 @@ def claim(worker_name):
             return None
     conn = db.connect()
     try:
-        # con varias a la vez, como mucho las que tenga en Ajustes. Con una
-        # (lo normal) no se mira: el agente solo pide con el hueco libre, y uno
-        # que se reinicia a mitad puede seguir sin esperar a que el trabajo
-        # perdido se dé por muerto (como siempre)
-        huecos = worker_slots(worker_name)
-        if huecos > 1:
-            ocupados = conn.execute(
-                "SELECT COUNT(*) FROM jobs WHERE status='running' AND worker = ?",
-                (worker_name,)).fetchone()[0]
-            if ocupados >= huecos:
-                return None
         # las entregas van de una en una (como antes), pero con un candado
         # propio: preparar el comando lee las pistas con ffprobe (segundos por
         # NFS) y hacerlo con la base bloqueada para escritura dejaba en cola
         # los reportes de progreso de todas las demás conversiones
         with _claim_lock:
-            job = _first_doable(conn, worker_name)   # puede escribir motivos
+            running = [dict(r) for r in conn.execute(
+                "SELECT COALESCE(kind, '') AS kind FROM jobs"
+                " WHERE status = 'running' AND COALESCE(worker, ?) = ?"
+                " AND finish_rc IS NULL", (LOCAL_WORKER, worker_name))]
+            huecos = worker_slots(worker_name)
+            en_prueba = any(r["kind"] == "test" for r in running)
+            normales = sum(1 for r in running if r["kind"] != "test")
+            if extra:
+                if normales < huecos:
+                    job = _first_doable(conn, worker_name, skip_tests=en_prueba)
+                elif tests_while_encoding() and not en_prueba:
+                    job = _first_doable(conn, worker_name, only_tests=True)
+                else:
+                    return None
+            else:
+                # con varias a la vez, como mucho las que tenga en Ajustes. Con
+                # una (lo normal) no se mira: el agente solo pide con el hueco
+                # libre, y uno que se reinicia a mitad puede seguir sin esperar
+                # a que el trabajo perdido se dé por muerto (como siempre)
+                if huecos > 1 and normales >= huecos:
+                    return None
+                job = _first_doable(conn, worker_name, skip_tests=en_prueba)
             if not job:
                 return None
             try:
@@ -6303,6 +6442,8 @@ def claim(worker_name):
                               finish_rc=None,
                               message=f"en marcha en {worker_name}"):
                 return None
+        if (job.get("kind") or "") == "test":
+            _pause_for_test(worker_name)        # si toca, pausa los encodes en marcha
         return {"job_id": job["id"], "name": job["name"], "cmd": cmd,
                 "out_path": out_path, "note": note or "", "preset": job["preset"]}
     finally:

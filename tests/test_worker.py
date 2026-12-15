@@ -320,6 +320,25 @@ class TestEntregaYPerfiles(unittest.TestCase):
         self.assertEqual(worker.running_ids(), [])
 
 
+
+class TestHuecoDePrueba(unittest.TestCase):
+    """El agente solo pide hueco extra si el servidor lo anuncia (agentes 7+)."""
+
+    def tearDown(self):
+        worker.TEST_SLOT["on"] = False
+        worker.SLOTS["n"] = 1
+
+    def test_lee_el_permiso_del_servidor(self):
+        worker._slots_from({"slots": 1, "test_slot": True})
+        self.assertTrue(worker.TEST_SLOT["on"])
+        worker._slots_from({"slots": 1, "test_slot": False})
+        self.assertFalse(worker.TEST_SLOT["on"])
+
+    def test_servidor_antiguo_sin_clave_no_activa_el_hueco(self):
+        worker.TEST_SLOT["on"] = True
+        worker._slots_from({"slots": 1})
+        self.assertFalse(worker.TEST_SLOT["on"])
+
 if __name__ == "__main__":
     unittest.main()
 

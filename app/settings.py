@@ -78,6 +78,10 @@ DEFAULTS = {
     "price_kwh": 0.0,                  # €/kWh; 0 = sin configurar (no se enseña coste)
     "worker_watts": "",                # una línea por máquina: "local=45"
     "worker_slots": "",                # conversiones a la vez por agente: "nas=2"
+    # una prueba de conversión puede ir a la vez que los encodes (de una en una)
+    "tests_while_encoding": False,
+    # ...y, si se activa, la conversión en marcha se pausa mientras dura la prueba
+    "pause_encode_on_test": False,
     # trabajos terminados: 0 = no borrar nunca
     "retention_days": 0,
     # qué avisa por Telegram

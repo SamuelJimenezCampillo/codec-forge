@@ -2867,6 +2867,8 @@ function renderSettings() {
             "How many jobs each machine converts in parallel (this server and each agent). With a GPU (QSV, NVENC) or many cores 2 or more usually pays off: each one is a bit slower, but more finish per hour. If the machine is tight, keep 1. The change applies to whatever starts next; what is already converting carries on.")}</div>
         </div>
       </div>
+      ${check("settestswhile", st.tests_while_encoding, L("Poder ejecutar pruebas mientras codificas", "Run tests while converting"))}
+      ${check("settestpause", st.pause_encode_on_test, L("Pausar la conversión actual mientras se ejecuta una prueba", "Pause the current conversion while a test runs"))}
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Calidad", "Quality")}</div>
@@ -3290,6 +3292,8 @@ $("#settingssave").addEventListener("click", async () => {
     notify_queue: $("#setnqueue").checked,
     notify_group_minutes: Number($("#setngroup").value || 0),
     retention_days: Number($("#setretention").value || 0),
+    tests_while_encoding: $("#settestswhile").checked,
+    pause_encode_on_test: $("#settestpause").checked,
   };
   const wattsOff = [];
   document.querySelectorAll("#setwatts [data-watts]").forEach((el) => {

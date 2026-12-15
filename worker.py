@@ -39,8 +39,9 @@ PRESETS_LOCAL = os.environ.get("PRESETS_FILE", "/data/presets.json")
 FILE_UID = int(os.environ.get("FILE_UID", "0") or 0)
 FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
 # 3: codificadores; 4: varios a la vez; 5: reencola al pararse; 6: hasta 16 a
-# la vez, perfiles por la ruta de agentes y entrega del resultado con reintentos
-VERSION = "6"
+# la vez, perfiles por la ruta de agentes y entrega del resultado con reintentos;
+# 7: pide una prueba extra si el servidor permite «pruebas mientras codifica»
+VERSION = "7"
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 
@@ -218,6 +219,9 @@ PROCS = {}
 STOPPING = {"on": False}
 # cuántos a la vez: lo decide el servidor (Ajustes → Conversiones a la vez)
 SLOTS = {"n": 1}
+# el servidor permite una prueba extra estando lleno (agentes 7+, ajuste
+# «Poder ejecutar pruebas mientras codificas»)
+TEST_SLOT = {"on": False}
 
 
 def running_ids():
@@ -230,6 +234,8 @@ def _slots_from(ans):
         SLOTS["n"] = max(1, min(16, int(ans.get("slots") or 1)))
     except (TypeError, ValueError, AttributeError):
         pass
+    # servidor antiguo sin la clave: no hay hueco extra para pruebas
+    TEST_SLOT["on"] = bool(ans.get("test_slot"))
 
 
 def heartbeat_loop():
@@ -627,6 +633,7 @@ def main():
     log("agente '%s' (%s) conectado a %s" % (NAME, HOST, SERVER))
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     warned = 0.0
+    extra_ask = 0.0
     while True:
         # sin biblioteca montada no se pide trabajo: el comando fallaría y el
         # trabajo quedaría marcado como error sin motivo
@@ -646,6 +653,26 @@ def main():
         elif not running_ids():
             do_tasks()
         if len(running_ids()) >= SLOTS["n"]:
+            # lleno: si el servidor da hueco extra, pedirlo (una prueba, o un
+            # trabajo normal si la prueba en curso ocupa el hueco sobrante)
+            if TEST_SLOT["on"] and time.time() - extra_ask >= max(POLL, 5):
+                extra_ask = time.time()
+                try:
+                    ans = post("/api/worker/claim",
+                               {"worker": NAME, "host": HOST, "version": VERSION,
+                                "encoders": encoders(), "extra": True})
+                except Exception as e:  # noqa: BLE001
+                    log("sin conexión con el servidor:", e)
+                    time.sleep(POLL)
+                    continue
+                _slots_from(ans)
+                job = ans.get("job")
+                if job and not job.get("error"):
+                    with RUNNING_LOCK:
+                        RUNNING.add(job.get("job_id"))
+                    threading.Thread(target=_run_slot, args=(job,), daemon=True,
+                                     name="job-%s" % job.get("job_id")).start()
+                    continue
             time.sleep(2)
             continue
         try:

@@ -420,5 +420,16 @@ class TestPruebasApi(Base):
         self.assertIn('id="testconv"', html)
         self.assertIn('id="view-tests"', html)
 
+    def test_ajustes_de_prueba_mientras_convierte(self):
+        r = self.client.put("/api/settings", json={"values": {
+            "tests_while_encoding": True, "pause_encode_on_test": True}})
+        self.assertEqual(r.status_code, 200)
+        st = self.client.get("/api/settings").json()["settings"]
+        self.assertTrue(st["tests_while_encoding"])
+        self.assertTrue(st["pause_encode_on_test"])
+        defaults = self.client.get("/api/settings").json()["defaults"]
+        self.assertFalse(defaults["tests_while_encoding"])
+        self.assertFalse(defaults["pause_encode_on_test"])
+
 if __name__ == "__main__":
     unittest.main()
