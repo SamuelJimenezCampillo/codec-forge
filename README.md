@@ -585,7 +585,7 @@ avanzadas del codificador, capítulos…) se copia tal cual. Se guarda en
 
 ### Cambiar el CRF y la velocidad de un perfil <a id="cambiar-el-crf-y-la-velocidad-de-un-perfil"></a>
 
-Cada fila del panel tiene **CRF/velocidad**, que abre el editor del perfil con
+Cada fila del panel tiene **Editar**, que abre el editor del perfil con
 la **calidad (CRF)**, la **velocidad** y el **nombre**. Al guardar queda
 aplicado para las próximas conversiones.
 

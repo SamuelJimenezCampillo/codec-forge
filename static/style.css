@@ -324,6 +324,11 @@ body.browsing #folders .folder{cursor:progress}
 .plitem small{white-space:nowrap}
 .plitem.editing{border-bottom-color:transparent}
 .plitem .btn{margin-left:auto}
+/* Duplicar / Editar / Borrar juntos y pegados a la derecha, alineados entre filas */
+.plitem > span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plitem .plactions{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;
+  flex:none;margin-left:auto}
+.plitem .plactions .btn{margin-left:0;white-space:nowrap}
 /* editor de un perfil: CRF y velocidad, dentro de la lista */
 .pledit{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
   padding:8px 10px;margin:2px 0 8px;display:flex;flex-direction:column;gap:6px}
