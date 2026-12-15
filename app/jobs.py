@@ -3853,7 +3853,13 @@ def _build_cmd(job):
         raise ValueError(_T("la prueba no tiene su trozo de vídeo", "the test has no video clip"))
     origen = job["test_src"] if es_prueba else job["path"]
     if es_prueba:
-        out_base = _test_output_base(job["rel"], ext)
+        # En el afinado los tres trozos de una iteración se codifican a la vez
+        # en la misma máquina: sin un sufijo propio los tres escribirían en el
+        # mismo fichero y se lo borrarían al cerrar el primero.
+        sufijo = ""
+        if job.get("tune_id"):
+            sufijo = f" · iter{job.get('tune_iter') or 1}p{int(job.get('tune_part') or 0) + 1}"
+        out_base = _test_output_base(job["rel"], ext, sufijo)
         os.makedirs(_pruebas_root(), exist_ok=True)
     else:
         out_base = _unique_output(job["rel"], ext)
@@ -4491,11 +4497,11 @@ def _rm_file(path):
             pass
 
 
-def _test_output_base(rel, ext):
+def _test_output_base(rel, ext, suffix=""):
     """Ruta (sin extensión) del vídeo de una prueba: OUTPUT_ROOT/pruebas."""
     root = _pruebas_root()
     stem = os.path.splitext(os.path.basename(rel or ""))[0] or "prueba"
-    base = os.path.join(root, f"{stem} - prueba")
+    base = os.path.join(root, f"{stem} - prueba{suffix}")
     if not _inside(OUTPUT_ROOT, base):
         raise ValueError(_T("ruta de salida fuera de la carpeta de convertidos",
                             "output path outside the output folder"))

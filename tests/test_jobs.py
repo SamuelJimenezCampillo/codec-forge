@@ -3498,8 +3498,23 @@ class TestPruebaConversion(Base):
         with mock.patch.object(jobs, "_audio_plan", return_value=(["-a", "none"], "")):
             cmd2, out2, _ = jobs._build_cmd(self.job(jid2))
         self.assertEqual(cmd2[cmd2.index("-i") + 1], self.job(jid2)["path"])
+
         self.assertEqual(out2, os.path.join(OUT, "Peliculas", "Peli.mkv"))
         self.assertNotIn("--crop", cmd2)
+
+    def test_los_tres_trozos_de_una_iteracion_no_comparten_salida(self):
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-abc.mkv"), b"S" * 10)
+        salidas = []
+        for parte in range(3):
+            jid = self.add_job("Peli.mkv", kind="test", test_src=clip,
+                               preset_full="AV1 Prueba", status="queued")
+            self.conn.execute("UPDATE jobs SET tune_id = 9, tune_iter = 2, tune_part = ?"
+                              " WHERE id = ?", (parte, jid))
+            self.conn.commit()
+            with mock.patch.object(jobs, "_audio_plan", return_value=(["-a", "none"], "")):
+                _cmd, out, _ = jobs._build_cmd(self.job(jid))
+            salidas.append(out)
+        self.assertEqual(len(set(salidas)), 3)
 
     def test_cierre_verifica_contra_el_trozo_y_calcula_ssim(self):
         out = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)
