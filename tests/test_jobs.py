@@ -4164,6 +4164,117 @@ class TestRevision150(Base):
         self.assertEqual(float(tune["quality"]), 31.0)
         self.assertIsNone(tune["verify_job"])
 
+    def test_afinado_interrumpido_en_preparacion_no_queda_colgado(self):
+        import threading
+        from unittest.mock import patch
+        video = self.write(os.path.join(jobs.LIBRARY_ROOT, "Peliculas", "prep.mkv"), b"V" * 10)
+        release = threading.Event()
+
+        def fake_prepare(tid, src, ext, worker):
+            release.wait(3)
+
+        with patch.object(jobs, "_tune_prepare", side_effect=fake_prepare), \
+                patch.object(jobs, "start_worker", lambda: None):
+            t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005, background=True)
+            with jobs._TUNE_LOCK:
+                jobs._TUNE_PREPARING.discard(t["id"])   # como si la app se hubiera reiniciado
+            jobs._tune_reconcile()
+            conn = jobs.db.connect()
+            tune = dict(conn.execute("SELECT * FROM tunes WHERE id=?", (t["id"],)).fetchone())
+            conn.close()
+            release.set()
+        self.assertEqual(tune["status"], "failed")
+        self.assertIn("interrump", tune["message"])
+
+    def test_cancelar_afinado_borra_trozos_y_montaje_de_la_validacion(self):
+        from unittest.mock import patch
+        video = self.write(os.path.join(jobs.LIBRARY_ROOT, "Peliculas", "canc.mkv"), b"V" * 10)
+        clips = []
+
+        def fake_cut(src, at, seconds, ext):
+            p = self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas", f"clip-{at:.1f}{ext}"),
+                           b"C" * 10)
+            clips.append(p)
+            return p
+
+        def fake_montage(path, inicios, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           ".fuente-montaje.mkv"), b"M" * 10)
+
+        with patch.object(jobs, "_cut_test_clip", side_effect=fake_cut), \
+                patch.object(jobs, "_cut_test_montage", side_effect=fake_montage), \
+                patch.object(jobs, "_probe_duration", return_value=600.0), \
+                patch.object(jobs, "start_worker", lambda: None):
+            t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005)
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.98 WHERE tune_id=? AND tune_iter=1",
+                         (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_reconcile()
+            conn = jobs.db.connect()
+            ver = conn.execute("SELECT test_src FROM jobs WHERE verify_tune=?", (t["id"],)).fetchone()
+            conn.close()
+            self.assertIsNotNone(ver)
+            montaje = ver["test_src"]
+            self.assertTrue(os.path.exists(montaje))
+            self.assertTrue(all(os.path.exists(c) for c in clips))
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='running' WHERE tune_id=? AND tune_iter=1"
+                         " AND tune_part=0", (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs.cancel_tune(t["id"])
+            # el trozo en marcha aún podía estar en uso: se limpia al cerrarse
+            self.assertTrue(all(os.path.exists(c) for c in clips))
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='canceled' WHERE tune_id=? AND tune_iter=1"
+                         " AND tune_part=0", (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_fail(t["id"], "cerrado")
+        self.assertFalse(os.path.exists(montaje))
+        self.assertTrue(all(not os.path.exists(c) for c in clips))
+
+    def test_pistas_simuladas_no_son_tautologicas(self):
+        from unittest.mock import patch
+        base = os.path.join(jobs.OUTPUT_ROOT, "pruebas", "sim")
+        src = self.write(os.path.join(base, "src.mkv"), b"S" * 10)
+        out = self.write(os.path.join(base, "out.mkv"), b"O" * 10)
+        dref = {"streams": [
+            {"codec_type": "audio", "codec_name": "aac", "tags": {"language": "spa"},
+             "disposition": {}},
+            {"codec_type": "subtitle", "codec_name": "subrip", "tags": {"language": "spa"},
+             "disposition": {}},
+        ]}
+        dsrc = {"format": {"duration": "60"}, "streams": dref["streams"]}
+        dout = {"format": {"duration": "60"}, "streams": [
+            {"codec_type": "video", "codec_name": "av1", "width": 1920, "height": 1080},
+            {"codec_type": "audio", "codec_name": "aac", "tags": {"language": "spa"},
+             "disposition": {}},
+        ]}
+        prev = {
+            "audio_out": [{"lang": "spa", "codec": "aac", "how": "copia aac", "channels": 2}],
+            "subs_out": [{"lang": "spa", "codec": "subrip", "how": "copia"},
+                         {"lang": "spa", "codec": "subrip", "how": "copia"}],
+        }
+
+        def probe(p):
+            return dref if p == src else (dsrc if p == out else dref)
+
+        def run(prev_x):
+            with patch.object(jobs, "_probe", side_effect=probe), \
+                    patch.object(jobs, "preview_tracks", return_value=prev_x), \
+                    patch.object(jobs, "_decodes_clean", return_value=(True, "")), \
+                    patch.object(jobs, "_timestamps_ok", return_value=(True, "")):
+                checks = jobs.verify_output(out, out, "AV1 Prueba", tracks_ref=src)
+            return {c["key"]: c for c in checks if c.get("key")}
+
+        chk = run(prev)
+        self.assertFalse(chk["subs"]["ok"])       # anuncia 2 copias y el original solo tiene 1
+        prev_ok = dict(prev, subs_out=prev["subs_out"][:1])
+        self.assertTrue(run(prev_ok)["subs"]["ok"])
+
     def test_pistas_simuladas_de_la_prueba(self):
         prev = {
             "audio_out": [

@@ -3189,8 +3189,16 @@ def verify_output(src, out, preset_full, size_src=None, tracks_ref=None):
     if sim:
         audio_tracks, _sim_subs = _simulated_tracks(prev, dref)
         if a_src:
-            add("Audio", len(audio_tracks) > 0,
-                f"{len(audio_tracks)} pista(s) simuladas vs {len(a_src)} en el original",
+            # La salida real del montaje no tiene todas las pistas del original
+            # (el montaje solo lleva una de audio y ninguna de subtítulos), pero
+            # sí debe traer audio si el perfil lo conserva y no traerlo si no.
+            if audio_tracks:
+                ok_audio = len(a_out) > 0
+            else:
+                ok_audio = len(a_out) == 0
+            add("Audio", ok_audio,
+                f"{len(audio_tracks)} pista(s) simuladas vs {len(a_src)} en el original;"
+                f" {len(a_out)} en el montaje",
                 "audio", tracks=audio_tracks)
         else:
             add("Audio", True, "el original no tenía audio", "audio", tracks=audio_tracks)
@@ -3212,6 +3220,20 @@ def verify_output(src, out, preset_full, size_src=None, tracks_ref=None):
     s_out = [s for s in dout.get("streams", []) if s.get("codec_type") == "subtitle"]
     if sim:
         _sim_a, subs_tracks = _simulated_tracks(prev, dref)
+        # Comprueba contra las pistas REALES del original que existen tantos
+        # subtítulos como anuncia la simulación (no basta con que prev coincida
+        # consigo mismo: si al original le faltan, la prueba debe avisar).
+        disponibles = [(str((s.get("tags") or {}).get("language") or "").lower(),
+                        str(s.get("codec_name") or "").lower()) for s in s_src]
+        usados = 0
+        for t in subs_tracks:
+            if t.get("src") == "burn":
+                continue
+            for i, (lang, codec) in enumerate(disponibles):
+                if lang == t.get("lang") and (not t.get("codec") or codec == t.get("codec")):
+                    del disponibles[i]
+                    usados += 1
+                    break
     else:
         subs_tracks = [_track(s, s_src, "sub") for s in s_out]
         for t in ((prev or {}).get("subs_out") or []):
@@ -3231,9 +3253,9 @@ def verify_output(src, out, preset_full, size_src=None, tracks_ref=None):
             quema = any(t.get("how") == "quemado" for t in (prev.get("subs_out") or []))
             if sim:
                 copiadas = sum(1 for t in subs_tracks if t.get("src") != "burn")
-                ok_subs = copiadas >= copias and (not quema or quemado)
+                ok_subs = copiadas >= copias and usados >= copias and (not quema or quemado)
                 if copias or quema:
-                    det = f"{copias} pista(s) simuladas del original"
+                    det = f"{copias} pista(s) simuladas del original ({usados} disponibles)"
                     if quema:
                         det += " + 1 quemada"
                 else:
@@ -4342,8 +4364,8 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 ssim = compute_ssim(src, final)
             except Exception as e:  # noqa: BLE001
                 log_lines.append(f"SSIM: {type(e).__name__}: {e}"[:200])
-            if not job.get("tune_id"):
-                _rm_file(src)                # el trozo ya no hace falta
+            if not job.get("tune_id") or job.get("verify_tune"):
+                _rm_file(src)                # trozo o montaje ya no hacen falta
             est_size, est_seconds = _test_estimates(conn, job, size, fin)
             _update(conn, job["id"], status="done", progress=100.0, finished=fin,
                     out_path=final, out_size=size, est_size=est_size,
@@ -4363,7 +4385,7 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                                       ensure_ascii=False),
                     message=(_T("prueba sin salida", "test produced no output") + note)[:250],
                     log="\n".join(log_lines[-25:]))
-            if not job.get("tune_id"):
+            if not job.get("tune_id") or job.get("verify_tune"):
                 _rm_file(src)
         try:
             os.remove(_cancel_flag(job["id"]))
@@ -4375,6 +4397,7 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             _tune_job_closed(job["id"])
         elif job.get("verify_tune"):
             _tune_verify_finish(job["id"])
+            _tune_cleanup(job["verify_tune"])
         return
     if rc == 0 and not canceled and job.get("kind") == "bench":
         # prueba de velocidad: solo interesa la muestra (velocidad y ratio),
@@ -4490,6 +4513,7 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             if job.get("tune_id"):
                 _tune_job_failed_async(job["id"])
             elif job.get("verify_tune"):
+                _rm_file(job.get("test_src"))
                 _tune_verify_failed_async(job["id"])
             else:
                 _rm_file(job.get("test_src"))  # una prueba que falla o se cancela no deja el trozo
@@ -5242,6 +5266,9 @@ def _tune_prepare(tune_id, src, ext, worker):
             msg = _T("no se pudieron preparar los trozos del afinado: ",
                      "could not prepare the tuning clips: ") + f"{type(e).__name__}: {e}"
         _tune_fail(tune_id, msg[:400])
+    finally:
+        with _TUNE_LOCK:
+            _TUNE_PREPARING.discard(tune_id)
 
 
 def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005,
@@ -5299,6 +5326,8 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005,
                     "preparing the tuning clips…")))
             tune_id = cur.lastrowid
             conn.commit()
+            with _TUNE_LOCK:
+                _TUNE_PREPARING.add(tune_id)
         finally:
             conn.close()
         threading.Thread(target=_tune_prepare,
@@ -5362,6 +5391,9 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005,
 # un trozo (hilo de trabajo) y _tune_reconcile pueden coincidir y encolar dos
 # veces la misma iteración.
 _TUNE_LOCK = threading.RLock()
+# IDs de sesiones cuyo hilo de preparación sigue vivo en este proceso. Tras un
+# reinicio están vacíos: una sesión sin trozos ni trabajos ya no se va a preparar.
+_TUNE_PREPARING = set()
 
 
 def _tune_next(history, target, margin, qmin, qmax):
@@ -5645,6 +5677,10 @@ def _tune_fail(tune_id, message):
     try:
         tune = _tune_get(conn, tune_id)
         if not tune or tune["status"] != "running":
+            # Si ya estaba cancelada o fallida, limpia los trozos que quedaran
+            # cuando el último trabajo en marcha cierre.
+            if tune:
+                _tune_cleanup(tune_id)
             return
         conn.execute("UPDATE tunes SET status = 'failed', message = ?, finished = ? WHERE id = ?",
                      ((message or "")[:400], time.time(), tune_id))
@@ -5655,7 +5691,21 @@ def _tune_fail(tune_id, message):
         conn.commit()
     finally:
         conn.close()
+    _tune_drop_verify_srcs(tune_id)
     _tune_cleanup(tune_id)
+
+
+def _tune_drop_verify_srcs(tune_id):
+    """Borra los montajes de pruebas de validación que ya no se van a usar."""
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            "SELECT test_src FROM jobs WHERE verify_tune = ? AND status = 'canceled'"
+            " AND test_src IS NOT NULL", (tune_id,)).fetchall()
+    finally:
+        conn.close()
+    for r in rows:
+        _rm_file(r["test_src"])
 
 
 def _tune_cleanup(tune_id):
@@ -5714,6 +5764,19 @@ def _tune_advance_locked(tune_id):
         rows = [dict(r) for r in conn.execute(
             "SELECT id, status, ssim, message FROM jobs"
             " WHERE tune_id = ? AND tune_iter = ? ORDER BY tune_part", (tune_id, it))]
+        try:
+            clips_actuales = json.loads(tune.get("clips") or "[]")
+        except (TypeError, ValueError):
+            clips_actuales = []
+        if not rows and not clips_actuales and tune_id not in _TUNE_PREPARING:
+            # Reinicio (o hilo de preparación muerto) entre insertar la sesión y
+            # encolar su primera iteración: no hay nada que vaya a avanzar.
+            conn.rollback()
+            conn.close()
+            _tune_fail(tune_id, _T(
+                "la preparación de los fragmentos se interrumpió; vuelve a intentarlo",
+                "clip preparation was interrupted; please try again"))
+            return
         if any(r["status"] in ("error", "canceled") for r in rows):
             conn.rollback()
             conn.close()
@@ -5890,6 +5953,7 @@ def cancel_tune(tune_id):
             cancel(jid)   # el que esté en marcha (HandBrake) se para en la siguiente vuelta
         except Exception:  # noqa: BLE001
             pass
+    _tune_drop_verify_srcs(tune_id)
     _tune_cleanup(tune_id)
     _resume_stale_test_pause(tune.get("worker") or LOCAL_WORKER)
     return True, None

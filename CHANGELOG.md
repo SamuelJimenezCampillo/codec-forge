@@ -27,7 +27,9 @@ conversión con tres fragmentos repartidos y reproductor para la cola.
   máquina configurable (también en los mensajes del servidor).
 - **Corrección**: la prueba del afinado se lanza aunque ya hubiera otra prueba
   del mismo vídeo y perfil en cola; los errores al lanzarla cierran la sesión
-  en vez de dejarla esperando. 440 pruebas.
+  en vez de dejarla esperando; cancelar o reiniciar durante la preparación ya no
+  deja sesiones colgadas ni trozos temporales; la prueba comprueba las pistas
+  simuladas contra las del original. 443 pruebas.
 
 ## 1.5.0 — 2026-12-15
 
