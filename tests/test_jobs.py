@@ -3880,5 +3880,57 @@ class TestRevision150(Base):
         self.assertNotIn("por debajo", linea)
         self.assertIn("Calidad (SSIM)", linea)
 
+    def test_afinar_saltos_progresivos_de_rf(self):
+        # muy lejos del objetivo: salto de 5; cerca: salto de 2; si ya hay
+        # muestras a ambos lados, biseca entre ellas
+        self.assertEqual(jobs._tune_next([{"quality": 30, "ssim": 0.93}], 0.98, 0.005, 0, 63), 25.0)
+        self.assertEqual(jobs._tune_next([{"quality": 30, "ssim": 0.99}], 0.98, 0.005, 0, 63), 32.0)
+        self.assertEqual(jobs._tune_next([{"quality": 25, "ssim": 0.97},
+                                          {"quality": 30, "ssim": 0.985}], 0.98, 0.005, 0, 63), 27.5)
+
+    def test_afinar_itera_sin_pasarse_y_guarda_el_rf(self):
+        from unittest.mock import patch
+        lib = jobs.LIBRARY_ROOT
+        video = self.write(os.path.join(lib, "Peliculas", "peli.mkv"), b"V" * 10)
+
+        def fake_cut(src, at, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           f"clip-{at:.1f}{ext}"), b"C" * 10)
+
+        with patch.object(jobs, "_cut_test_clip", side_effect=fake_cut), \
+                patch.object(jobs, "_probe_duration", return_value=600.0), \
+                patch.object(jobs, "start_worker", lambda: None):
+            t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005)
+            self.assertEqual(t["status"], "running")
+            self.assertEqual(len(t["parts"]), 3)
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.99 WHERE tune_id=? AND tune_iter=1",
+                         (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_reconcile()
+            conn = jobs.db.connect()
+            tune = dict(conn.execute("SELECT * FROM tunes WHERE id=?", (t["id"],)).fetchone())
+            conn.close()
+            # 0.99 está a 0.01 del objetivo: sube 2 el RF (30 -> 32)
+            self.assertEqual(tune["iteration"], 2)
+            self.assertEqual(float(tune["quality"]), 32.0)
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.979 WHERE tune_id=? AND tune_iter=2",
+                         (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_reconcile()
+            conn = jobs.db.connect()
+            tune = dict(conn.execute("SELECT * FROM tunes WHERE id=?", (t["id"],)).fetchone())
+            conn.close()
+        self.assertEqual(tune["status"], "done")
+        self.assertEqual(float(tune["result_quality"]), 32.0)
+        self.assertTrue(tune["result_full"])
+        guardado = {p["full"]: p for p in jobs.load_presets()}[tune["result_full"]]
+        self.assertEqual(float(guardado["quality"]), 32.0)
+        # los trozos se borran al terminar
+        self.assertFalse(os.path.exists(os.path.join(jobs.OUTPUT_ROOT, "pruebas", "clip-60.0.mkv")))
+
 if __name__ == "__main__":
     unittest.main()

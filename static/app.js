@@ -3625,6 +3625,115 @@ async function creatorOptions() {
   return state.creatorOpts;
 }
 
+// ---------------------------------------------------------------- afinar perfil
+function tuneWorkerOptions() {
+  const ws = state.workers && state.workers.length ? state.workers : [{ name: "local", label: L("esta máquina", "this machine") }];
+  const cur = state.tuneWorker || "local";
+  return ws.map((w) => `<option value="${esc(w.name)}"${w.name === cur ? " selected" : ""}>${esc(w.name === "local" ? localName("Esta máquina", "This machine") : w.name)}</option>`).join("");
+}
+
+function tuneFormHtml(p) {
+  return `<div class="pltune" data-tuneform="${esc(p.full)}">
+    <div class="pltunehead">${L("Afinar perfil", "Tune profile")} · ${esc(p.name)} <span class="dim small">(${L("RF actual", "current RF")}: ${esc(String(p.quality ?? "?"))})</span></div>
+    <div class="pltunerow">
+      <label>${L("SSIM objetivo", "Target SSIM")} <input id="tune-target" type="number" min="0.5" max="1" step="0.001" value="0.98"></label>
+      <label>${L("Margen", "Margin")} ± <input id="tune-margin" type="number" min="0.001" max="0.05" step="0.001" value="0.005"></label>
+    </div>
+    <div class="pltunerow">
+      <label class="grow">${L("Vídeo de la biblioteca", "Library video")}
+        <input id="tune-video" type="text" placeholder="${esc(L("Escribe parte del nombre y busca", "Type part of the name and search"))}" value="${esc(state.tuneVideo ? state.tuneVideoRel || "" : "")}">
+      </label>
+      <button class="btn tiny ghost" id="tune-searchbtn">${L("Buscar", "Search")}</button>
+    </div>
+    <div id="tuneresults" class="tuneresults"></div>
+    <div class="pltunerow">
+      <label>${L("Máquina", "Machine")} <select id="tune-worker">${tuneWorkerOptions()}</select></label>
+      <button class="btn tiny" id="tune-go">${L("Empezar afinado", "Start tuning")}</button>
+      <button class="btn tiny ghost" id="tune-cancelform">${L("Cerrar", "Close")}</button>
+      <span class="dim small">${L("3 fragmentos de 10 s (10 %, 50 % y 80 %). Usa la cola de pruebas: si hay una prueba en marcha, espera.", "3 clips of 10 s (10 %, 50 % and 80 %). Uses the test queue: if a test is running, it waits.")}</span>
+    </div>
+  </div>`;
+}
+
+async function tuneSearch() {
+  const q = ($("#tune-video").value || "").trim();
+  const box = $("#tuneresults");
+  if (!box) return;
+  if (!q) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="dim small">${L("Buscando…", "Searching…")}</div>`;
+  let d;
+  try {
+    d = await (await fetch(`/api/browse?q=${encodeURIComponent(q)}&recursive=true&limit=20`)).json();
+  } catch (e) {
+    box.innerHTML = `<div class="dim small">${L("No se pudo buscar.", "Search failed.")}</div>`;
+    return;
+  }
+  const files = d.files || [];
+  if (!files.length) { box.innerHTML = `<div class="dim small">${L("Ningún vídeo coincide.", "No video matches.")}</div>`; return; }
+  box.innerHTML = files.map((f) => `<button class="tuneresult" data-tunepick="${esc(f.path)}" data-tunerel="${esc(f.rel || f.name || "")}">${esc(f.rel || f.name || f.path)}</button>`).join("");
+}
+
+async function tuneStart(full) {
+  const target = Number($("#tune-target").value);
+  const margin = Number($("#tune-margin").value);
+  const worker = $("#tune-worker").value || "local";
+  if (!state.tuneVideo) { toast(L("Elige un vídeo de la biblioteca", "Choose a library video"), "bad"); return; }
+  if (!Number.isFinite(target) || target <= 0 || target >= 1) { toast(L("SSIM objetivo entre 0 y 1", "Target SSIM between 0 and 1"), "bad"); return; }
+  if (!Number.isFinite(margin) || margin <= 0 || margin > 0.05) { toast(L("Margen entre 0,001 y 0,05", "Margin between 0.001 and 0.05"), "bad"); return; }
+  let r, d;
+  try {
+    r = await fetch("/api/tunes", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preset: full, path: state.tuneVideo, worker, target, margin }) });
+    d = await r.json();
+  } catch (e) { toast(L("No se pudo lanzar el afinado", "Could not start the tuning"), "bad"); return; }
+  if (!r.ok) { toast(d.detail || L("No se pudo lanzar el afinado", "Could not start the tuning"), "bad"); return; }
+  state.tuneForm = null; state.tuneVideo = null; state.tuneVideoRel = ""; state.tuneHide = null;
+  toast(L("Afinado en marcha", "Tuning started"));
+  await renderPresetsList();
+  renderTuneBox();
+}
+
+function tuneStatusText(t) {
+  if (t.status === "running") return L("Afinando…", "Tuning…");
+  if (t.status === "done") return L("Afinado", "Tuned");
+  if (t.status === "canceled") return L("Cancelado", "Cancelled");
+  return L("No convergió", "Did not converge");
+}
+
+async function renderTuneBox() {
+  const box = $("#tunebox");
+  if (!box || $("#presetsmodal").hidden) return;
+  let d;
+  try { d = await (await fetch("/api/tunes?limit=5")).json(); } catch (e) { return; }
+  const list = d.tunes || [];
+  const t = list.find((x) => x.status === "running") || list[0];
+  if (!t || state.tuneHide === t.id) { box.innerHTML = ""; return; }
+  const head = `<div class="tunehead"><b>${esc(t.preset_name || t.preset_full)}</b> · ${esc(t.name || "")} · ${tuneStatusText(t)}`
+    + (t.status === "running" ? ` <button class="btn tiny ghost" data-tunecancel="${t.id}">${L("Cancelar", "Cancel")}</button>` : ` <button class="btn tiny ghost" data-tunehide="${t.id}">${L("Ocultar", "Hide")}</button>`)
+    + `</div>`;
+  let body = `<div class="dim small">${esc(t.name || "")} · ${esc(t.worker === "local" ? localName("esta máquina", "this machine") : t.worker)} · SSIM ${esc(String(t.target))} ± ${esc(String(t.margin))}</div>`;
+  const hist = (t.history || []).map((h) => `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}">RF ${esc(String(h.quality))} → SSIM ${esc(Number(h.ssim).toFixed(4))}</span>`).join(" ");
+  if (t.status === "running") {
+    const parts = (t.parts || []).map((p) => {
+      const lbl = L(`Trozo ${p.tune_part + 1}`, `Clip ${p.tune_part + 1}`);
+      if (p.status === "done" && p.ssim != null) return `<span class="tunepart ok">${lbl}: ${Number(p.ssim).toFixed(4)}</span>`;
+      if (p.status === "queued") return `<span class="tunepart">${lbl}: ${L("en cola", "queued")}</span>`;
+      if (p.status === "running") return `<span class="tunepart">${lbl}: ${L("convirtiendo", "converting")}</span>`;
+      return `<span class="tunepart bad">${lbl}: ${esc(p.status)}</span>`;
+    }).join(" ");
+    body += `<div class="tuneparts">${parts}</div>`;
+    body += `<div class="dim small">${L("Iteración", "Iteration")} ${esc(String(t.iteration))} · ${L("RF probando", "testing RF")} ${esc(String(t.quality))}</div>`;
+  }
+  if (hist) body += `<div class="tunehistory">${hist}</div>`;
+  if (t.status !== "running") {
+    const saved = t.result_quality != null
+      ? `<div class="tunesaved">${L("RF guardado", "Saved RF")}: <b>${esc(String(t.result_quality))}</b>${t.result_name ? ` → ${esc(t.result_full || t.result_name)}` : ""} · SSIM ${t.ssim != null ? esc(Number(t.ssim).toFixed(4)) : "—"}</div>`
+      : `<div class="dim small">${L("No se guardó ningún RF.", "No RF was saved.")}</div>`;
+    body += saved + (t.message ? `<div class="dim small">${esc(t.message)}</div>` : "");
+  }
+  box.innerHTML = `<div class="tunebox">${head}${body}</div>`;
+}
+
 async function renderPresetsList() {
   const box = $("#presetslist");
   // sin «Cargando…» cuando ya hay lista: quitarla y volver a pintarla hacía
@@ -3673,11 +3782,12 @@ async function renderPresetsList() {
           <span class="plactions">
             <button class="btn tiny ghost" data-pup="${esc(p.full)}"${idx === 0 ? " disabled" : ""} title="${esc(L("Subir en la lista", "Move up"))}">↑</button>
             <button class="btn tiny ghost" data-pdown="${esc(p.full)}"${idx === items.length - 1 ? " disabled" : ""} title="${esc(L("Bajar en la lista", "Move down"))}">↓</button>
+            <button class="btn tiny tune" data-tune="${esc(p.full)}" title="${esc(L("Busca el RF/ICQ que da el SSIM que le pidas, con 3 fragmentos de 10 s", "Finds the RF/ICQ that gives the SSIM you ask for, using 3 clips of 10 s"))}">${L("Afinar perfil", "Tune profile")}</button>
             <button class="btn tiny dup" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
             <button class="btn tiny edit" data-edit="${esc(p.full)}" title="${esc(L("Abre el editor del perfil: CRF y velocidad, y desde ahí «Editar perfil completo…» para cambiar cualquier opción", "Opens the profile editor: CRF and speed, and from there “Full profile edit…” to change any option"))}">${L("Editar", "Edit")}</button>
             ${p.imported ? `<button class="btn tiny del" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
           </span>
-        </div>${abierto ? presetEditor(p) : ""}`;
+        </div>${abierto ? presetEditor(p) : ""}${state.tuneForm === p.full ? tuneFormHtml(p) : ""}`;
       }).join("")}
     </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
   if (tenia) box.scrollTop = scroll;
@@ -3724,6 +3834,12 @@ function creatorRestore() {
   Object.keys(keep).filter((f) => f !== "encoder" && f !== "base").forEach(poner);
 }
 
+$("#presetslist").addEventListener("keydown", (e) => {
+  if (e.target.id === "tune-video" && e.key === "Enter") { e.preventDefault(); tuneSearch(); }
+});
+$("#presetslist").addEventListener("change", (e) => {
+  if (e.target.id === "tune-worker") state.tuneWorker = e.target.value;
+});
 $("#presetslist").addEventListener("input", (e) => {
   if (e.target.closest(".pcreate") && e.target.dataset.f && e.target.dataset.f !== "base") {
     e.target.dataset.dirty = "1";
@@ -3845,6 +3961,35 @@ $("#presetsnew").addEventListener("click", async () => {
 });
 
 $("#presetslist").addEventListener("click", async (e) => {
+  const tn = e.target.closest("[data-tune]");
+  if (tn) {
+    state.tuneForm = state.tuneForm === tn.dataset.tune ? null : tn.dataset.tune;
+    state.tuneEdit = null; state.presetEdit = null;
+    if (state.tuneForm) await loadWorkers();
+    await renderPresetsList();
+    return;
+  }
+  if (e.target.closest("#tune-searchbtn")) { await tuneSearch(); return; }
+  if (e.target.closest("#tune-go")) {
+    const box = e.target.closest("[data-tuneform]");
+    if (box) await tuneStart(box.dataset.tuneform);
+    return;
+  }
+  if (e.target.closest("#tune-cancelform")) {
+    state.tuneForm = null; state.tuneVideo = null; state.tuneVideoRel = "";
+    await renderPresetsList();
+    return;
+  }
+  const pick = e.target.closest("[data-tunepick]");
+  if (pick) {
+    state.tuneVideo = pick.dataset.tunepick;
+    state.tuneVideoRel = pick.dataset.tunerel || pick.dataset.tunepick;
+    const inp = $("#tune-video");
+    if (inp) inp.value = state.tuneVideoRel;
+    const res = $("#tuneresults");
+    if (res) res.innerHTML = `<div class="dim small">${L("Elegido", "Selected")}: ${esc(state.tuneVideoRel)}</div>`;
+    return;
+  }
   const pup = e.target.closest("[data-pup]");
   if (pup) { await movePreset(pup.dataset.pup, -1); return; }
   const pdown = e.target.closest("[data-pdown]");
@@ -4028,10 +4173,30 @@ $("#presetslist").addEventListener("click", async (e) => {
   if (state.view === "settings") renderSettings();
 });
 
+$("#tunebox").addEventListener("click", async (e) => {
+  const c = e.target.closest("[data-tunecancel]");
+  if (c) {
+    if (!confirm(L("¿Cancelar el afinado en marcha?", "Cancel the tuning in progress?"))) return;
+    const r = await fetch(`/api/tunes/${c.dataset.tunecancel}`, { method: "DELETE" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) toast(d.detail || L("No se pudo cancelar", "Could not cancel"), "bad");
+    renderTuneBox();
+    return;
+  }
+  const h = e.target.closest("[data-tunehide]");
+  if (h) { state.tuneHide = Number(h.dataset.tunehide); renderTuneBox(); }
+});
+
 function openPresets(on) {
   $("#presetsmodal").hidden = !on;
   state.creatorOpts = null;              // las máquinas (y sus codificadores) pueden haber cambiado
-  if (on) renderPresetsList();
+  if (on) {
+    renderPresetsList();
+    renderTuneBox();
+    if (!state.tuneTimer) state.tuneTimer = setInterval(() => {
+      if (!$("#presetsmodal").hidden) renderTuneBox();
+    }, 2000);
+  }
 }
 
 $("#presetsbtn").addEventListener("click", () => openPresets(true));

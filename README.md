@@ -30,6 +30,7 @@ sustitución del original y cálculo de ahorro.
   - [Cambiar el CRF y la velocidad de un perfil](#cambiar-el-crf-y-la-velocidad-de-un-perfil)
 - [Verificación de cada conversión](#verificacion-de-cada-conversion)
   - [Probar antes de convertir (trozo de 30 s)](#probar-conversion)
+  - [Afinar el RF de un perfil (SSIM objetivo)](#afinar-perfil)
 - [Sustituir el original (con tu aprobación)](#sustituir-el-original)
   - [Sustituir varios a la vez](#sustituir-varios-a-la-vez)
 - [Vista «Pendientes»](#vista-pendientes)
@@ -687,6 +688,28 @@ Cola, con un reproductor para verlo y escucharlo.
 - **Borrar prueba** elimina el vídeo de prueba y el trozo temporal.
 - El trozo se guarda en `Convertidos/pruebas/.fuente-…` mientras dura la prueba
   y se borra al terminar (o al medir el SSIM, si la prueba corrió en un agente).
+
+### Afinar el RF de un perfil (SSIM objetivo) <a id="afinar-perfil"></a>
+
+En **Perfiles**, cada perfil tiene un botón **Afinar perfil**. Se elige un vídeo
+de la biblioteca, la máquina, un **SSIM objetivo** (por defecto 0,98) y un
+**margen** (por defecto ±0,005). La app corta tres fragmentos de 10 s (al 10 %,
+50 % y 80 % del vídeo), los convierte con el perfil (un trabajo de prueba por
+fragmento) y calcula la media del SSIM.
+
+- Si la media está fuera del objetivo, sube o baja el RF/ICQ y repite. El salto
+  es de **2** cuando el SSIM está cerca del objetivo y de **5** cuando está
+  lejos; si ya hay medidas a ambos lados del objetivo, prueba entre ellas para
+  no pasarse. Como máximo 12 iteraciones.
+- Se para en cuanto la media queda dentro del objetivo ± margen y **guarda ese
+  RF en el perfil** (si el perfil es de sistema, HandBrake lo guarda como copia
+  en *Importados* con «(editado)», igual que Editar). Si no converge, guarda el
+  RF cuya media quedó más cerca e indica el SSIM obtenido.
+- Usa exactamente la cola y las pausas de **Probar conversión**: es un trabajo
+  de prueba más por máquina; si hay una prueba o un afinado en marcha, lo
+  demás espera. Los fragmentos temporales se borran al terminar.
+- El progreso aparece en el propio panel de Perfiles (iteración, RF que se está
+  probando, SSIM de cada fragmento, historial y botón para cancelar).
 
 ## Sustituir el original (con tu aprobación) <a id="sustituir-el-original"></a>
 

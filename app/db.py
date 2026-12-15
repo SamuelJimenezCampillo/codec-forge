@@ -76,6 +76,30 @@ CREATE TABLE IF NOT EXISTS stats (
     finished    REAL
 );
 
+-- Sesiones de «afinar perfil»: buscan el RF que da un SSIM objetivo.
+CREATE TABLE IF NOT EXISTS tunes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    preset_full TEXT,
+    preset_name TEXT,
+    path        TEXT,
+    name        TEXT,
+    worker      TEXT,
+    target      REAL,
+    margin      REAL,
+    quality     REAL,       -- RF en la iteración actual
+    iteration   INTEGER DEFAULT 0,
+    status      TEXT DEFAULT 'running',   -- running | done | failed | canceled
+    ssim        REAL,       -- mejor/media SSIM final
+    result_full TEXT,       -- perfil resultante (puede ser una copia editada)
+    result_name TEXT,
+    result_quality REAL,
+    message     TEXT,
+    history     TEXT,       -- JSON: [{quality, ssim, parts:[...]}]
+    clips       TEXT,       -- JSON: [{at, src, duration}]
+    created     REAL,
+    finished    REAL
+);
+
 CREATE TABLE IF NOT EXISTS workers (
     name       TEXT PRIMARY KEY,
     host       TEXT,
@@ -132,6 +156,12 @@ MIGRATIONS = [
     ("jobs", "pause_test", "INTEGER DEFAULT 0"),
     # autosustitución pendiente de conocer el SSIM de una conversión terminada
     ("jobs", "auto_replace_pending", "INTEGER DEFAULT 0"),
+    # afinado de perfil: trabajo de prueba que pertenece a una sesión y el RF
+    # con el que se lanzó (sustituye al del perfil solo en ese trabajo)
+    ("jobs", "tune_id", "INTEGER"),
+    ("jobs", "tune_q", "REAL"),
+    ("jobs", "tune_part", "INTEGER"),
+    ("jobs", "tune_iter", "INTEGER"),
 ]
 
 

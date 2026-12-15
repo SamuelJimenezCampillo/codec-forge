@@ -729,6 +729,37 @@ class TestRequest(BaseModel):
     worker: str = jobs.LOCAL_WORKER
 
 
+class TuneRequest(BaseModel):
+    preset: str
+    path: str
+    worker: str = "local"
+    target: float = 0.98
+    margin: float = 0.005
+
+
+@app.post("/api/tunes")
+def tune_create(req: TuneRequest):
+    """Afinar un perfil: busca el RF que da el SSIM objetivo (± margen)."""
+    try:
+        return {"tune": jobs.start_tune(req.preset, req.path, req.worker,
+                                        req.target, req.margin)}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.get("/api/tunes")
+def tune_list(limit: int = 20):
+    return {"tunes": jobs.list_tunes(limit)}
+
+
+@app.delete("/api/tunes/{tune_id}")
+def tune_cancel(tune_id: int):
+    ok, err = jobs.cancel_tune(tune_id)
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": ok}
+
+
 @app.post("/api/tests")
 def test_create(req: TestRequest):
     """Pruebas de conversión: un trozo de 30 s de la mitad de cada vídeo."""

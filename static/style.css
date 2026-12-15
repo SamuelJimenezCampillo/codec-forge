@@ -545,3 +545,25 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 #view-tests .testcard .btn[data-tact="full"]{background:#34d399;color:#071018}
 #view-tests .testcard .btn[data-tact="cancel"]{background:#eab308;color:#1b1404}
 #view-tests .testcard .btn[data-tact="del"]{background:#f87171;color:#071018}
+
+/* ---------- afinar perfil ---------- */
+.btn.tune{background:#8957e5;color:#fff;border-color:#8957e5}
+.pltune{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0 0 8px 0;display:flex;flex-direction:column;gap:8px}
+.pltunehead{font-weight:600}
+.pltunerow{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.pltunerow label{display:flex;gap:6px;align-items:center;white-space:nowrap}
+.pltunerow label.grow{flex:1;min-width:260px}
+.pltunerow input,.pltunerow select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+.pltunerow input[type=number]{width:84px}
+.pltunerow label.grow input{flex:1;min-width:160px}
+.tuneresults{display:flex;flex-direction:column;gap:2px;max-height:170px;overflow-y:auto}
+.tuneresult{text-align:left;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;cursor:pointer;font-size:12px}
+.tuneresult:hover{border-color:var(--accent)}
+.tunebox{margin:0 0 8px 0}
+.tunebox .tunebox{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;display:flex;flex-direction:column;gap:4px}
+.tunehead{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tuneparts,.tunehistory{display:flex;gap:6px;flex-wrap:wrap}
+.tunepart,.tunehist{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:1px 8px}
+.tunepart.ok,.tunehist.ok{border-color:var(--h265);color:var(--h265)}
+.tunepart.bad{border-color:#f85149;color:#f85149}
+.tunesaved{font-size:13px}
