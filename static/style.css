@@ -180,7 +180,7 @@ tbody tr.sel{background:#12283f}
 /* en Ajustes el botón Guardar está siempre visible, pegado bajo la cabecera,
    alineado con el borde derecho del contenido centrado */
 .setssave{position:fixed;top:calc(var(--top-h, 66px) + 10px);
-  right:max(18px, calc((100vw - 860px) / 2 + 18px));z-index:19;display:flex;
+  right:18px;z-index:19;display:flex;
   justify-content:flex-end;padding:0;pointer-events:none}
 .setssave .btn{pointer-events:auto;box-shadow:0 6px 16px rgba(0,0,0,.35)}
 .queuehead h2{font-size:15px;margin:0}
