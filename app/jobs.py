@@ -4580,38 +4580,72 @@ def _test_fragments(dur):
     return largo, inicios
 
 
-def _concat_test_clips(clips, ext):
-    """Une los trozos de una prueba en un solo vídeo (sin recodificar)."""
-    raiz = _pruebas_root()
-    out = os.path.join(raiz, f".fuente-{uuid.uuid4().hex[:10]}.mkv")
-    lista = os.path.join(raiz, f".concat-{uuid.uuid4().hex[:10]}.txt")
+def _cut_test_montage(src, inicios, seconds, ext):
+    """Corta los trozos de una prueba y los une en un solo vídeo sin pérdida.
+
+    Se hace en un único ffmpeg con el filtro concat: unir los trozos ya
+    cortados con -c copy dejaba huecos de marcas de tiempo en las juntas
+    (HandBrake descartaba fotogramas y la salida quedaba desalineada, con un
+    SSIM falsamente bajo). Codificar el montaje con libx264 qp 0 mantiene la
+    calidad y deja un flujo constante.
+    """
+    os.makedirs(_pruebas_root(), exist_ok=True)
+    out = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}{ext}")
     try:
-        with open(lista, "w", encoding="utf-8") as fh:
-            for c in clips:
-                fh.write("file '" + os.path.abspath(c).replace("'", "'\\''") + "'\n")
-        cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y", "-f", "concat", "-safe", "0",
-               "-i", lista, "-c", "copy", "-map_metadata", "-1", out]
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        except FileNotFoundError as e:
-            raise ValueError(_T("falta ffmpeg para unir los trozos de prueba",
-                                "ffmpeg is needed to join the test clips")) from e
-        except subprocess.TimeoutExpired as e:
-            raise ValueError(_T("ffmpeg tardó demasiado en unir los trozos",
-                                "ffmpeg took too long to join the clips")) from e
-        if r.returncode != 0 or not os.path.isfile(out) or os.path.getsize(out) == 0:
-            lineas = [ln.strip() for ln in (r.stderr or "").splitlines() if ln.strip()]
-            detalle = lineas[-1][:160] if lineas else f"código {r.returncode}"
-            raise ValueError(_T("no se pudieron unir los trozos de prueba: ",
-                                "could not join the test clips: ") + detalle)
-        return out
-    except Exception:
+        info = _probe(src)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(_T("no se pudo leer el vídeo para la prueba: ",
+                            "could not read the video for the test: ") + str(e)[:160]) from e
+    v = _vstream(info) or {}
+    if not v:
+        raise ValueError(_T("el vídeo no tiene pista de vídeo", "the video has no video track"))
+    pix = str(v.get("pix_fmt") or "yuv420p")
+    soportados = {"yuv420p", "yuv422p", "yuv444p", "yuv420p10le", "yuv422p10le",
+                  "yuv444p10le", "gray", "gray10le"}
+    if pix in soportados:
+        vargs = ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", pix]
+    else:
+        vargs = ["-c:v", "ffv1", "-level", "3", "-pix_fmt", pix]
+    fps = str(v.get("avg_frame_rate") or "")
+    if not fps or fps.startswith("0/") or fps.endswith("/0"):
+        fps = str(v.get("r_frame_rate") or "")
+    if not fps or fps.startswith("0/") or fps.endswith("/0"):
+        fps = ""
+    hay_audio = any(st.get("codec_type") == "audio" for st in (info.get("streams") or []))
+    cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y"]
+    for at in inicios:
+        cmd += ["-ss", f"{float(at):.3f}", "-t", f"{float(seconds):.3f}", "-i", src]
+    n = len(inicios)
+    if hay_audio:
+        pares = "".join(f"[{i}:v:0][{i}:a:0]" for i in range(n))
+        fc = f"{pares}concat=n={n}:v=1:a=1[v][a]"
+        cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+                "-c:a", "aac", "-b:a", "192k"]
+    else:
+        pares = "".join(f"[{i}:v:0]" for i in range(n))
+        fc = f"{pares}concat=n={n}:v=1:a=0[v]"
+        cmd += ["-filter_complex", fc, "-map", "[v]"]
+    cmd += vargs
+    if fps:
+        cmd += ["-fps_mode", "cfr", "-r", fps]
+    cmd += ["-map_metadata", "-1", "-map_chapters", "-1", out]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except FileNotFoundError as e:
         _rm_file(out)
-        raise
-    finally:
-        _rm_file(lista)
-        for c in clips:
-            _rm_file(c)
+        raise ValueError(_T("falta ffmpeg para preparar la prueba",
+                            "ffmpeg is needed to prepare the test")) from e
+    except subprocess.TimeoutExpired as e:
+        _rm_file(out)
+        raise ValueError(_T("ffmpeg tardó demasiado en preparar la prueba",
+                            "ffmpeg took too long to prepare the test")) from e
+    if r.returncode != 0 or not os.path.isfile(out) or os.path.getsize(out) == 0:
+        _rm_file(out)
+        lineas = [ln.strip() for ln in (r.stderr or "").splitlines() if ln.strip()]
+        detalle = lineas[-1][:160] if lineas else f"código {r.returncode}"
+        raise ValueError(_T("no se pudo preparar la prueba: ",
+                            "could not prepare the test: ") + detalle)
+    return out
 
 
 def start_test(paths, preset, worker=LOCAL_WORKER):
@@ -4666,8 +4700,7 @@ def start_test(paths, preset, worker=LOCAL_WORKER):
         if src_ext not in (".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".webm"):
             src_ext = ".mkv"
         try:
-            trozos = [_cut_test_clip(p, st, trozo, src_ext) for st in inicios]
-            clip = _concat_test_clips(trozos, src_ext)
+            clip = _cut_test_montage(p, inicios, trozo, src_ext)
         except ValueError as e:
             skipped.append({"path": p, "name": os.path.basename(p), "reason": "cut",
                             "detail": str(e)})

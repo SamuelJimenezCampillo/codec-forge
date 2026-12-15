@@ -3425,19 +3425,14 @@ class TestPruebaConversion(Base):
     def test_encola_prueba_con_tres_fragmentos_de_20s(self):
         src = self.write(os.path.join(LIB, "Peliculas", "peli.mkv"), b"O" * 100)
         otro = self.add_job("otra.mkv")          # en cola normal, delante
-        hechos = []
+        hecho = {}
 
-        def corta(path, at, seconds, ext):
-            hechos.append(dict(path=path, at=at, seconds=seconds, ext=ext))
-            return self.write(os.path.join(OUT, "pruebas", f".trozo-{len(hechos)}.mkv"), b"S" * 20)
-
-        def une(clips, ext):
-            hechos.append(dict(unidos=len(clips), ext=ext))
+        def monta(path, inicios, seconds, ext):
+            hecho.update(inicios=inicios, seconds=seconds, ext=ext)
             return self.write(os.path.join(OUT, "pruebas", ".fuente-prueba.mkv"), b"S" * 60)
 
         with mock.patch.object(jobs, "_probe_duration", side_effect=[3600.0, 60.0]), \
-                mock.patch.object(jobs, "_cut_test_clip", side_effect=corta), \
-                mock.patch.object(jobs, "_concat_test_clips", side_effect=une):
+                mock.patch.object(jobs, "_cut_test_montage", side_effect=monta):
             ids, skipped = jobs.start_test([src], "AV1 Prueba", "local")
         self.assertEqual(skipped, [])
         self.assertEqual(len(ids), 1)
@@ -3445,9 +3440,8 @@ class TestPruebaConversion(Base):
         self.assertEqual(j["kind"], "test")
         self.assertEqual(j["status"], "queued")
         self.assertEqual(j["test_at"], 590.0)             # centro del primer tercio - 10 s
-        self.assertEqual([h["at"] for h in hechos[:3]], [590.0, 1790.0, 2990.0])
-        self.assertTrue(all(h["seconds"] == 20.0 for h in hechos[:3]))
-        self.assertEqual(hechos[3]["unidos"], 3)
+        self.assertEqual(hecho["inicios"], [590.0, 1790.0, 2990.0])
+        self.assertEqual(hecho["seconds"], 20.0)
         self.assertTrue(j["test_src"].startswith(os.path.join(OUT, "pruebas")))
         self.assertIsNone(j["out_path"])
         self.assertEqual(j["duration"], 60.0)
@@ -3461,24 +3455,20 @@ class TestPruebaConversion(Base):
 
     def test_video_corto_reparte_sus_tres_trozos_sin_solaparse(self):
         src = self.write(os.path.join(LIB, "Peliculas", "corta.mkv"), b"O" * 100)
-        hechos = []
+        hecho = {}
 
-        def corta(path, at, seconds, ext):
-            hechos.append((at, seconds))
-            return self.write(os.path.join(OUT, "pruebas", f".trozo-{len(hechos)}.mkv"), b"S" * 10)
-
-        def une(clips, ext):
+        def monta(path, inicios, seconds, ext):
+            hecho.update(inicios=inicios, seconds=seconds)
             return self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
 
         with mock.patch.object(jobs, "_probe_duration", side_effect=[40.0, 40.0]), \
-                mock.patch.object(jobs, "_cut_test_clip", side_effect=corta), \
-                mock.patch.object(jobs, "_concat_test_clips", side_effect=une):
+                mock.patch.object(jobs, "_cut_test_montage", side_effect=monta):
             ids, _ = jobs.start_test([src], "AV1 Prueba", "local")
-        self.assertEqual(len(hechos), 3)
-        self.assertAlmostEqual(hechos[0][1], 40.0 / 3)   # 20 s no caben tres veces
-        self.assertAlmostEqual(hechos[0][0], 0.0)
-        self.assertAlmostEqual(hechos[1][0], 40.0 / 3)
-        self.assertAlmostEqual(hechos[2][0], 80.0 / 3)
+        self.assertEqual(len(hecho["inicios"]), 3)
+        self.assertAlmostEqual(hecho["seconds"], 40.0 / 3)  # 20 s no caben tres veces
+        self.assertAlmostEqual(hecho["inicios"][0], 0.0)
+        self.assertAlmostEqual(hecho["inicios"][1], 40.0 / 3)
+        self.assertAlmostEqual(hecho["inicios"][2], 80.0 / 3)
         self.assertAlmostEqual(self.job(ids[0])["test_at"], 0.0)
 
     def test_build_cmd_codifica_el_trozo_y_guarda_en_pruebas(self):
@@ -3967,12 +3957,12 @@ class TestRevision150(Base):
             return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
                                            f"clip-{at:.1f}{ext}"), b"C" * 10)
 
-        def fake_join(clips, ext):
+        def fake_montage(path, inicios, seconds, ext):
             return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
                                            ".fuente-montaje.mkv"), b"M" * 10)
 
         with patch.object(jobs, "_cut_test_clip", side_effect=fake_cut), \
-                patch.object(jobs, "_concat_test_clips", side_effect=fake_join), \
+                patch.object(jobs, "_cut_test_montage", side_effect=fake_montage), \
                 patch.object(jobs, "_probe_duration", return_value=600.0), \
                 patch.object(jobs, "start_worker", lambda: None):
             t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005)
