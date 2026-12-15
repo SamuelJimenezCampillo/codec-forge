@@ -453,6 +453,12 @@ cola conservan el comando con el que se crearon.
   ficheros que hay dentro de las subcarpetas, no solo los de la carpeta actual;
   las carpetas siguen ahí para entrar. Solo aparece en la pestaña Biblioteca:
   en las demás no sirve de nada y se oculta (igual que el buscador).
+- **Ocultar convertidos sin sustituir**: casilla en la fila de chips de
+  Biblioteca y en los alcances de Pendientes. Esconde los ficheros que ya tienen
+  una conversión terminada cuyo original todavía no se ha sustituido (los
+  recuenta y ajusta totales, carpetas y CSV). En Biblioteca viene desmarcada;
+  en Pendientes viene marcada (esos ficheros ya no se contaban entre los
+  pendientes) y al desmarcarla vuelven a la lista como pendientes.
 
 ## Variables de entorno <a id="variables-de-entorno"></a>
 
@@ -579,9 +585,16 @@ avanzadas del codificador, capítulos…) se copia tal cual. Se guarda en
 
 ### Cambiar el CRF y la velocidad de un perfil <a id="cambiar-el-crf-y-la-velocidad-de-un-perfil"></a>
 
-Cada fila del panel tiene **Editar**: abre un formulario con la **calidad
-(CRF)**, la **velocidad** y el **nombre**. Al guardar queda aplicado para las
-próximas conversiones.
+Cada fila del panel tiene **Editar perfil**, que abre el formulario de creación
+con ese perfil ya cargado: se puede cambiar cualquier opción (codificador,
+calidad, resolución, audio, subtítulos…), no solo el CRF. En un perfil
+**importado** los cambios se guardan en ese mismo perfil (y se puede renombrar);
+en uno de la **GUI**, que es de solo lectura, se guarda una copia en
+**Importados** con «(editado)» en el nombre.
+
+El botón **CRF/vel.** abre un formulario rápido con solo la **calidad (CRF)**,
+la **velocidad** y el **nombre**. Al guardar queda aplicado para las próximas
+conversiones.
 
 - En un perfil **importado** se modifica ese mismo (en su sitio), así que los
   trabajos en cola con ese perfil usan ya el valor nuevo.

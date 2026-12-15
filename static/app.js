@@ -30,6 +30,9 @@ const state = {
   // cargado en la lista o no: con «Seleccionar todo» pueden ser miles
   jobInfo: new Map(),
   tests: [],         // pruebas de conversión de la pestaña Prueba
+  // filtros: ocultar ficheros con una conversión terminada sin sustituir
+  hideConvertedLib: localStorage.getItem("hideConvertedLib") === "1",
+  hideConvertedPending: localStorage.getItem("hideConvertedPending") !== "0",
   jobFilter: localStorage.getItem("jobFilter") || "",   // filtro de la cola por estado
   // la cola se pide por páginas: se carga más al llegar al final (scroll infinito)
   jobLimit: 200,
@@ -83,7 +86,7 @@ const I18N = {
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
     "settings.save": "Guardar",
     "presets.title": "Perfiles de HandBrake",
-    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con «Nuevo perfil…» o Duplicar creas uno sin pasar por HandBrake; con Editar cambias el CRF y la velocidad de un perfil. Lo que crees o edites se guarda en «Importados».",
+    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con «Nuevo perfil…» o Duplicar creas uno sin pasar por HandBrake; con «Editar perfil» abres este formulario con ese perfil cargado para cambiar cualquier opción, y con «CRF/vel.» cambias solo la calidad y la velocidad. Lo que crees o edites se guarda en «Importados».",
     "presets.import": "Importar presets.json…", "presets.download": "Descargar los actuales",
     "presets.clear": "Quitar los importados", "presets.new": "Nuevo perfil…",
     "presets.drop": "Arrastra aquí el presets.json exportado de HandBrake",
@@ -122,7 +125,7 @@ const I18N = {
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
     "settings.save": "Save",
     "presets.title": "HandBrake profiles",
-    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With “New profile…” or Duplicate you create one without going through HandBrake; with Edit you change a profile's CRF and speed. Whatever you create or edit is saved under «Importados».",
+    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With “New profile…” or Duplicate you create one without going through HandBrake; with “Edit profile” you open this form with that profile loaded to change any option, and with “CRF/spd.” you change only quality and speed. Whatever you create or edit is saved under «Importados».",
     "presets.import": "Import presets.json…", "presets.download": "Download current file",
     "presets.clear": "Remove imported", "presets.new": "New profile…",
     "presets.drop": "Drop the presets.json exported from HandBrake here",
@@ -253,6 +256,7 @@ function params(extra = {}) {
     offset: state.offset,
     limit: state.limit,
     recursive: state.recursive ? "1" : "0",
+    hide_converted: state.hideConvertedLib ? "1" : "0",
     ...extra,
   }).toString();
 }
@@ -326,7 +330,19 @@ function renderChips(d) {
       <span class="dot" style="background:${dotColor(s.codec)}"></span>
       ${esc(codecLabel(s.codec, d.labels))} <b>${s.count}</b> <small>${fmtSize(s.size)}</small></div>`;
   }
+  html += `<label class="chipfilter" title="${esc(L(
+    "Oculta los ficheros que ya tienen una conversión terminada cuyo original todavía no se ha sustituido.",
+    "Hides files that already have a finished conversion whose original has not been replaced yet."))}">
+      <input type="checkbox" id="hideconvlib"${state.hideConvertedLib ? " checked" : ""}>
+      ${L("Ocultar convertidos sin sustituir", "Hide converted, not replaced")}</label>`;
   el.innerHTML = html;
+  const hc = el.querySelector("#hideconvlib");
+  if (hc) hc.addEventListener("change", () => {
+    state.hideConvertedLib = hc.checked;
+    localStorage.setItem("hideConvertedLib", hc.checked ? "1" : "0");
+    state.offset = 0;
+    load();
+  });
   el.querySelectorAll(".chip").forEach((c) =>
     c.addEventListener("click", () => {
       const codec = c.dataset.codec;
@@ -2243,6 +2259,7 @@ function pendingQuery(target) {
     preset: state.pendingPreset || "",
     worker: state.pendingWorker || state.worker || "local",
     folders: state.pendingAll === state.path ? 5000 : 60,
+    show_converted: state.hideConvertedPending ? "0" : "1",
   }).toString();
 }
 
@@ -2308,12 +2325,23 @@ function updateScopeLabels() {
   if (target === "av1") opts.splice(1, 0, { scope: "other", label: `${TARGET_LABEL[OTHER_TARGET[target]]} → ${tl}` });
   if (!opts.some((o) => o.scope === state.pendingScope)) state.pendingScope = "pending";
   box.innerHTML = opts.map((o) =>
-    `<button class="sbtn${o.scope === state.pendingScope ? " on" : ""}" data-scope="${o.scope}">${esc(o.label)}</button>`).join("");
+    `<button class="sbtn${o.scope === state.pendingScope ? " on" : ""}" data-scope="${o.scope}">${esc(o.label)}</button>`).join("") +
+    `<label class="chipfilter" title="${esc(L(
+      "Oculta los ficheros que ya tienen una conversión terminada cuyo original todavía no se ha sustituido. Al desmarcarlo vuelven a la lista como pendientes.",
+      "Hides files that already have a finished conversion whose original has not been replaced yet. Uncheck it to list them as pending again."))}">
+      <input type="checkbox" id="hideconvpending"${state.hideConvertedPending ? " checked" : ""}>
+      ${L("Ocultar convertidos sin sustituir", "Hide converted, not replaced")}</label>`;
   box.querySelectorAll(".sbtn").forEach((b) => b.addEventListener("click", () => {
     state.pendingScope = b.dataset.scope;
     box.querySelectorAll(".sbtn").forEach((x) => x.classList.toggle("on", x === b));
     loadPending();
   }));
+  const hc = box.querySelector("#hideconvpending");
+  if (hc) hc.addEventListener("change", () => {
+    state.hideConvertedPending = hc.checked;
+    localStorage.setItem("hideConvertedPending", hc.checked ? "1" : "0");
+    loadPending();
+  });
 }
 
 function renderPending(d, other) {
@@ -3432,6 +3460,10 @@ function creatorMachinesText(enc) {
 }
 
 function creatorForm(base, list, opts) {
+  const editMode = !!(state.presetCreate && state.presetCreate.mode === "edit");
+  const nombreBase = editMode
+    ? (base.imported ? base.name : base.name + L(" (editado)", " (edited)"))
+    : base.name + L(" (mío)", " (mine)");
   const sel = (id, pares, actual, extra = "") => `<select data-f="${id}" ${extra}>${pares.map(([v, t]) =>
     `<option value="${esc(v)}" ${String(v) === String(actual) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
   const row = (label, html, tip = "") => `<div class="pleditrow"><span>${label}</span><div>${html}${tip ? `<div class="dim small">${tip}</div>` : ""}</div></div>`;
@@ -3445,10 +3477,15 @@ function creatorForm(base, list, opts) {
   const res = base.height >= 2000 ? "2160" : base.height >= 1000 ? "1080" : base.height >= 700 ? "720" : "";
   const aenc = creatorAudioOf(base);
   return `<div class="pcreate" data-base="${esc(base.full)}">
-    <h4>${L("Nuevo perfil", "New profile")}</h4>
-    ${row(L("A partir de", "Based on"), sel("base", list.map((p) => [p.full, p.full]), base.full),
-          L("Lo que no cambies aquí (filtros, opciones avanzadas…) se copia de este perfil.", "Anything not changed here (filters, advanced options…) is copied from this profile."))}
-    ${row(L("Nombre", "Name"), `<input data-f="name" type="text" value="${esc(state.presetCreate.name || base.name + L(" (mío)", " (mine)"))}">`)}
+    <h4>${editMode ? L("Editar perfil", "Edit profile") : L("Nuevo perfil", "New profile")}</h4>
+    ${row(L("A partir de", "Based on"),
+          editMode ? `<span>${esc(base.full)}</span><input type="hidden" data-f="base" value="${esc(base.full)}">`
+                   : sel("base", list.map((p) => [p.full, p.full]), base.full),
+          editMode ? "" : L("Lo que no cambies aquí (filtros, opciones avanzadas…) se copia de este perfil.", "Anything not changed here (filters, advanced options…) is copied from this profile."))}
+    ${row(L("Nombre", "Name"), `<input data-f="name" type="text" value="${esc(state.presetCreate.name || nombreBase)}">`,
+          editMode ? (base.imported
+            ? L("Se guardarán los cambios en este perfil.", "Changes will be saved to this profile.")
+            : L("Este perfil es de HandBrake (solo lectura): se guardará una copia en «Importados».", "This is a HandBrake profile (read-only): a copy will be saved under «Importados».")) : "")}
     <div class="pcsec">${L("Vídeo", "Video")}</div>
     ${row(L("Codificador", "Encoder"), sel("encoder", encPares, enc) +
           ` <label class="pnode"><input type="checkbox" data-f="ten_bit"${diez ? " checked" : ""}${encOpt && !encOpt.ten_bit ? " disabled" : ""}> 10 bits</label>` +
@@ -3484,7 +3521,7 @@ function creatorForm(base, list, opts) {
     ${row(L("Quemar en la imagen", "Burn into the picture"), sel("sub_burn", [["none", L("No", "No")], ["foreign", L("Solo los forzados (diálogos en otro idioma)", "Forced only (foreign dialogue)")], ["first", L("La primera pista", "The first track")]],
           ["none", "foreign", "first"].includes(base.sub_burn) ? base.sub_burn : "none"))}
     <div class="pleditfoot">
-      <button class="btn tiny" data-pc="create">${L("Crear perfil", "Create profile")}</button>
+      <button class="btn tiny" data-pc="create">${editMode ? L("Guardar cambios", "Save changes") : L("Crear perfil", "Create profile")}</button>
       <button class="btn tiny ghost" data-pc="test" data-tip="${esc(L("Convierte 5 s de un vídeo de prueba con HandBrake en este servidor, sin guardar el perfil.", "Converts 5 s of a test video with HandBrake on this server, without saving the profile."))}">${L("Probar", "Test")}</button>
       <button class="btn tiny ghost" data-pc="cancel">${L("Cancelar", "Cancel")}</button>
       <span class="dim small">${L("Se guarda en «Importados». El audio usa un único códec para todas las pistas.", "It is saved under «Importados». Audio uses a single codec for every track.")}</span>
@@ -3551,8 +3588,9 @@ async function renderPresetsList() {
         return `<div class="plitem${abierto ? " editing" : ""}">
           <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
           <small class="dim">${esc(meta)}</small>
+          <button class="btn tiny ghost" data-editprofile="${esc(p.full)}" title="${esc(L("Abre el formulario de creación con este perfil ya cargado para cambiar cualquier opción", "Opens the creation form with this profile loaded so you can change any option"))}">${L("Editar perfil", "Edit profile")}</button>
           <button class="btn tiny ghost" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
-          <button class="btn tiny ghost" data-edit="${esc(p.full)}">${L("Editar", "Edit")}</button>
+          <button class="btn tiny ghost" data-edit="${esc(p.full)}" title="${esc(L("Cambiar solo CRF y velocidad", "Change only CRF and speed"))}">${L("CRF/vel.", "CRF/spd.")}</button>
           ${p.imported ? `<button class="btn tiny ghost danger" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
         </div>${abierto ? presetEditor(p) : ""}`;
       }).join("")}
@@ -3641,7 +3679,7 @@ $("#presetslist").addEventListener("change", (e) => {
 });
 
 $("#presetsnew").addEventListener("click", () => {
-  state.presetCreate = { base: state.preset || "", name: "" };
+  state.presetCreate = { base: state.preset || "", name: "", mode: "new" };
   state.presetEdit = null;
   renderPresetsList();
 });
@@ -3666,7 +3704,7 @@ $("#presetslist").addEventListener("click", async (e) => {
   }
   const dup = e.target.closest("[data-dup]");
   if (dup) {
-    state.presetCreate = { base: dup.dataset.dup, name: "" };
+    state.presetCreate = { base: dup.dataset.dup, name: "", mode: "new" };
     state.presetEdit = null;
     await renderPresetsList();
     $("#presetslist").scrollTop = 0;
@@ -3694,14 +3732,28 @@ $("#presetslist").addEventListener("click", async (e) => {
           (d.log ? `<details><summary class="dim small">${L("Log de HandBrake", "HandBrake log")}</summary><pre>${esc(d.log)}</pre></details>` : "");
         return;
       }
-      const r = await fetch("/api/presets/create", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const editando = !!(state.presetCreate && state.presetCreate.mode === "edit");
+      const antes = editando ? state.presetCreate.base : null;
+      const r = await fetch(editando ? "/api/presets/update" : "/api/presets/create", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(editando ? { full: body.base, fields: body.fields } : body),
+      });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) { out.innerHTML = `<div class="pctest bad">✗ ${esc(d.detail || L("No se pudo crear", "Could not create"))}</div>`; return; }
+      if (!r.ok) { out.innerHTML = `<div class="pctest bad">✗ ${esc(d.detail || L("No se pudo guardar", "Could not save"))}</div>`; return; }
       state.presetCreate = null;
-      toast(L(`Perfil creado: ${d.full}`, `Profile created: ${d.full}`), "ok");
+      if (editando) {
+        toast(d.replaced ? L(`Perfil actualizado: ${d.full}`, `Profile updated: ${d.full}`)
+                         : L(`Perfil creado: ${d.full}`, `Profile created: ${d.full}`), "ok");
+        if (state.preset === antes) state.preset = d.full;
+        state.presetAsk = d.samples > 0 ? { full: d.full, samples: d.samples } : null;
+      } else {
+        toast(L(`Perfil creado: ${d.full}`, `Profile created: ${d.full}`), "ok");
+      }
       await loadPresets();
       await renderPresetsList();
       fillPendingPresets();
+      if (state.view === "pending") loadPending();
+      if (state.view === "settings") renderSettings();
     } finally {
       pc.disabled = false;
     }
@@ -3734,6 +3786,14 @@ $("#presetslist").addEventListener("click", async (e) => {
   if (ed) {
     state.presetEdit = state.presetEdit === ed.dataset.edit ? null : ed.dataset.edit;
     renderPresetsList();
+    return;
+  }
+  const ep = e.target.closest("[data-editprofile]");
+  if (ep) {
+    state.presetCreate = { base: ep.dataset.editprofile, name: "", mode: "edit" };
+    state.presetEdit = null;
+    renderPresetsList();
+    $("#presetslist").scrollTop = 0;
     return;
   }
   if (e.target.closest("[data-cancel]")) {

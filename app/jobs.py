@@ -1500,6 +1500,70 @@ def create_preset(base_full, fields):
     return {"full": f"Importados/{nombre}", "name": nombre}, None
 
 
+def _guardar_importados(importados):
+    out = {"VersionMajor": 1, "VersionMinor": 0, "VersionMicro": 0,
+           "PresetList": list(importados.values())}
+    tmp = IMPORT_FILE + ".tmp"
+    os.makedirs(os.path.dirname(IMPORT_FILE) or ".", exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    os.replace(tmp, IMPORT_FILE)
+    _merge_cache["key"] = None
+    _presets_cache["mtime"] = None
+
+
+def replace_preset(full, fields):
+    """Guarda los cambios del formulario de creación sobre un perfil.
+
+    Un perfil de «Importados» se sustituye en su sitio (se puede renombrar,
+    como en `edit_preset`); uno de la GUI es de solo lectura, así que se crea
+    una copia en «Importados». Devuelve ({full, name, samples, replaced}, None)
+    o (None, error).
+    """
+    full = (full or "").strip().strip("/")
+    if not full:
+        return None, _T("sin perfil", "no profile")
+    if not full.startswith("Importados/"):
+        f = dict(fields or {})
+        if not str(f.get("name") or "").strip():
+            f["name"] = f"{full.split('/')[-1]} (editado)"
+        res, err = create_preset(full, f)
+        if err:
+            return None, err
+        return {"full": res["full"], "name": res["name"],
+                "samples": count_preset_stats(res["full"]), "replaced": False}, None
+    importados = {p.get("PresetName"): p for p in imported_nodes()}
+    viejo = full[len("Importados/"):]
+    if viejo not in importados:
+        return None, _T("no existe ese perfil", "no such profile")
+    nodo, err = build_preset(full, fields)
+    if err:
+        return None, err
+    nombre = str(nodo.get("PresetName") or "").strip()
+    gui_names = {p["name"] for p in load_presets() if not p["imported"]}
+    if nombre in gui_names:
+        return None, _T("ya hay un perfil de HandBrake con ese nombre",
+                        "a HandBrake profile already has that name")
+    if nombre != viejo and nombre in importados:
+        return None, _T("ya hay un perfil importado con ese nombre",
+                        "an imported profile already has that name")
+    importados.pop(viejo, None)
+    importados[nombre] = nodo
+    _guardar_importados(importados)
+    full_nuevo = f"Importados/{nombre}"
+    if nombre != viejo:
+        conn = db.connect()
+        try:
+            conn.execute("UPDATE jobs SET preset = ?, preset_full = ?"
+                         " WHERE status = 'queued' AND preset_full = ?",
+                         (nombre, full_nuevo, full))
+            conn.commit()
+        finally:
+            conn.close()
+    return {"full": full_nuevo, "name": nombre,
+            "samples": count_preset_stats(full_nuevo), "replaced": True}, None
+
+
 def test_preset(base_full, fields, seconds=5):
     """Convierte unos segundos de un vídeo sintético con el perfil SIN guardarlo.
 

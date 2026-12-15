@@ -431,5 +431,56 @@ class TestPruebasApi(Base):
         self.assertFalse(defaults["tests_while_encoding"])
         self.assertFalse(defaults["pause_encode_on_test"])
 
+
+class TestFiltroConvertidos(Base):
+    """Ocultar ficheros con una conversión terminada y sin sustituir."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(main.app)
+        for n in ("a.mkv", "b.mkv"):
+            self.conn.execute(
+                "INSERT INTO files (path, name, dir, size, duration, vcodec, mtime, ctime)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (os.path.join(LIB, "Peliculas", n), n, os.path.join(LIB, "Peliculas"),
+                 100, 60.0, "h264", 1.0, 1.0))
+        self.conn.commit()
+        out = self.write(os.path.join(OUT, "Peliculas", "a.mkv"), b"x")
+        self.add_job("a.mkv", status="done", out_path=out, out_size=1, verify_ok=1,
+                     preset_full=PRESET)
+
+    def test_biblioteca_oculta_el_convertido_sin_sustituir(self):
+        r = self.client.get("/api/browse", params={"path": "Peliculas"}).json()
+        self.assertEqual([f["name"] for f in r["files"]], ["a.mkv", "b.mkv"])
+        self.assertEqual(r["hidden_converted"], 0)
+        r = self.client.get("/api/browse", params={"path": "Peliculas",
+                                                   "hide_converted": True}).json()
+        self.assertEqual([f["name"] for f in r["files"]], ["b.mkv"])
+        self.assertEqual(r["total"], 1)
+        self.assertEqual(r["total_count"], 1)
+        self.assertEqual(r["hidden_converted"], 1)
+        r = self.client.get("/api/browse", params={"path": "Peliculas", "q": "a",
+                                                   "hide_converted": True}).json()
+        self.assertEqual(r["files"], [])
+        r = self.client.get("/api/browse/paths", params={"path": "Peliculas",
+                                                         "hide_converted": True}).json()
+        self.assertEqual([os.path.basename(f["path"]) for f in r["files"]], ["b.mkv"])
+
+    def test_si_se_sustituye_vuelve_a_salir(self):
+        self.conn.execute("UPDATE jobs SET replaced = 1 WHERE name = 'a.mkv'")
+        self.conn.commit()
+        r = self.client.get("/api/browse", params={"path": "Peliculas",
+                                                   "hide_converted": True}).json()
+        self.assertEqual([f["name"] for f in r["files"]], ["a.mkv", "b.mkv"])
+
+    def test_pendientes_puede_mostrarlos(self):
+        base = {"path": "Peliculas", "scope": "all", "target": "av1"}
+        oculto = self.client.get("/api/pending", params=base).json()
+        self.assertEqual(oculto["total"]["count"], 1)
+        self.assertEqual(oculto["converted"], 1)
+        visible = self.client.get("/api/pending", params={**base, "show_converted": True}).json()
+        self.assertEqual(visible["total"]["count"], 2)
+        self.assertEqual(visible["converted"], 1)
+
 if __name__ == "__main__":
     unittest.main()

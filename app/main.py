@@ -208,7 +208,13 @@ async def _idioma_peticion(request, call_next):
     return await call_next(request)
 
 
-def _files_where(base, sel, q, recursive):
+# ficheros con una conversión terminada cuyo original no se ha sustituido
+DONE_UNREPLACED = ("path IN (SELECT path FROM jobs WHERE status = 'done'"
+                   " AND COALESCE(replaced, 0) = 0"
+                   " AND COALESCE(kind, '') NOT IN ('bench', 'test'))")
+
+
+def _files_where(base, sel, q, recursive, hide_converted=False):
     """Filtro de la lista de ficheros: solo este nivel, o todo el subárbol si
     recursive=1, más los códecs marcados y la búsqueda."""
     if recursive:
@@ -224,6 +230,8 @@ def _files_where(base, sel, q, recursive):
     if q:
         where.append("name LIKE ? ESCAPE '\\'")
         params.append("%" + _esc(q) + "%")
+    if hide_converted:
+        where.append("NOT (" + DONE_UNREPLACED + ")")
     return " AND ".join(where), params
 
 
@@ -237,6 +245,7 @@ def browse(
     offset: int = 0,
     limit: int = 300,
     recursive: bool = False,
+    hide_converted: bool = False,
 ):
     rel = _rel_path(path)
     base = _abs(rel)
@@ -255,6 +264,12 @@ def browse(
         ).fetchall()
 
         # estadísticas del subárbol + agregado por subcarpeta
+        ocultos = set()
+        if hide_converted:
+            ocultos = {r["path"] for r in conn.execute(
+                "SELECT DISTINCT path FROM jobs WHERE status = 'done'"
+                " AND COALESCE(replaced, 0) = 0"
+                " AND COALESCE(kind, '') NOT IN ('bench', 'test')")}
         stats = {}
         dirs_map = {}
         total_count = 0
@@ -262,6 +277,8 @@ def browse(
         sel_count = 0
         sel_size = 0
         for r in rows:
+            if hide_converted and r["path"] in ocultos:
+                continue
             codec = r["vcodec"] or "desconocido"
             total_count += 1
             total_size += r["size"] or 0
@@ -280,9 +297,13 @@ def browse(
                 d["size"] += r["size"] or 0
                 d["codecs"][codec] = d["codecs"].get(codec, 0) + 1
 
-        wsql, params = _files_where(base, sel, q, recursive)
-
+        wsql, params = _files_where(base, sel, q, recursive, hide_converted)
         count = conn.execute(f"SELECT COUNT(*) c FROM files WHERE {wsql}", params).fetchone()["c"]
+        hidden = 0
+        if hide_converted:
+            wsql_all, params_all = _files_where(base, sel, q, recursive)
+            hidden = conn.execute(f"SELECT COUNT(*) c FROM files WHERE {wsql_all}",
+                                  params_all).fetchone()["c"] - count
         frows = conn.execute(
             f"SELECT * FROM files WHERE {wsql} ORDER BY {sort_col} {direction}, name ASC "
             f"LIMIT ? OFFSET ?",
@@ -319,6 +340,7 @@ def browse(
         "offset": offset,
         "limit": limit,
         "recursive": recursive,
+        "hidden_converted": hidden,
         "stats": sorted(stats.values(), key=lambda s: -s["size"]),
         "total_count": total_count,
         "total_size": total_size,
@@ -331,12 +353,13 @@ def browse(
     }
 
 @app.get("/api/browse/paths")
-def browse_paths(path: str = "", codecs: str = "", q: str = "", recursive: bool = False):
+def browse_paths(path: str = "", codecs: str = "", q: str = "", recursive: bool = False,
+                 hide_converted: bool = False):
     """Todos los ficheros de la vista actual (mismos filtros que /api/browse,
     sin paginar), para que «seleccionar todo» no se quede en los cargados."""
     base = _abs(_rel_path(path))
     sel = [c for c in (codecs or "").split(",") if c]
-    wsql, params = _files_where(base, sel, q, recursive)
+    wsql, params = _files_where(base, sel, q, recursive, hide_converted)
     conn = db.connect()
     try:
         rows = conn.execute(f"SELECT path, size FROM files WHERE {wsql}", params).fetchall()
@@ -608,6 +631,21 @@ def presets_creator():
 def presets_create(body: PresetCreate):
     """Crea un perfil en «Importados» a partir de otro, cambiando solo lo pedido."""
     res, err = jobs.create_preset(body.base, body.fields)
+    if err:
+        raise HTTPException(400, err)
+    return res
+
+
+class PresetUpdate(BaseModel):
+    full: str = ""
+    fields: dict = {}
+
+
+@app.post("/api/presets/update")
+def presets_update(body: PresetUpdate):
+    """Guarda el formulario de creación sobre un perfil (importado) o crea una
+    copia en «Importados» si el perfil es de HandBrake (solo lectura)."""
+    res, err = jobs.replace_preset(body.full, body.fields)
     if err:
         raise HTTPException(400, err)
     return res
@@ -903,7 +941,7 @@ def job_bulk_delete(body: BulkIds):
 @app.get("/api/pending")
 def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending",
             include_done: bool = False, target: str = "av1", preset: str = "",
-            worker: str = "", folders: int = 60):
+            worker: str = "", folders: int = 60, show_converted: bool = False):
     rel = _rel_path(path)
     base = _abs(rel)
     sel = [c for c in (codecs or "").split(",") if c]
@@ -940,7 +978,10 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         convertidos -= en_cola
         n_cola = sum(1 for r in rows if r["path"] in en_cola)
         n_conv = sum(1 for r in rows if r["path"] in convertidos)
-        rows = [r for r in rows if r["path"] not in en_cola and r["path"] not in convertidos]
+        if not show_converted:
+            rows = [r for r in rows if r["path"] not in en_cola and r["path"] not in convertidos]
+        else:
+            rows = [r for r in rows if r["path"] not in en_cola]
         est = jobs.estimates(conn, target, preset, worker or None)
         thr_cache = {}
 
@@ -1169,14 +1210,15 @@ def scan(force: bool = False):
 
 
 @app.get("/api/export")
-def export(path: str = "", codecs: str = "", q: str = "", recursive: bool = True):
+def export(path: str = "", codecs: str = "", q: str = "", recursive: bool = True,
+           hide_converted: bool = False):
     """CSV de lo que enseña la tabla: con «Ficheros de subcarpetas» desmarcado,
     solo esta carpeta (antes exportaba siempre el subárbol entero). Sin el
     parámetro, como siempre."""
     rel = _rel_path(path)
     base = _abs(rel)
     sel = [c for c in (codecs or "").split(",") if c]
-    wsql, params = _files_where(base, sel, q, recursive)
+    wsql, params = _files_where(base, sel, q, recursive, hide_converted)
 
     conn = db.connect()
     rows = conn.execute(

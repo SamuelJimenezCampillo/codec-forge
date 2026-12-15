@@ -1484,6 +1484,59 @@ class TestCrearPerfil(Base):
         res, err = jobs.create_preset("AV1 Prueba", self.campos(name="H265 Prueba"))
         self.assertIn("HandBrake", err)
 
+    def test_editar_perfil_importado_lo_sustituye_en_su_sitio(self):
+        jobs.create_preset("AV1 Prueba", self.campos())
+        res, err = jobs.replace_preset("Importados/Mi AV1",
+                                       self.campos(name="Mi AV1 v2", quality=26))
+        self.assertIsNone(err)
+        self.assertTrue(res["replaced"])
+        self.assertEqual(res["full"], "Importados/Mi AV1 v2")
+        nombres = [p["name"] for p in jobs.load_presets()]
+        self.assertNotIn("Mi AV1", nombres)
+        self.assertIn("Mi AV1 v2", nombres)
+        nuevo = next(p for p in jobs.load_presets() if p["full"] == res["full"])
+        self.assertEqual(nuevo["quality"], 26)
+
+    def test_editar_perfil_renombrado_actualiza_la_cola(self):
+        jobs.create_preset("AV1 Prueba", self.campos())
+        jid = self.add_job("x.mkv", status="queued", preset="Mi AV1",
+                           preset_full="Importados/Mi AV1")
+        res, err = jobs.replace_preset("Importados/Mi AV1",
+                                       self.campos(name="Mi AV1 v2"))
+        self.assertIsNone(err)
+        j = self.job(jid)
+        self.assertEqual(j["preset"], "Mi AV1 v2")
+        self.assertEqual(j["preset_full"], "Importados/Mi AV1 v2")
+
+    def test_editar_un_perfil_de_la_gui_crea_copia_editado(self):
+        res, err = jobs.replace_preset("AV1 Prueba", self.campos(name=""))
+        self.assertIsNone(err)
+        self.assertFalse(res["replaced"])
+        self.assertEqual(res["full"], "Importados/AV1 Prueba (editado)")
+        # el de la GUI no cambia
+        gui = next(p for p in jobs.load_presets() if p["full"] == "AV1 Prueba")
+        self.assertEqual(gui["quality"], 30)
+
+    def test_editar_no_choca_con_otro_importado(self):
+        jobs.create_preset("AV1 Prueba", self.campos(name="Otro"))
+        jobs.create_preset("AV1 Prueba", self.campos())
+        _, err = jobs.replace_preset("Importados/Mi AV1", self.campos(name="Otro"))
+        self.assertIn("ya hay", err)
+        self.assertIn("Mi AV1", [p["name"] for p in jobs.load_presets()])
+
+    def test_api_editar_perfil(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        c = TestClient(app)
+        c.post("/api/presets/create", json={"base": "AV1 Prueba", "fields": self.campos()})
+        r = c.post("/api/presets/update", json={"full": "Importados/Mi AV1",
+                                                "fields": self.campos(quality=28)})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(r.json()["replaced"])
+        r = c.post("/api/presets/update", json={"full": "No/Existe",
+                                                "fields": self.campos()})
+        self.assertEqual(r.status_code, 400)
+
     def test_probar_sin_handbrake_lo_dice(self):
         with mock.patch.object(jobs, "HANDBRAKE", "/no/existe/HandBrakeCLI"):
             r = jobs.test_preset("AV1 Prueba", self.campos())
