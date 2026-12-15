@@ -86,7 +86,7 @@ const I18N = {
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
     "settings.save": "Guardar",
     "presets.title": "Perfiles de HandBrake",
-    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con «Nuevo perfil…» o Duplicar creas uno sin pasar por HandBrake; con «Editar perfil» abres este formulario con ese perfil cargado para cambiar cualquier opción, y con «CRF/vel.» cambias solo la calidad y la velocidad. Lo que crees o edites se guarda en «Importados».",
+    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con «Nuevo perfil…» o Duplicar creas uno sin pasar por HandBrake; con «Editar perfil» abres este formulario con ese perfil cargado para cambiar cualquier opción, y con «CRF/velocidad» cambias solo la calidad y la velocidad. Lo que crees o edites se guarda en «Importados».",
     "presets.import": "Importar presets.json…", "presets.download": "Descargar los actuales",
     "presets.clear": "Quitar los importados", "presets.new": "Nuevo perfil…",
     "presets.drop": "Arrastra aquí el presets.json exportado de HandBrake",
@@ -125,7 +125,7 @@ const I18N = {
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
     "settings.save": "Save",
     "presets.title": "HandBrake profiles",
-    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With “New profile…” or Duplicate you create one without going through HandBrake; with “Edit profile” you open this form with that profile loaded to change any option, and with “CRF/spd.” you change only quality and speed. Whatever you create or edit is saved under «Importados».",
+    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With “New profile…” or Duplicate you create one without going through HandBrake; with “Edit profile” you open this form with that profile loaded to change any option, and with “CRF/speed” you change only quality and speed. Whatever you create or edit is saved under «Importados».",
     "presets.import": "Import presets.json…", "presets.download": "Download current file",
     "presets.clear": "Remove imported", "presets.new": "New profile…",
     "presets.drop": "Drop the presets.json exported from HandBrake here",
@@ -3423,6 +3423,7 @@ function presetEditor(p) {
     <div class="pleditrow"><span>${L("Nombre", "Name")}</span><div><input data-name type="text" value="${esc(nombre)}"></div></div>
     <div class="pleditfoot">
       <button class="btn tiny" data-save="${esc(p.full)}">${L("Guardar", "Save")}</button>
+      <button class="btn tiny ghost" data-editprofile="${esc(p.full)}"><span role="img" aria-label="perfil">👤</span> ${L("Editar perfil completo…", "Full profile edit…")}</button>
       <button class="btn tiny ghost" data-cancel="1">${L("Cancelar", "Cancel")}</button>
       <span class="dim small">${p.imported
         ? L("Se modifica este perfil importado.", "This imported profile is modified in place.")
@@ -3590,7 +3591,7 @@ async function renderPresetsList() {
           <small class="dim">${esc(meta)}</small>
           <button class="btn tiny ghost" data-editprofile="${esc(p.full)}" title="${esc(L("Abre el formulario de creación con este perfil ya cargado para cambiar cualquier opción", "Opens the creation form with this profile loaded so you can change any option"))}">${L("Editar perfil", "Edit profile")}</button>
           <button class="btn tiny ghost" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
-          <button class="btn tiny ghost" data-edit="${esc(p.full)}" title="${esc(L("Cambiar solo CRF y velocidad", "Change only CRF and speed"))}">${L("CRF/vel.", "CRF/spd.")}</button>
+          <button class="btn tiny ghost" data-edit="${esc(p.full)}" title="${esc(L("Cambiar solo CRF y velocidad", "Change only CRF and speed"))}">${L("CRF/velocidad", "CRF/speed")}</button>
           ${p.imported ? `<button class="btn tiny ghost danger" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
         </div>${abierto ? presetEditor(p) : ""}`;
       }).join("")}
@@ -3792,8 +3793,11 @@ $("#presetslist").addEventListener("click", async (e) => {
   if (ep) {
     state.presetCreate = { base: ep.dataset.editprofile, name: "", mode: "edit" };
     state.presetEdit = null;
-    renderPresetsList();
-    $("#presetslist").scrollTop = 0;
+    await renderPresetsList();
+    const lista = $("#presetslist");
+    if (lista) lista.scrollTop = 0;
+    const form = $("#presetslist .pcreate");
+    if (form && form.scrollIntoView) form.scrollIntoView({ block: "start" });
     return;
   }
   if (e.target.closest("[data-cancel]")) {

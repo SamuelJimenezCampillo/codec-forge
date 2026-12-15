@@ -592,7 +592,7 @@ calidad, resolución, audio, subtítulos…), no solo el CRF. En un perfil
 en uno de la **GUI**, que es de solo lectura, se guarda una copia en
 **Importados** con «(editado)» en el nombre.
 
-El botón **CRF/vel.** abre un formulario rápido con solo la **calidad (CRF)**,
+El botón **CRF/velocidad** abre un formulario rápido con solo la **calidad (CRF)**,
 la **velocidad** y el **nombre**. Al guardar queda aplicado para las próximas
 conversiones.
 
