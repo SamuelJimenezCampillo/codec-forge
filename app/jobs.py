@@ -4779,7 +4779,7 @@ def _tune_fields(tune, with_parts=False):
         conn = db.connect()
         try:
             parts = conn.execute(
-                "SELECT tune_part, status, ssim, message FROM jobs"
+                "SELECT tune_part, status, ssim, message, progress, fps, eta FROM jobs"
                 " WHERE tune_id = ? AND tune_iter = ? ORDER BY tune_part",
                 (tune["id"], tune["iteration"])).fetchall()
         finally:

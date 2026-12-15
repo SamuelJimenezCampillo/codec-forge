@@ -565,5 +565,7 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 .tuneparts,.tunehistory{display:flex;gap:6px;flex-wrap:wrap}
 .tunepart,.tunehist{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:1px 8px}
 .tunepart.ok,.tunehist.ok{border-color:var(--h265);color:var(--h265)}
+.tunepart.run{border-color:var(--acc,#3b82f6);color:var(--acc,#3b82f6)}
 .tunepart.bad{border-color:#f85149;color:#f85149}
+.tuneprog{display:flex;flex-direction:column;gap:4px}
 .tunesaved{font-size:13px}

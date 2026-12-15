@@ -1573,6 +1573,15 @@ function renderJobs() {
     const barPct = isReplacing ? (rep.pct || 0) : pct;
     const eta = j.status === "running" && j.eta ? `· ETA ${fmtDur(j.eta)}` : "";
     const fps = j.status === "running" && j.fps ? `· ${j.fps.toFixed(1)} fps` : "";
+    // la línea de HandBrake trae además la media y la tarea (p. ej. 1 de 1)
+    const hbAvg = (() => {
+      const m = /avg\s+([\d.]+)\s*fps/i.exec(j.message || "");
+      return m ? Number(m[1]) : null;
+    })();
+    const hbTask = (() => {
+      const m = /Encoding:\s*task\s*(\d+)\s*of\s*(\d+)/i.exec(j.message || "");
+      return m ? `${m[1]}/${m[2]}` : null;
+    })();
     // la pausa de Jellyfin solo afecta al trabajo de ESTA máquina: el estado es
     // global, así que sin comparar el id cualquier trabajo remoto parecía pausado
     const isLocalJob = !j.worker || j.worker === "local";
@@ -1671,7 +1680,10 @@ function renderJobs() {
       </div>` : ""}
       <div class="jobmeta dim small"${j.status === "queued" ? ` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"` : ""}>${j.status === "queued"
         ? queuedEstimate(j)
-        : ""}${j.status === "running" && !isReplacing ? pct.toFixed(1) + " % " + fps + " " + eta : ""}${isReplacing
+        : ""}${j.status === "running" && !isReplacing
+          ? `${pausedNow ? L("En pausa", "Paused") : L("Progreso", "Progress")}: <b>${pct.toFixed(1)} %</b>${(!pausedNow && hbTask) ? ` · ${L("tarea", "task")} ${hbTask}` : ""}${pausedNow ? "" : fps}${hbAvg && !pausedNow ? L(` (media ${hbAvg.toFixed(1)})`, ` (avg ${hbAvg.toFixed(1)})`) : ""}${pausedNow ? "" : " " + eta}`
+            + (j.duration ? L(` · ${fmtDur((j.duration * pct) / 100)} de ${fmtDur(j.duration)}`, ` · ${fmtDur((j.duration * pct) / 100)} of ${fmtDur(j.duration)}`) : "")
+          : ""}${isReplacing
         ? L("sustituyendo", "replacing") + ` ${fmtNum((rep.pct || 0).toFixed(1))} %` +
           (rep.speed ? ` · ${fmtSize(rep.speed)}/s` : "") +
           (rep.eta ? L(` · quedan ${fmtDur(rep.eta)}`, ` · ${fmtDur(rep.eta)} left`) : "")
@@ -3716,13 +3728,28 @@ async function renderTuneBox() {
   if (t.status === "running") {
     const parts = (t.parts || []).map((p) => {
       const lbl = L(`Trozo ${p.tune_part + 1}`, `Clip ${p.tune_part + 1}`);
-      if (p.status === "done" && p.ssim != null) return `<span class="tunepart ok">${lbl}: ${Number(p.ssim).toFixed(4)}</span>`;
+      if (p.status === "done" && p.ssim != null) return `<span class="tunepart ok">${lbl}: SSIM ${Number(p.ssim).toFixed(4)}</span>`;
       if (p.status === "queued") return `<span class="tunepart">${lbl}: ${L("en cola", "queued")}</span>`;
-      if (p.status === "running") return `<span class="tunepart">${lbl}: ${L("convirtiendo", "converting")}</span>`;
+      if (p.status === "running") {
+        const pct = Math.max(0, Math.min(100, Number(p.progress) || 0));
+        const extra = [
+          Number(p.fps) > 0 ? `${Number(p.fps).toFixed(1)} fps` : "",
+          Number(p.eta) > 0 ? L(`quedan ${fmtDur(p.eta)}`, `${fmtDur(p.eta)} left`) : "",
+        ].filter(Boolean).join(" · ");
+        return `<span class="tunepart run">${lbl}: <b>${pct.toFixed(1)} %</b>${extra ? ` · ${esc(extra)}` : ""}</span>`;
+      }
       return `<span class="tunepart bad">${lbl}: ${esc(p.status)}</span>`;
     }).join(" ");
+    // porcentaje de la iteración completa: trozos terminados + el que está en marcha
+    const total = (t.parts || []).length || 3;
+    const hechos = (t.parts || []).filter((p) => p.status === "done").length;
+    const enCurso = (t.parts || []).find((p) => p.status === "running");
+    const frac = Math.min(1, (hechos + (enCurso ? (Number(enCurso.progress) || 0) / 100 : 0)) / total);
+    const pctIter = (frac * 100).toFixed(1);
+    body += `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:${pctIter}%"></div></div>`
+      + `<div class="dim small">${L("Iteración", "Iteration")} ${esc(String(t.iteration))} · RF ${esc(String(t.quality))} · `
+      + `<b>${pctIter} %</b> ${L(`(${hechos}/${total} trozos)`, `(${hechos}/${total} clips)`)}</div></div>`;
     body += `<div class="tuneparts">${parts}</div>`;
-    body += `<div class="dim small">${L("Iteración", "Iteration")} ${esc(String(t.iteration))} · ${L("RF probando", "testing RF")} ${esc(String(t.quality))}</div>`;
   }
   if (hist) body += `<div class="tunehistory">${hist}</div>`;
   if (t.status !== "running") {
