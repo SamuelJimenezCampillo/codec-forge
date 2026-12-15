@@ -130,6 +130,8 @@ MIGRATIONS = [
     ("jobs", "test_at", "REAL"),
     # conversión pausada automáticamente mientras se ejecuta una prueba
     ("jobs", "pause_test", "INTEGER DEFAULT 0"),
+    # autosustitución pendiente de conocer el SSIM de una conversión terminada
+    ("jobs", "auto_replace_pending", "INTEGER DEFAULT 0"),
 ]
 
 

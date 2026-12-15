@@ -2905,6 +2905,13 @@ function renderSettings() {
         <label for="setssimmin">${L("Avisar si el SSIM baja de", "Warn if SSIM drops below")}</label>
         <div><input id="setssimmin" type="number" min="0.5" max="1" step="0.01" value="${Number(st.ssim_min ?? 0.95)}"></div>
       </div>
+      ${check("setautoreplace", st.auto_replace, L("Sustituir el original automáticamente tras convertir", "Replace the original automatically after converting"))}
+      <div class="setrow">
+        <label for="setautoreplacessim">${L("SSIM mínimo para sustituir", "Minimum SSIM to replace")}</label>
+        <div><input id="setautoreplacessim" type="number" min="0.5" max="1" step="0.01" value="${Number(st.auto_replace_ssim ?? 0.98)}">
+          <div class="dim small">${L("Solo sustituye si pasan todas las comprobaciones (las 10) y el SSIM es igual o mayor que este valor. Si alguna falla o el SSIM es menor, la conversión se queda en la Cola sin sustituir.", "Only replaces when every check passes (all 10) and SSIM is equal to or above this value. If any check fails or SSIM is lower, the conversion stays in the Queue unreplaced.")}</div>
+        </div>
+      </div>
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Jellyfin / Plex", "Jellyfin / Plex")}</div>
@@ -3322,6 +3329,8 @@ $("#settingssave").addEventListener("click", async () => {
     retention_days: Number($("#setretention").value || 0),
     tests_while_encoding: $("#settestswhile").checked,
     pause_encode_on_test: $("#settestpause").checked,
+    auto_replace: $("#setautoreplace").checked,
+    auto_replace_ssim: Number($("#setautoreplacessim").value || 0.98),
   };
   const wattsOff = [];
   document.querySelectorAll("#setwatts [data-watts]").forEach((el) => {
@@ -3364,6 +3373,7 @@ $("#settingssave").addEventListener("click", async () => {
       scan_interval_hours: L("Rescanear cada (horas)", "Rescan every (hours)"),
       scan_workers: L("Hilos de ffprobe", "ffprobe workers"),
       ssim_min: L("Umbral de SSIM", "SSIM threshold"),
+      auto_replace_ssim: L("SSIM mínimo para sustituir", "Minimum SSIM to replace"),
       price_kwh: L("Precio de la luz", "Electricity price"),
       retention_days: L("Días de retención", "Retention days"),
       notify_group_minutes: L("Agrupar avisos", "Group notices"),

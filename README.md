@@ -688,6 +688,25 @@ Cola, con un reproductor para verlo y escucharlo.
 
 ## Sustituir el original (con tu aprobación) <a id="sustituir-el-original"></a>
 
+### Autosustituir tras convertir <a id="autosustituir"></a>
+
+En **Ajustes → Calidad** se puede activar **«Sustituir el original automáticamente
+tras convertir»** y fijar el **SSIM mínimo para sustituir** (0,5–1; por defecto
+0,98). Una conversión se sustituye sola solo si se cumplen las dos cosas:
+
+- Han pasado **todas** las comprobaciones (las 10: codec, duración, audio,
+  decodificación, marcas de tiempo, ahorro…). Si falla alguna, no se sustituye.
+- El **SSIM** medido entre el original y la conversión es **igual o mayor** que
+  el mínimo. Si es menor, no se sustituye y se queda en la Cola para revisarla.
+
+Con la autosustitución activada, el SSIM se calcula siempre al terminar aunque
+«Analizar SSIM tras cada conversión» esté apagado. Solo afecta a las
+conversiones terminadas desde que se activó (analizar a mano una conversión
+antigua no la sustituye). Si hay otra sustitución en curso, espera y reintenta;
+y todo lo demás de sustituir (copia en `_Originales` según `keep_originals`,
+avisos, reescaneo de Jellyfin/Plex) funciona igual que con el botón manual.
+
+
 Solo aparece en trabajos **terminados y verificados**. Al pulsarlo:
 
 1. Con «Guardar copia del original» (`KEEP_ORIGINALS=1`, por defecto), el

@@ -51,6 +51,9 @@ DEFAULTS = {
     # calidad
     "ssim_auto": True,                 # medir la calidad al terminar cada conversión
     "ssim_min": 0.95,
+    # sustituir el original solo al terminar, si pasan las comprobaciones y el SSIM
+    "auto_replace": False,
+    "auto_replace_ssim": 0.98,
     # Jellyfin (pausa si está transcodificando)
     "jellyfin_url": os.environ.get("JELLYFIN_URL", ""),
     "jellyfin_key": os.environ.get("JELLYFIN_API_KEY", ""),

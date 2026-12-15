@@ -32,6 +32,7 @@ class Base(unittest.TestCase):
                          "bench_urls": "", "bench_urls_h265": "",
                          # pruebas de conversión: apagadas salvo que el test las active
                          "tests_while_encoding": False, "pause_encode_on_test": False,
+                         "auto_replace": False, "auto_replace_ssim": 0.98,
                          # los avisos no se tocan entre pruebas: cada una parte
                          # del valor por defecto
                          "notify_done": True, "notify_error": True,

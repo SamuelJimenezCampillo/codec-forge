@@ -164,6 +164,23 @@ def pause_encode_on_test():
         return False
 
 
+def auto_replace_on():
+    """¿Sustituir el original automáticamente al terminar una conversión?"""
+    try:
+        return bool(cfg.get("auto_replace"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def auto_replace_ssim_min():
+    """SSIM mínimo para que la autosustitución sustituya (si es menor, no)."""
+    try:
+        v = float(cfg.get("auto_replace_ssim") if cfg.get("auto_replace_ssim") is not None else 0.98)
+    except Exception:  # noqa: BLE001
+        v = 0.98
+    return max(0.0, min(1.0, v))
+
+
 def worker_cap(version):
     """Cuántas a la vez admite un agente según su versión: los anteriores a
     la 4 van de una en una; 4 y 5 tenían el tope en 8."""
@@ -3120,6 +3137,65 @@ def _ssim_available(job):
     return True, None
 
 
+def _aviso_auto_replace(job_id, err):
+    try:
+        conn = db.connect()
+        try:
+            _update(conn, job_id,
+                    message=f"completado y verificado · no se pudo autosustituir: {err}"[:250])
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _auto_replace_retry(job_id, intentos=120):
+    """Reintenta la autosustitución mientras haya otra sustitución en curso."""
+    for _ in range(max(1, intentos)):
+        time.sleep(5)
+        ok, err = replace_original(job_id)
+        if ok:
+            return True
+        if err and ("sustitución en curso" in err or "replacement is already running" in err):
+            continue
+        if err and ("ya está sustituido" in err or "already replaced" in err):
+            return False
+        _aviso_auto_replace(job_id, err or _T("error desconocido", "unknown error"))
+        return False
+    _aviso_auto_replace(job_id, _T("sigue habiendo una sustitución en curso",
+                                   "a replacement is still running"))
+    return False
+
+
+def _lanzar_auto_replace(job_id):
+    ok, err = replace_original(job_id)
+    if ok:
+        return True
+    if err and ("sustitución en curso" in err or "replacement is already running" in err):
+        threading.Thread(target=_auto_replace_retry, args=(job_id,), daemon=True,
+                         name="auto-replace").start()
+        return False
+    _aviso_auto_replace(job_id, err or _T("error desconocido", "unknown error"))
+    return False
+
+
+def _auto_replace_after_ssim(job_id, value, job):
+    """¿Toca sustituir ese trabajo tras conocer su SSIM? (solo los que se
+    terminaron con la autosustitución activada, con todos los checks bien)."""
+    if not auto_replace_on() or value is None:
+        return False
+    if (job.get("kind") or "") in ("bench", "test"):
+        return False
+    if job.get("status") != "done" or not job.get("verify_ok") or job.get("replaced"):
+        return False
+    try:
+        if float(value) < auto_replace_ssim_min():
+            return False
+    except (TypeError, ValueError):
+        return False
+    return _lanzar_auto_replace(job_id)
+
+
 def save_ssim(job_id, value, error=None):
     """Guarda el resultado (lo use este servidor o un agente) y avisa si es bajo."""
     conn = db.connect()
@@ -3128,9 +3204,11 @@ def save_ssim(job_id, value, error=None):
         fila = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         name = fila["name"] if fila else f"job {job_id}"
         if error:
-            _update(conn, job_id, message=f"SSIM: {error}"[:200], ssim_requested=0)
+            _update(conn, job_id, message=f"SSIM: {error}"[:200], ssim_requested=0,
+                    auto_replace_pending=0)
         else:
-            _update(conn, job_id, ssim=value, ssim_at=time.time(), ssim_requested=0)
+            _update(conn, job_id, ssim=value, ssim_at=time.time(), ssim_requested=0,
+                    auto_replace_pending=0)
         conn.commit()
     finally:
         conn.close()
@@ -3152,6 +3230,12 @@ def save_ssim(job_id, value, error=None):
                                        f"⚠ <b>Low quality</b>\n<i>{_tg(name[:80])}</i>\n"
                                        f"SSIM {value:.4f} (threshold {umbral:.2f})"),
                          {"name": f"{name[:60]} (SSIM {value:.3f})"})
+    except Exception:  # noqa: BLE001
+        pass
+    # autosustitución: solo si esta conversión quedó pendiente de SSIM y lo pasó
+    try:
+        if value is not None and not error and fila and fila["auto_replace_pending"]:
+            _auto_replace_after_ssim(job_id, value, dict(fila))
     except Exception:  # noqa: BLE001
         pass
 
@@ -3963,9 +4047,13 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         except Exception as e:  # noqa: BLE001
             checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
         ok = bool(checks) and all(c["ok"] for c in checks)
+        # autosustitución: queda pendiente hasta conocer el SSIM (y solo si los
+        # checks pasaron; si alguno falla no se sustituye nunca)
+        auto_pend = 1 if (ok and final and auto_replace_on()) else 0
         _update(conn, job["id"], status="done", progress=100.0, finished=fin,
                 out_path=final or out_base, out_size=size, eta=0, paused_sec=pausado,
                 verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
+                auto_replace_pending=auto_pend,
                 message=("completado y verificado" if ok else "completado, revisar") + note,
                 log="\n".join(log_lines[-25:]))
         # muestra para las estimaciones (no depende de que el historial se borre)
@@ -3984,7 +4072,9 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             except Exception:  # noqa: BLE001
                 pass
         try:
-            if cfg.get("ssim_auto") and final:
+            # con autosustitución el SSIM es imprescindible aunque esté
+            # apagado «Analizar SSIM tras cada conversión»
+            if (cfg.get("ssim_auto") or (auto_replace_on() and ok)) and final:
                 request_ssim(job["id"])
         except Exception:  # noqa: BLE001
             pass

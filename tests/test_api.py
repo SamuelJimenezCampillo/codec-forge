@@ -431,6 +431,22 @@ class TestPruebasApi(Base):
         self.assertFalse(defaults["tests_while_encoding"])
         self.assertFalse(defaults["pause_encode_on_test"])
 
+    def test_ajustes_de_autosustituir(self):
+        r = self.client.put("/api/settings", json={"values": {
+            "auto_replace": True, "auto_replace_ssim": "0,975"}})
+        self.assertEqual(r.status_code, 200)
+        st = self.client.get("/api/settings").json()["settings"]
+        self.assertTrue(st["auto_replace"])
+        self.assertAlmostEqual(st["auto_replace_ssim"], 0.975)
+        defaults = self.client.get("/api/settings").json()["defaults"]
+        self.assertFalse(defaults["auto_replace"])
+        self.assertAlmostEqual(defaults["auto_replace_ssim"], 0.98)
+        # fuera de rango se ajusta y avisa
+        r = self.client.put("/api/settings", json={"values": {"auto_replace_ssim": 5}})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["settings"]["auto_replace_ssim"], 1.0)
+        self.assertTrue(r.json()["notes"])
+
 
 class TestFiltroConvertidos(Base):
     """Ocultar ficheros con una conversión terminada y sin sustituir."""
