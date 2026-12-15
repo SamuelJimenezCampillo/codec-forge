@@ -3596,7 +3596,7 @@ async function renderPresetsList() {
           <span class="plactions">
             <button class="btn tiny dup" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
             <button class="btn tiny edit" data-edit="${esc(p.full)}" title="${esc(L("Abre el editor del perfil: CRF y velocidad, y desde ahí «Editar perfil completo…» para cambiar cualquier opción", "Opens the profile editor: CRF and speed, and from there “Full profile edit…” to change any option"))}">${L("Editar", "Edit")}</button>
-            ${p.imported ? `<button class="btn tiny ghost danger" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
+            ${p.imported ? `<button class="btn tiny del" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
           </span>
         </div>${abierto ? presetEditor(p) : ""}`;
       }).join("")}

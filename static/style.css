@@ -470,6 +470,8 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 /* Duplicar en azul y Editar en verde (Borrar sigue en rojo fantasma) */
 .plitem .plactions .btn.dup{background:var(--accent);color:#05121f;border:1px solid var(--accent)}
 .plitem .plactions .btn.edit{background:var(--h265);color:#05121f;border:1px solid var(--h265)}
+.plitem .plactions .btn.del{background:var(--other);color:#160404;border:1px solid var(--other)}
+[data-theme="light"] .plitem .plactions .btn.del{color:#fff}
 /* botones Duplicar/Editar/Borrar: hover suave */
 .plitem .plactions .btn{transition:transform .16s ease, box-shadow .16s ease,
   background .16s ease, border-color .16s ease, color .16s ease}
