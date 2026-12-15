@@ -462,3 +462,7 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 .tests{padding:8px 18px 80px;display:flex;flex-direction:column;gap:10px;max-width:1100px}
 .testcard .checks{margin-top:8px}
 .testvideo{display:block;width:100%;max-height:460px;margin-top:10px;background:#000;border-radius:8px}
+/* «Probar conversión» en amarillo, junto a Convertir */
+#testconv{background:#d29922;border-color:#d29922;color:#1b1404;font-weight:600}
+#testconv:hover{background:#e3a92f;border-color:#e3a92f}
+#testconv:disabled{opacity:.45}
