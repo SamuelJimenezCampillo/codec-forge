@@ -466,3 +466,18 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 #testconv{background:#d29922;border-color:#d29922;color:#1b1404;font-weight:600}
 #testconv:hover{background:#e3a92f;border-color:#e3a92f}
 #testconv:disabled{opacity:.45}
+
+/* animación de entrada de los botones de cada perfil y de su hover */
+.plitem .plactions .btn{transition:transform .16s ease, box-shadow .16s ease,
+  background .16s ease, border-color .16s ease, color .16s ease}
+.plitem .plactions .btn:hover{transform:translateY(-1px);box-shadow:0 3px 8px rgba(0,0,0,.28)}
+.plitem .plactions .btn:active{transform:translateY(0) scale(.97)}
+#presetsmodal:not([hidden]) .modalbox{animation:presets-in .18s ease-out both}
+@keyframes presets-in{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}
+#presetslist.anim .plactions .btn{animation:plbtn-in .28s cubic-bezier(.2,.8,.25,1.15) both;
+  animation-delay:calc(var(--i, 0) * 16ms)}
+@keyframes plbtn-in{from{opacity:0;transform:translateY(3px) scale(.9)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){
+  .plitem .plactions .btn, #presetsmodal:not([hidden]) .modalbox,
+  #presetslist.anim .plactions .btn{animation:none;transition:none}
+}
