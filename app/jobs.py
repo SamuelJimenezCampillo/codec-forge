@@ -4157,6 +4157,46 @@ def _drop_outputs(out_base):
             pass
 
 
+def _test_estimates(conn, job, size, fin):
+    """(tamaño, segundos) estimados del vídeo completo a partir de la prueba.
+
+    La prueba codifica un montaje de fragmentos de duración conocida (job.duration);
+    si el resultado ocupa `size` y tardó `fin - started`, el vídeo completo de
+    `files.duration` ocupará y tardará proporcionalmente lo mismo.
+    """
+    try:
+        clip_dur = float(job.get("duration") or 0)
+    except (TypeError, ValueError):
+        clip_dur = 0.0
+    src_dur = None
+    try:
+        fila = conn.execute("SELECT duration FROM files WHERE path = ?",
+                            (job.get("path"),)).fetchone()
+        if fila and fila["duration"]:
+            src_dur = float(fila["duration"])
+    except Exception:  # noqa: BLE001
+        src_dur = None
+    if not src_dur:
+        try:
+            src_dur = float(_probe_duration(job.get("path")) or 0) or None
+        except Exception:  # noqa: BLE001
+            src_dur = None
+    if not (clip_dur > 0 and src_dur and src_dur > 0 and size):
+        return None, None
+    factor = src_dur / clip_dur
+    est_size = int(round(float(size) * factor))
+    est_seconds = None
+    try:
+        fila = conn.execute("SELECT started, created FROM jobs WHERE id = ?",
+                            (job.get("id"),)).fetchone()
+        t0 = (fila["started"] or fila["created"]) if fila else job.get("started")
+        if t0 and fin and fin > t0:
+            est_seconds = round((float(fin) - float(t0)) * factor, 1)
+    except Exception:  # noqa: BLE001
+        est_seconds = None
+    return est_size, est_seconds
+
+
 def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt, pausado,
                finished=None):
     """Cierra un trabajo: éxito con verificación, cancelado, reencolado o error.
@@ -4207,8 +4247,10 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 log_lines.append(f"SSIM: {type(e).__name__}: {e}"[:200])
             if not job.get("tune_id"):
                 _rm_file(src)                # el trozo ya no hace falta
+            est_size, est_seconds = _test_estimates(conn, job, size, fin)
             _update(conn, job["id"], status="done", progress=100.0, finished=fin,
-                    out_path=final, out_size=size, eta=0, paused_sec=pausado,
+                    out_path=final, out_size=size, est_size=est_size,
+                    est_seconds=est_seconds, eta=0, paused_sec=pausado,
                     verify=json.dumps(checks, ensure_ascii=False),
                     verify_ok=1 if ok else 0,
                     ssim=ssim, ssim_at=time.time() if ssim is not None else None,
@@ -4771,26 +4813,34 @@ def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=Non
 
 
 _TEST_FIELDS = ("id, path, rel, name, preset, preset_full, status, progress, fps, eta,"
-                " message, out_path, out_size, created, started, finished, verify,"
-                " verify_ok, ssim, ssim_requested, worker, test_at, duration,"
+                " message, out_path, out_size, est_size, est_seconds, created, started,"
+                " finished, verify, verify_ok, ssim, ssim_requested, worker, test_at, duration,"
                 " cancel_requested")
 
 
 def list_tests(limit=50):
     """Pruebas de conversión para la pestaña Prueba (lo más nuevo arriba)."""
     conn = db.connect()
+    out = []
     try:
         rows = conn.execute(
             f"SELECT {_TEST_FIELDS} FROM jobs WHERE kind = 'test'"
             " AND COALESCE(tune_id, 0) = 0"
             " ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 200)),)).fetchall()
+        for r in rows:
+            d = dict(r)
+            d["video"] = bool(output_file(d))
+            if (d["status"] == "done" and d.get("est_size") is None
+                    and d.get("out_size") and d.get("duration")):
+                es, et = _test_estimates(conn, d, d["out_size"], d.get("finished"))
+                if es or et:
+                    conn.execute("UPDATE jobs SET est_size = ?, est_seconds = ? WHERE id = ?",
+                                 (es, et, d["id"]))
+                    conn.commit()
+                    d["est_size"], d["est_seconds"] = es, et
+            out.append(d)
     finally:
         conn.close()
-    out = []
-    for r in rows:
-        d = dict(r)
-        d["video"] = bool(output_file(d))
-        out.append(d)
     return out
 
 

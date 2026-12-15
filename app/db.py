@@ -165,6 +165,8 @@ MIGRATIONS = [
     # prueba independiente que valida el RF antes de guardarlo en el perfil
     ("jobs", "verify_tune", "INTEGER"),
     ("tunes", "verify_job", "INTEGER"),
+    ("jobs", "est_size", "INTEGER"),
+    ("jobs", "est_seconds", "REAL"),
 ]
 
 

@@ -4130,5 +4130,29 @@ class TestRevision150(Base):
         self.assertEqual(float(tune["quality"]), 31.0)
         self.assertIsNone(tune["verify_job"])
 
+    def test_estimacion_tamano_y_tiempo_de_la_prueba(self):
+        from unittest.mock import patch
+        conn = jobs.db.connect()
+        try:
+            cur = conn.execute(
+                "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
+                " status, created, started)"
+                " VALUES (?, 'est.mkv', 'est.mkv', 1, 60, 'P', 'P', 'done', 990, 1000)",
+                (os.path.join(jobs.LIBRARY_ROOT, "no-existe-est.mkv"),))
+            jid = cur.lastrowid
+            conn.commit()
+            # 100 s de salida para 60 s codificados; 120 s de encode.
+            # El original dura 3600 s (60 veces más): 6000 s y 7200 s.
+            with patch.object(jobs, "_probe_duration", return_value=3600.0):
+                est_size, est_seconds = jobs._test_estimates(
+                    conn, {"id": jid, "path": os.path.join(jobs.LIBRARY_ROOT, "no-existe-est.mkv"),
+                           "duration": 60}, 100, 1120)
+            conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(est_size, 6000)
+        self.assertAlmostEqual(est_seconds, 7200.0, places=1)
+
 if __name__ == "__main__":
     unittest.main()

@@ -847,8 +847,8 @@ function fmtMinSeg(s) {
 
 function testSig(t) {
   return JSON.stringify([t.status, t.verify_ok, t.ssim, t.ssim_requested, t.verify,
-    t.out_path, t.out_size, t.message, t.finished, t.preset_full, t.worker,
-    t.test_at, t.duration, t.video]);
+    t.out_path, t.out_size, t.est_size, t.est_seconds, t.message, t.finished,
+    t.preset_full, t.worker, t.test_at, t.duration, t.video]);
 }
 
 function testChecksHtml(prueba) {
@@ -886,6 +886,11 @@ function testCardHtml(t) {
        <div class="dim small">${L("Guardado en", "Saved in")}: <code>${esc(t.out_path)}</code></div>`
     : "";
   const checks = t.status === "done" ? testChecksHtml(t) : "";
+  const est = (t.status === "done" && (t.est_size || t.est_seconds))
+    ? `<div class="jobmeta dim small" data-testest>${L("Vídeo completo (estimado)", "Full video (estimated)")}: `
+      + `<b>${t.est_size ? esc(fmtSize(t.est_size)) : "—"}</b> · `
+      + `${t.est_seconds ? esc(fmtDur(t.est_seconds)) : "—"}</div>`
+    : "";
   const buttons = [
     (t.status === "done")
       ? `<button class="btn tiny" data-tact="full" data-id="${t.id}">${L("Convertir completamente", "Convert full video")}</button>` : "",
@@ -902,6 +907,7 @@ function testCardHtml(t) {
     <div class="jobmeta dim small" data-testpct>${pctTxt}</div>
     ${msg}
     ${checks}
+    ${est}
     ${video}
     <div class="jobactions">${buttons}</div>
   </div>`;
