@@ -1221,7 +1221,7 @@ function chkTracksHtml(c) {
     if (t.bitrate) q.push(`${Math.round(t.bitrate / 1000)} kbps`);
     if (t.forced) q.push(L("forzada", "forced"));
     const src = t.src === "burn" ? L("quemada en el vídeo", "burned into video")
-      : t.src === "conv" ? L("convertida", "converted") : L("original (copiada)", "original (copied)");
+      : t.src === "conv" ? L("convertida", "converted") : L("original", "original");
     return `<span class="ckt"><b>${esc(t.lang || "und")}</b> · ${esc(q.join(" "))} <span class="ckts ${esc(t.src || "orig")}">${esc(src)}</span></span>`;
   }).join("");
   return `<span class="cktrks">${filas}</span>`;

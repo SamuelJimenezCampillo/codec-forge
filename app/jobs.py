@@ -3058,7 +3058,45 @@ def _fmt_dur(sec):
     return f"{sec / 3600:.2f} h"
 
 
-def verify_output(src, out, preset_full, size_src=None):
+def _simulated_tracks(prev, dref):
+    """Pistas de salida previstas para el original, como las mostraría la prueba.
+
+    En una prueba el vídeo codificado es un montaje sin subtítulos y con una
+    sola pista de audio; pero la conversión real copiará del original las que
+    diga el perfil. Se reconstruyen desde `preview_tracks` para que la prueba
+    las enseñe y compruebe como pistas «original» o «convertida».
+    """
+    a_src = _astreams(dref)
+    s_src = [s for s in dref.get("streams", []) if s.get("codec_type") == "subtitle"]
+    audio, subs = [], []
+    for t in (prev or {}).get("audio_out") or []:
+        how = str(t.get("how") or "")
+        if how.lower().startswith("copia"):
+            codec = how.split(" ", 1)[1].lower() if " " in how else "?"
+            src = "orig"
+        else:
+            codec = how.split(":", 1)[0].lower().replace("av_", "").replace("ff_", "")
+            src = "conv"
+        audio.append({"lang": (t.get("lang") or "und").lower(), "codec": codec or "?",
+                      "src": src, "channels": t.get("channels") or 0,
+                      "bitrate": 0, "sim": True})
+    for t in (prev or {}).get("subs_out") or []:
+        lang = (t.get("lang") or "und").lower()
+        if t.get("how") == "quemado":
+            subs.append({"lang": lang, "codec": (t.get("codec") or "?").lower(),
+                         "forced": False, "src": "burn"})
+        else:
+            forced = any(
+                ((s.get("tags") or {}).get("language") or "").strip().lower() == lang
+                and bool((s.get("disposition") or {}).get("forced"))
+                for s in s_src
+            )
+            subs.append({"lang": lang, "codec": (t.get("codec") or "?").lower(),
+                         "forced": forced, "src": "orig"})
+    return audio, subs
+
+
+def verify_output(src, out, preset_full, size_src=None, tracks_ref=None):
     """Comprobaciones baratas tras convertir: estructura, duración, pistas y decodificación."""
     checks = []
 
@@ -3102,7 +3140,17 @@ def verify_output(src, out, preset_full, size_src=None):
         add("Duración", diff <= max(3.0, dur_src * 0.01),
             f"{_fmt_dur(dur_src)} → {_fmt_dur(dur_out)} (dif. {diff:.1f}s)", "duration")
 
-    a_src, a_out = _astreams(dsrc), _astreams(dout)
+    # En una prueba el montaje no trae los subtítulos ni todas las pistas de
+    # audio del original: se miran las del original, que es lo que copiará la
+    # conversión de verdad.
+    sim = bool(tracks_ref) and os.path.abspath(tracks_ref) != os.path.abspath(src)
+    dref = dsrc
+    if sim:
+        try:
+            dref = _probe(tracks_ref)
+        except Exception:  # noqa: BLE001
+            dref, sim = dsrc, False
+    a_src, a_out = _astreams(dref), _astreams(dout)
     def _track(st, srcs, kind):
         lang = ((st.get("tags") or {}).get("language") or "und").strip().lower() or "und"
         codec = (st.get("codec_name") or "?").lower()
@@ -3132,32 +3180,46 @@ def verify_output(src, out, preset_full, size_src=None):
             item["forced"] = bool((st.get("disposition") or {}).get("forced"))
         return item
 
-    audio_tracks = [_track(s, a_src, "audio") for s in a_out]
-    if a_src:
-        det = f"{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original"
-        add("Audio", len(a_out) > 0, det, "audio", tracks=audio_tracks)
-    else:
-        add("Audio", True, "el original no tenía audio", "audio", tracks=audio_tracks)
-
     # lo previsto con el perfil y los ajustes de audio (mismo cálculo que la
     # previsualización de antes de encolar): una pista de menos es un aviso
     try:
-        prev = preview_tracks(src, preset_full)
+        prev = preview_tracks(tracks_ref if sim else src, preset_full)
     except Exception:  # noqa: BLE001
         prev = None
-    esperadas = len(prev["audio_out"]) if (prev and a_src) else 0
-    if esperadas is not None and a_src:
-        add("Pistas de audio previstas", len(a_out) >= esperadas,
-            f"{len(a_out)} de {esperadas} previstas", "audio_expected")
 
-    s_src = [s for s in dsrc.get("streams", []) if s.get("codec_type") == "subtitle"]
+    if sim:
+        audio_tracks, _sim_subs = _simulated_tracks(prev, dref)
+        if a_src:
+            add("Audio", len(audio_tracks) > 0,
+                f"{len(audio_tracks)} pista(s) simuladas vs {len(a_src)} en el original",
+                "audio", tracks=audio_tracks)
+        else:
+            add("Audio", True, "el original no tenía audio", "audio", tracks=audio_tracks)
+    else:
+        audio_tracks = [_track(s, a_src, "audio") for s in a_out]
+        if a_src:
+            det = f"{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original"
+            add("Audio", len(a_out) > 0, det, "audio", tracks=audio_tracks)
+        else:
+            add("Audio", True, "el original no tenía audio", "audio", tracks=audio_tracks)
+
+    esperadas = len(prev["audio_out"]) if (prev and a_src) else 0
+    if a_src:
+        add("Pistas de audio previstas", len(audio_tracks) >= esperadas,
+            f"{len(audio_tracks)} de {esperadas} previstas" + (" (simuladas)" if sim else ""),
+            "audio_expected")
+
+    s_src = [s for s in dref.get("streams", []) if s.get("codec_type") == "subtitle"]
     s_out = [s for s in dout.get("streams", []) if s.get("codec_type") == "subtitle"]
-    subs_tracks = [_track(s, s_src, "sub") for s in s_out]
-    for t in ((prev or {}).get("subs_out") or []):
-        if t.get("how") == "quemado":
-            subs_tracks.append({"lang": (t.get("lang") or "und").lower(),
-                                "codec": (t.get("codec") or "?").lower(),
-                                "forced": False, "src": "burn"})
+    if sim:
+        _sim_a, subs_tracks = _simulated_tracks(prev, dref)
+    else:
+        subs_tracks = [_track(s, s_src, "sub") for s in s_out]
+        for t in ((prev or {}).get("subs_out") or []):
+            if t.get("how") == "quemado":
+                subs_tracks.append({"lang": (t.get("lang") or "und").lower(),
+                                    "codec": (t.get("codec") or "?").lower(),
+                                    "forced": False, "src": "burn"})
     quemado = any(t.get("src") == "burn" for t in subs_tracks)
     if s_src or subs_tracks:
         if prev is not None:
@@ -3168,13 +3230,23 @@ def verify_output(src, out, preset_full, size_src=None):
             copias = sum(1 for t in (prev.get("subs_out") or [])
                          if t.get("how") != "quemado")
             quema = any(t.get("how") == "quemado" for t in (prev.get("subs_out") or []))
-            ok_subs = len(s_out) >= copias and (not quema or quemado)
-            if copias or quema:
-                det = f"{len(s_out)} pista(s) en la salida vs {copias} previstas"
-                if quema:
-                    det += " + 1 quemada"
+            if sim:
+                copiadas = sum(1 for t in subs_tracks if t.get("src") != "burn")
+                ok_subs = copiadas >= copias and (not quema or quemado)
+                if copias or quema:
+                    det = f"{copias} pista(s) simuladas del original"
+                    if quema:
+                        det += " + 1 quemada"
+                else:
+                    det = "el perfil no conserva subtítulos"
             else:
-                det = "el perfil no conserva subtítulos"
+                ok_subs = len(s_out) >= copias and (not quema or quemado)
+                if copias or quema:
+                    det = f"{len(s_out)} pista(s) en la salida vs {copias} previstas"
+                    if quema:
+                        det += " + 1 quemada"
+                else:
+                    det = "el perfil no conserva subtítulos"
         else:
             ok_subs = len(s_out) > 0 or quemado
             det = f"{len(s_out)} pista(s) en la salida vs {len(s_src)} en el original"
@@ -3886,6 +3958,10 @@ def _build_cmd(job):
         sufijo = ""
         if job.get("tune_id"):
             sufijo = f" · iter{job.get('tune_iter') or 1}p{int(job.get('tune_part') or 0) + 1}"
+        elif job.get("id"):
+            # dos pruebas del mismo vídeo con perfiles distintos no deben
+            # compartir fichero: se pisarían y una mediría el tamaño de la otra
+            sufijo = f" · #{job['id']}"
         out_base = _test_output_base(job["rel"], ext, sufijo)
         os.makedirs(_pruebas_root(), exist_ok=True)
     else:
@@ -4255,7 +4331,7 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             size_src = _test_source_share(conn, job)
             try:
                 checks = verify_output(src, final, job.get("preset_full") or "",
-                                       size_src=size_src)
+                                       size_src=size_src, tracks_ref=job["path"])
             except Exception as e:  # noqa: BLE001
                 checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
             ok = bool(checks) and all(c["ok"] for c in checks)
@@ -4852,6 +4928,20 @@ def list_tests(limit=50):
         for r in rows:
             d = dict(r)
             d["video"] = bool(output_file(d))
+            # El fichero manda: si se pisó por dos pruebas con la misma ruta,
+            # el tamaño guardado (48 B, por ejemplo) era el de otro fichero.
+            try:
+                if d["status"] == "done" and d.get("out_path") and os.path.exists(d["out_path"]):
+                    real = os.path.getsize(d["out_path"])
+                    if real != d.get("out_size"):
+                        d["out_size"] = real
+                        d["est_size"] = None
+                        d["est_seconds"] = None
+                        conn.execute("UPDATE jobs SET out_size = ?, est_size = NULL,"
+                                     " est_seconds = NULL WHERE id = ?", (real, d["id"]))
+                        conn.commit()
+            except OSError:
+                pass
             if d["status"] == "done" and d.get("verify") and d.get("out_size"):
                 # Corrige pruebas antiguas que comparaban el ahorro con el trozo
                 # sin comprimir en vez de con la parte proporcional del original.

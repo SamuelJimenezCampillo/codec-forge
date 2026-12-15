@@ -3479,7 +3479,7 @@ class TestPruebaConversion(Base):
         with mock.patch.object(jobs, "_audio_plan", return_value=(["-a", "none"], "")):
             cmd, out, _note = jobs._build_cmd(job)
         self.assertEqual(cmd[cmd.index("-i") + 1], clip)
-        self.assertEqual(out, os.path.join(OUT, "pruebas", "Peli - prueba.mkv"))
+        self.assertEqual(out, os.path.join(OUT, "pruebas", f"Peli - prueba · #{jid}.mkv"))
         self.assertEqual(cmd[cmd.index("-o") + 1], out)
         self.assertIn("--crop", cmd)
         self.assertEqual(cmd[cmd.index("--crop") + 1], "0:0:0:0")
@@ -4129,6 +4129,46 @@ class TestRevision150(Base):
         self.assertEqual(tune["iteration"], 3)
         self.assertEqual(float(tune["quality"]), 31.0)
         self.assertIsNone(tune["verify_job"])
+
+    def test_pistas_simuladas_de_la_prueba(self):
+        prev = {
+            "audio_out": [
+                {"lang": "spa", "codec": "ac3", "how": "copia ac3", "channels": 6},
+                {"lang": "eng", "codec": "aac", "how": "av_aac", "channels": 2},
+            ],
+            "subs_out": [
+                {"lang": "spa", "codec": "subrip", "how": "copia"},
+                {"lang": "eng", "codec": "hdmv_pgs_subtitle", "how": "quemado"},
+            ],
+        }
+        dref = {"streams": [
+            {"codec_type": "audio", "codec_name": "ac3",
+             "tags": {"language": "spa"}, "disposition": {}},
+            {"codec_type": "subtitle", "codec_name": "subrip",
+             "tags": {"language": "spa"}, "disposition": {"forced": 1}},
+            {"codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle",
+             "tags": {"language": "eng"}, "disposition": {}},
+        ]}
+        audio, subs = jobs._simulated_tracks(prev, dref)
+        self.assertEqual([(a["lang"], a["codec"], a["src"]) for a in audio],
+                         [("spa", "ac3", "orig"), ("eng", "aac", "conv")])
+        self.assertTrue(audio[0]["sim"])
+        self.assertEqual([(s["lang"], s["src"]) for s in subs],
+                         [("spa", "orig"), ("eng", "burn")])
+        self.assertTrue(subs[0]["forced"])
+
+    def test_dos_pruebas_del_mismo_video_no_comparten_fichero(self):
+        job = {"id": 901, "rel": "Peliculas/a.mkv", "path": os.path.join(LIB, "Peliculas", "a.mkv"),
+               "preset": PRESET, "preset_full": PRESET, "kind": "test",
+               "test_src": os.path.join(LIB, "Peliculas", "trozo.mkv")}
+        with mock.patch.object(jobs, "_audio_plan", return_value=([], "")), \
+             mock.patch.object(jobs, "_sub_args", return_value=[]):
+            _cmd, out1, _note = jobs._build_cmd(job)
+            job2 = dict(job, id=902)
+            _cmd, out2, _note = jobs._build_cmd(job2)
+        self.assertNotEqual(out1, out2)
+        self.assertIn("#901", os.path.basename(out1))
+        self.assertIn("#902", os.path.basename(out2))
 
     def test_estimacion_tamano_y_tiempo_de_la_prueba(self):
         from unittest.mock import patch
