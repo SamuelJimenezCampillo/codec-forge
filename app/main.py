@@ -733,16 +733,23 @@ class TuneRequest(BaseModel):
     preset: str
     path: str
     worker: str = "local"
-    target: float = 0.98
-    margin: float = 0.005
+    target: float | None = None
+    margin: float | None = None
 
 
 @app.post("/api/tunes")
 def tune_create(req: TuneRequest):
     """Afinar un perfil: busca el RF que da el SSIM objetivo (± margen)."""
     try:
+        cfg = settings.get_all()
+        target = req.target
+        margin = req.margin
+        if target is None:
+            target = float(cfg.get("tune_target", 0.98))
+        if margin is None:
+            margin = float(cfg.get("tune_margin", 0.005))
         return {"tune": jobs.start_tune(req.preset, req.path, req.worker,
-                                        req.target, req.margin, background=True)}
+                                        target, margin, background=True)}
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 

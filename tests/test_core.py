@@ -77,6 +77,16 @@ class TestSettings(Base):
         settings.update({"ssim_min": -2})
         self.assertEqual(settings.get("ssim_min"), 0.0)
 
+    def test_valores_por_defecto_del_afinado(self):
+        self.assertAlmostEqual(settings.DEFAULTS["tune_target"], 0.98)
+        self.assertAlmostEqual(settings.DEFAULTS["tune_margin"], 0.005)
+        settings.update({"tune_target": "0,97", "tune_margin": 0.002})
+        self.assertAlmostEqual(settings.get("tune_target"), 0.97)
+        self.assertAlmostEqual(settings.get("tune_margin"), 0.002)
+        settings.update({"tune_target": 0.2, "tune_margin": 2})
+        self.assertAlmostEqual(settings.get("tune_target"), 0.5)
+        self.assertAlmostEqual(settings.get("tune_margin"), 0.05)
+
     def test_urls_de_prueba_solo_http(self):
         settings.update({"bench_urls": "https://a/v.mp4\nftp://b/v.mp4\n  \nhttps://c/v.mp4"})
         self.assertEqual(settings.get("bench_urls"), "https://a/v.mp4\nhttps://c/v.mp4")

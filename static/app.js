@@ -3023,6 +3023,18 @@ function renderSettings() {
           <div class="dim small">${L("Solo sustituye si pasan todas las comprobaciones (las 10) y el SSIM es igual o mayor que este valor. Si alguna falla o el SSIM es menor, la conversión se queda en la Cola sin sustituir.", "Only replaces when every check passes (all 10) and SSIM is equal to or above this value. If any check fails or SSIM is lower, the conversion stays in the Queue unreplaced.")}</div>
         </div>
       </div>
+      <div class="setrow">
+        <label for="settunetarget">${L("SSIM objetivo del afinado", "Tuning target SSIM")}</label>
+        <div><input id="settunetarget" type="number" min="0.5" max="1" step="0.001" value="${Number(st.tune_target ?? 0.98)}">
+          <div class="dim small">${L("Valor inicial al abrir el afinado; se puede cambiar antes de empezar.", "Initial value when opening tuning; it can still be changed before starting.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="settunemargin">${L("Margen del afinado", "Tuning margin")}</label>
+        <div><input id="settunemargin" type="number" min="0.001" max="0.05" step="0.001" value="${Number(st.tune_margin ?? 0.005)}">
+          <div class="dim small">${L("Margen ± alrededor del objetivo (0,001 a 0,05).", "Margin ± around the target (0.001 to 0.05).")}</div>
+        </div>
+      </div>
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Jellyfin / Plex", "Jellyfin / Plex")}</div>
@@ -3443,6 +3455,8 @@ $("#settingssave").addEventListener("click", async () => {
     pause_encode_on_test: $("#settestpause").checked,
     auto_replace: $("#setautoreplace").checked,
     auto_replace_ssim: Number($("#setautoreplacessim").value || 0.98),
+    tune_target: Number($("#settunetarget").value || 0.98),
+    tune_margin: Number($("#settunemargin").value || 0.005),
   };
   const wattsOff = [];
   document.querySelectorAll("#setwatts [data-watts]").forEach((el) => {
@@ -3683,8 +3697,8 @@ function tuneFormHtml(p) {
   return `<div class="pltune" data-tuneform="${esc(p.full)}">
     <div class="pltunehead">${L("Afinar perfil", "Tune profile")} · ${esc(p.name)} <span class="dim small">(${L("RF actual", "current RF")}: ${esc(String(p.quality ?? "?"))})</span></div>
     <div class="pltunerow">
-      <label>${L("SSIM objetivo", "Target SSIM")} <input id="tune-target" type="number" min="0.5" max="1" step="0.001" value="0.98"></label>
-      <label>${L("Margen", "Margin")} ± <input id="tune-margin" type="number" min="0.001" max="0.05" step="0.001" value="0.005"></label>
+      <label>${L("SSIM objetivo", "Target SSIM")} <input id="tune-target" type="number" min="0.5" max="1" step="0.001" value="${Number((state.settings && state.settings.tune_target) ?? 0.98)}"></label>
+      <label>${L("Margen", "Margin")} ± <input id="tune-margin" type="number" min="0.001" max="0.05" step="0.001" value="${Number((state.settings && state.settings.tune_margin) ?? 0.005)}"></label>
     </div>
     <div class="pltunerow">
       <label class="grow">${L("Vídeo de la biblioteca", "Library video")}
