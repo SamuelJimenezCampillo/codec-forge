@@ -3724,7 +3724,11 @@ async function renderTuneBox() {
     + (t.status === "running" ? ` <button class="btn tiny ghost" data-tunecancel="${t.id}">${L("Cancelar", "Cancel")}</button>` : ` <button class="btn tiny ghost" data-tunehide="${t.id}">${L("Ocultar", "Hide")}</button>`)
     + `</div>`;
   let body = `<div class="dim small">${esc(t.name || "")} · ${esc(t.worker === "local" ? localName("esta máquina", "this machine") : t.worker)} · SSIM ${esc(String(t.target))} ± ${esc(String(t.margin))}</div>`;
-  const hist = (t.history || []).map((h) => `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}">RF ${esc(String(h.quality))} → SSIM ${esc(Number(h.ssim).toFixed(4))}</span>`).join(" ");
+  const hist = (t.history || []).map((h) => {
+    const det = (h.parts || []).map((v, i) => L(`Trozo ${i + 1}: ${Number(v).toFixed(4)}`, `Clip ${i + 1}: ${Number(v).toFixed(4)}`)).join(" · ");
+    const tip = det ? `${L("SSIM de cada trozo", "SSIM of each clip")} — ${det}` : "";
+    return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(Number(h.ssim).toFixed(4))}</span>`;
+  }).join(" ");
   if (t.status === "running") {
     const parts = (t.parts || []).map((p) => {
       const lbl = L(`Trozo ${p.tune_part + 1}`, `Clip ${p.tune_part + 1}`);
