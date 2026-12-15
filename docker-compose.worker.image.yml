@@ -11,7 +11,7 @@
 #   WORKER_SERVER=http://192.168.1.10:8099 WORKER_NAME=mi-pc \
 #   LIBRARY_PATH=/ruta/a/la/biblioteca OUTPUT_PATH=/ruta/a/convertidos \
 #   docker compose up -d
-# Para fijar la versión de la imagen del agente: WORKER_TAG=1.5.1
+# Para fijar la versión de la imagen del agente: WORKER_TAG=1.5.2
 
 services:
   worker:

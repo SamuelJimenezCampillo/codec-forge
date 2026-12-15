@@ -155,6 +155,43 @@ class TestSsimAgente(unittest.TestCase):
         self.assertEqual(len(cmds), 1)
         self.assertEqual(float(cmds[0][cmds[0].index("-ss") + 1]), 0.0)
 
+    def test_mismo_calculo_que_el_servidor_con_recorte_y_desfase(self):
+        import app.jobs as jobs
+        orig = {"streams": [{"codec_type": "video", "width": 1920,
+                             "height": 1080, "pix_fmt": "yuv420p10le",
+                             "start_time": "1.5"}],
+                "format": {"duration": "3600"}}
+        conv = {"streams": [{"codec_type": "video", "width": 1920,
+                             "height": 800, "pix_fmt": "yuv420p10le",
+                             "start_time": "2.0"}],
+                "format": {"duration": "3600"}}
+        cmds_srv, cmds_wk = [], []
+        with mock.patch.object(jobs, "_probe",
+                               side_effect=lambda p: orig if p == "orig.mkv" else conv), \
+             mock.patch.object(jobs.subprocess, "run",
+                               side_effect=lambda c, **k: (cmds_srv.append(c),
+                                                           mock.Mock(stderr="All:0.9812\n"))[1]):
+            v_srv = jobs.compute_ssim("orig.mkv", "out.mkv")
+
+        def falso_wk(c, **k):
+            if c[0] == "ffprobe":
+                d = orig if c[-1] == "orig.mkv" else conv
+                return mock.Mock(stdout=json.dumps(d), stderr="")
+            cmds_wk.append(c)
+            return mock.Mock(stderr="All:0.9812\n")
+
+        with mock.patch.object(worker.subprocess, "run", side_effect=falso_wk):
+            v_wk = worker.run_ssim({"path": "orig.mkv", "out_path": "out.mkv"})
+        self.assertEqual(v_srv, v_wk)
+        self.assertEqual(cmds_srv, cmds_wk)
+        self.assertEqual(len(cmds_wk), 5)
+        lavfi = cmds_wk[0][cmds_wk[0].index("-lavfi") + 1]
+        self.assertIn("force_original_aspect_ratio=decrease", lavfi)
+        self.assertIn("pad=1920:1080", lavfi)
+        self.assertEqual(cmds_wk[0][cmds_wk[0].index("-ss") + 1], "355.500")
+        self.assertEqual(cmds_wk[0][cmds_wk[0].index("-ss", cmds_wk[0].index("-ss") + 1) + 1],
+                         "356.000")
+
 
 class TestVariasALaVez(unittest.TestCase):
     """Con más huecos, el agente pide trabajos hasta llenarlos, cada uno en su hilo."""
