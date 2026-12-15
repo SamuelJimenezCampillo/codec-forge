@@ -1210,6 +1210,17 @@ const CHECK_DETAILS = [
   [/^(.+) → (.+) \((\d+)% más\)$/i, (m, a, b, p) => `${a} → ${b} (${p}% larger)`],
 ];
 
+function langName(code) {
+  const c = String(code || "").trim().toLowerCase();
+  if (!c || c === "und") return L("sin idioma", "undetermined");
+  try {
+    const dn = new Intl.DisplayNames([LANG === "en" ? "en" : "es"], { type: "language" });
+    return dn.of(c) || c;
+  } catch (e) {
+    return c;
+  }
+}
+
 function chkTracksHtml(c) {
   if (!c.tracks || !c.tracks.length) return "";
   const canales = (n) => (n === 1 ? "mono" : n === 2 ? L("estéreo", "stereo") : n === 6 ? "5.1" : n === 8 ? "7.1"
@@ -1222,7 +1233,7 @@ function chkTracksHtml(c) {
     if (t.forced) q.push(L("forzada", "forced"));
     const src = t.src === "burn" ? L("quemada en el vídeo", "burned into video")
       : t.src === "conv" ? L("convertida", "converted") : L("original", "original");
-    return `<span class="ckt"><b>${esc(t.lang || "und")}</b> · ${esc(q.join(" "))} <span class="ckts ${esc(t.src || "orig")}">${esc(src)}</span></span>`;
+    return `<span class="ckt"><b>${esc(langName(t.lang))}</b> · ${esc(q.join(" "))} <span class="ckts ${esc(t.src || "orig")}">${esc(src)}</span></span>`;
   }).join("");
   return `<span class="cktrks">${filas}</span>`;
 }
