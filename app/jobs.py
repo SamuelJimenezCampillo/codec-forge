@@ -36,7 +36,8 @@ KEEP_ORIGINALS = os.environ.get("KEEP_ORIGINALS", "1") == "1"
 # pruebas de conversión: trozo de la mitad del vídeo que se guarda en
 # OUTPUT_ROOT/pruebas (no entra en la cola ni toca la biblioteca)
 PRUEBAS_DIR = "pruebas"
-TEST_SECONDS = 30
+TEST_SECONDS = 20
+TEST_PARTS = 3
 
 
 def jf_url():
@@ -1595,10 +1596,11 @@ def test_preset(base_full, fields, seconds=5):
     enc = (nodo.get("VideoEncoder") or "").lower()
     if aqui is not None and enc not in aqui:
         otras = [m for m in machines_with(enc) if m != LOCAL_WORKER]
+        quien = _server_name()
         return {"ok": False, "log": "", "detail": _T(
-            f"este servidor no tiene el codificador {enc}, así que aquí no se puede probar"
+            f"{quien} no tiene el codificador {enc}, así que aquí no se puede probar"
             + (f"; lo tienen: {', '.join(otras)}" if otras else "; ninguna máquina conectada lo tiene"),
-            f"this server does not have the {enc} encoder, so it can't be tested here"
+            f"{quien} does not have the {enc} encoder, so it can't be tested here"
             + (f"; available on: {', '.join(otras)}" if otras else "; no connected machine has it"))}
     tmpdir = tempfile.mkdtemp(prefix="cf-prueba-")
     try:
@@ -1643,18 +1645,19 @@ def test_preset(base_full, fields, seconds=5):
                                 "--preset", nodo["PresetName"], "--no-markers"],
                                capture_output=True, text=True, timeout=300)
         except FileNotFoundError:
-            return {"ok": False, "detail": _T("HandBrakeCLI no está instalado en este servidor",
-                                              "HandBrakeCLI is not installed on this server"), "log": ""}
+            return {"ok": False, "detail": _T(f"HandBrakeCLI no está instalado en {_server_name()}",
+                                              f"HandBrakeCLI is not installed on {_server_name()}"), "log": ""}
         except subprocess.TimeoutExpired:
             return {"ok": False, "detail": _T("HandBrake tardó demasiado (más de 5 min)",
                                               "HandBrake took too long (over 5 min)"), "log": ""}
         log = ((r.stdout or "") + (r.stderr or ""))[-3000:]
         if r.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
+            quien = _server_name()
             return {"ok": False, "log": log, "detail": _T(
                 f"HandBrake no pudo convertir con este perfil (código {r.returncode}). "
-                "Si el codificador es de tarjeta (NVENC, QSV, VCE), puede que este servidor no la tenga.",
+                f"Si el codificador es de tarjeta (NVENC, QSV, VCE), puede que {quien} no la tenga.",
                 f"HandBrake could not convert with this profile (code {r.returncode}). "
-                "If the encoder is a GPU one (NVENC, QSV, VCE), this server may not have it.")}
+                f"If the encoder is a GPU one (NVENC, QSV, VCE), {quien} may not have it.")}
         data = _probe(out)
         audio = [f'{(s.get("tags") or {}).get("language", "und")} {s.get("codec_name")}'
                  for s in data.get("streams", []) if s.get("codec_type") == "audio"]
@@ -1761,6 +1764,34 @@ def delete_preset(full):
     return True, None
 
 
+def _preset_order():
+    """Orden personalizado de perfiles (lista de rutas completas), si lo hay."""
+    try:
+        conn = db.connect()
+        try:
+            raw = db.get_meta(conn, "preset_order")
+        finally:
+            conn.close()
+        data = json.loads(raw) if raw else []
+        return [str(x) for x in data] if isinstance(data, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def set_preset_order(order):
+    """Guarda el orden elegido en la web; devuelve la lista guardada."""
+    orden = [str(x) for x in (order or [])]
+    conn = db.connect()
+    try:
+        db.set_meta(conn, "preset_order", json.dumps(orden, ensure_ascii=False))
+        conn.commit()
+    finally:
+        conn.close()
+    _presets_cache["mtime"] = None
+    _presets_cache["data"] = []
+    return orden
+
+
 def load_presets():
     try:
         key = (os.path.getmtime(PRESETS_FILE),
@@ -1840,6 +1871,12 @@ def load_presets():
         return 1 if p["imported"] else 2
 
     out.sort(key=lambda x: (rank(x), x["folder"], x["name"]))
+    # orden elegido a mano en la web: los que estén en la lista van en ese
+    # orden y los nuevos (sin posición guardada) detrás, en el orden de arriba
+    orden = _preset_order()
+    if orden:
+        pos = {full: i for i, full in enumerate(orden)}
+        out.sort(key=lambda x: pos.get(x["full"], len(pos)))
     _presets_cache.update(mtime=key, data=out)
     return out
 
@@ -1878,6 +1915,15 @@ def _T(es, en):
         return en if idioma.startswith("en") else es
     except Exception:  # noqa: BLE001
         return es
+
+
+def _server_name(capital=False):
+    """Nombre de esta máquina en los mensajes (Ajustes); si no hay, «este servidor»."""
+    n = (cfg.get("server_name") or "").strip()
+    if n:
+        return n
+    return _T("Este servidor" if capital else "este servidor",
+              "This server" if capital else "this server")
 
 
 def _chk_label(c):
@@ -2415,12 +2461,16 @@ def _loop(orphans=()):
     (Ajustes → Conversiones a la vez) y cada uno se vigila en su hilo."""
     for job, pid in orphans:
         _spawn_watch(job, pid, job.get("out_path"), "")
+    ultimo_afinado = 0.0
     while True:
         job = None
         try:
             if _state.get("shutting"):
                 time.sleep(1)
                 continue
+            if time.time() - ultimo_afinado >= 5:
+                ultimo_afinado = time.time()
+                _tune_reconcile()
             _reap_stale()
             if queue_hold():
                 _set(paused=_T("cola en pausa", "queue paused"))
@@ -3008,13 +3058,53 @@ def _fmt_dur(sec):
     return f"{sec / 3600:.2f} h"
 
 
-def verify_output(src, out, preset_full):
+def _simulated_tracks(prev, dref):
+    """Pistas de salida previstas para el original, como las mostraría la prueba.
+
+    En una prueba el vídeo codificado es un montaje sin subtítulos y con una
+    sola pista de audio; pero la conversión real copiará del original las que
+    diga el perfil. Se reconstruyen desde `preview_tracks` para que la prueba
+    las enseñe y compruebe como pistas «original» o «convertida».
+    """
+    s_src = [s for s in dref.get("streams", []) if s.get("codec_type") == "subtitle"]
+    audio, subs = [], []
+    for t in (prev or {}).get("audio_out") or []:
+        how = str(t.get("how") or "")
+        if how.lower().startswith("copia"):
+            codec = how.split(" ", 1)[1].lower() if " " in how else "?"
+            src = "orig"
+        else:
+            codec = how.split(":", 1)[0].lower().replace("av_", "").replace("ff_", "")
+            src = "conv"
+        audio.append({"lang": (t.get("lang") or "und").lower(), "codec": codec or "?",
+                      "src": src, "channels": t.get("channels") or 0,
+                      "bitrate": 0, "sim": True})
+    for t in (prev or {}).get("subs_out") or []:
+        lang = (t.get("lang") or "und").lower()
+        if t.get("how") == "quemado":
+            subs.append({"lang": lang, "codec": (t.get("codec") or "?").lower(),
+                         "forced": False, "src": "burn"})
+        else:
+            forced = any(
+                ((s.get("tags") or {}).get("language") or "").strip().lower() == lang
+                and bool((s.get("disposition") or {}).get("forced"))
+                for s in s_src
+            )
+            subs.append({"lang": lang, "codec": (t.get("codec") or "?").lower(),
+                         "forced": forced, "src": "orig"})
+    return audio, subs
+
+
+def verify_output(src, out, preset_full, size_src=None, tracks_ref=None):
     """Comprobaciones baratas tras convertir: estructura, duración, pistas y decodificación."""
     checks = []
 
-    def add(label, ok, detail="", key=None):
+    def add(label, ok, detail="", key=None, tracks=None):
         # "key" permite traducir la etiqueta en la web sin tocar lo ya guardado
-        checks.append({"key": key, "label": label, "ok": bool(ok), "detail": detail})
+        item = {"key": key, "label": label, "ok": bool(ok), "detail": detail}
+        if tracks is not None:
+            item["tracks"] = tracks
+        checks.append(item)
 
     if not out or not os.path.exists(out):
         add("Fichero generado", False, "no existe la salida", "file")
@@ -3049,22 +3139,141 @@ def verify_output(src, out, preset_full):
         add("Duración", diff <= max(3.0, dur_src * 0.01),
             f"{_fmt_dur(dur_src)} → {_fmt_dur(dur_out)} (dif. {diff:.1f}s)", "duration")
 
-    a_src, a_out = _astreams(dsrc), _astreams(dout)
-    if a_src:
-        add("Audio", len(a_out) > 0,
-            f'{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original', "audio")
-    else:
-        add("Audio", True, "el original no tenía audio", "audio")
+    # En una prueba el montaje no trae los subtítulos ni todas las pistas de
+    # audio del original: se miran las del original, que es lo que copiará la
+    # conversión de verdad.
+    sim = bool(tracks_ref) and os.path.abspath(tracks_ref) != os.path.abspath(src)
+    dref = dsrc
+    if sim:
+        try:
+            dref = _probe(tracks_ref)
+        except Exception:  # noqa: BLE001
+            dref, sim = dsrc, False
+    a_src, a_out = _astreams(dref), _astreams(dout)
+    def _track(st, srcs, kind):
+        lang = ((st.get("tags") or {}).get("language") or "und").strip().lower() or "und"
+        codec = (st.get("codec_name") or "?").lower()
+        ch = st.get("channels") or 0
+        try:
+            br = int(st.get("bit_rate") or 0)
+        except (TypeError, ValueError):
+            br = 0
+        copiada = False
+        for s in srcs:
+            scodec = (s.get("codec_name") or "?").lower()
+            if scodec != codec or (s.get("channels") or 0) != ch:
+                continue
+            try:
+                sbr = int(s.get("bit_rate") or 0)
+            except (TypeError, ValueError):
+                sbr = 0
+            # copiar conserva el bitrate; recodificar a otro bitrate no
+            if not br or not sbr or abs(br - sbr) <= max(1024, sbr * 0.02):
+                copiada = True
+                break
+        item = {"lang": lang, "codec": codec, "src": "orig" if copiada else "conv"}
+        if kind == "audio":
+            item["channels"] = ch
+            item["bitrate"] = br
+        else:
+            item["forced"] = bool((st.get("disposition") or {}).get("forced"))
+        return item
 
     # lo previsto con el perfil y los ajustes de audio (mismo cálculo que la
     # previsualización de antes de encolar): una pista de menos es un aviso
     try:
-        esperadas = len(preview_tracks(src, preset_full)["audio_out"]) if a_src else 0
+        prev = preview_tracks(tracks_ref if sim else src, preset_full)
     except Exception:  # noqa: BLE001
-        esperadas = None
-    if esperadas is not None and a_src:
-        add("Pistas de audio previstas", len(a_out) >= esperadas,
-            f"{len(a_out)} de {esperadas} previstas", "audio_expected")
+        prev = None
+
+    if sim:
+        audio_tracks, _sim_subs = _simulated_tracks(prev, dref)
+        if a_src:
+            # La salida real del montaje no tiene todas las pistas del original
+            # (el montaje solo lleva una de audio y ninguna de subtítulos), pero
+            # sí debe traer audio si el perfil lo conserva y no traerlo si no.
+            if audio_tracks:
+                ok_audio = len(a_out) > 0
+            else:
+                ok_audio = len(a_out) == 0
+            add("Audio", ok_audio,
+                f"{len(audio_tracks)} pista(s) simuladas vs {len(a_src)} en el original;"
+                f" {len(a_out)} en el montaje",
+                "audio", tracks=audio_tracks)
+        else:
+            add("Audio", True, "el original no tenía audio", "audio", tracks=audio_tracks)
+    else:
+        audio_tracks = [_track(s, a_src, "audio") for s in a_out]
+        if a_src:
+            det = f"{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original"
+            add("Audio", len(a_out) > 0, det, "audio", tracks=audio_tracks)
+        else:
+            add("Audio", True, "el original no tenía audio", "audio", tracks=audio_tracks)
+
+    esperadas = len(prev["audio_out"]) if (prev and a_src) else 0
+    if a_src:
+        add("Pistas de audio previstas", len(audio_tracks) >= esperadas,
+            f"{len(audio_tracks)} de {esperadas} previstas" + (" (simuladas)" if sim else ""),
+            "audio_expected")
+
+    s_src = [s for s in dref.get("streams", []) if s.get("codec_type") == "subtitle"]
+    s_out = [s for s in dout.get("streams", []) if s.get("codec_type") == "subtitle"]
+    if sim:
+        _sim_a, subs_tracks = _simulated_tracks(prev, dref)
+        # Comprueba contra las pistas REALES del original que existen tantos
+        # subtítulos como anuncia la simulación (no basta con que prev coincida
+        # consigo mismo: si al original le faltan, la prueba debe avisar).
+        disponibles = [(str((s.get("tags") or {}).get("language") or "").lower(),
+                        str(s.get("codec_name") or "").lower()) for s in s_src]
+        usados = 0
+        for t in subs_tracks:
+            if t.get("src") == "burn":
+                continue
+            for i, (lang, codec) in enumerate(disponibles):
+                if lang == t.get("lang") and (not t.get("codec") or codec == t.get("codec")):
+                    del disponibles[i]
+                    usados += 1
+                    break
+    else:
+        subs_tracks = [_track(s, s_src, "sub") for s in s_out]
+        for t in ((prev or {}).get("subs_out") or []):
+            if t.get("how") == "quemado":
+                subs_tracks.append({"lang": (t.get("lang") or "und").lower(),
+                                    "codec": (t.get("codec") or "?").lower(),
+                                    "forced": False, "src": "burn"})
+    quemado = any(t.get("src") == "burn" for t in subs_tracks)
+    if s_src or subs_tracks:
+        if prev is not None:
+            # Lo previsto con el perfil y los ajustes manda: si el perfil no
+            # conserva subtítulos (o un MP4 descarta los de imagen) no es un
+            # fallo que la salida no los traiga. Se compara el número de
+            # pistas copiadas, no solo «hay alguna».
+            copias = sum(1 for t in (prev.get("subs_out") or [])
+                         if t.get("how") != "quemado")
+            quema = any(t.get("how") == "quemado" for t in (prev.get("subs_out") or []))
+            if sim:
+                copiadas = sum(1 for t in subs_tracks if t.get("src") != "burn")
+                ok_subs = copiadas >= copias and usados >= copias and (not quema or quemado)
+                if copias or quema:
+                    det = f"{copias} pista(s) simuladas del original ({usados} disponibles)"
+                    if quema:
+                        det += " + 1 quemada"
+                else:
+                    det = "el perfil no conserva subtítulos"
+            else:
+                ok_subs = len(s_out) >= copias and (not quema or quemado)
+                if copias or quema:
+                    det = f"{len(s_out)} pista(s) en la salida vs {copias} previstas"
+                    if quema:
+                        det += " + 1 quemada"
+                else:
+                    det = "el perfil no conserva subtítulos"
+        else:
+            ok_subs = len(s_out) > 0 or quemado
+            det = f"{len(s_out)} pista(s) en la salida vs {len(s_src)} en el original"
+        add("Subtítulos", ok_subs, det, "subs", tracks=subs_tracks)
+    else:
+        add("Subtítulos", True, "el original no tenía subtítulos", "subs", tracks=[])
 
     ok_dec, detail = _decodes_clean(out)
     add("Decodifica sin errores", ok_dec, detail or "15 s decodificados limpios", "decode")
@@ -3073,7 +3282,8 @@ def verify_output(src, out, preset_full):
     if ok_ts is not None:
         add("Marcas de tiempo", ok_ts, det_ts, "timestamps")
 
-    src_size = os.path.getsize(src) if os.path.exists(src) else 0
+    src_size = (float(size_src) if size_src
+                else (os.path.getsize(src) if os.path.exists(src) else 0))
     out_size = os.path.getsize(out)
     if src_size:
         saved = (1 - out_size / src_size) * 100
@@ -3084,14 +3294,35 @@ def verify_output(src, out, preset_full):
     return checks
 
 
-def _ssim_ventana(src, out, w, h, fmt, inicio, duracion):
-    """SSIM de un tramo concreto, con los dos ficheros buscados igual."""
+def _ssim_ventana(src, out, w, h, fmt, inicio, duracion,
+                  out_w=None, out_h=None, src_off=0.0, out_off=0.0):
+    """SSIM de un tramo concreto, con los dos ficheros buscados igual.
+
+    `out_w`/`out_h` son las medidas reales de la salida. Si HandBrake recortó
+    las bandas negras (letterbox/pillarbox), la salida tiene menos alto o
+    ancho que el original: estirarla a `w`x`h` desalinea la imagen y hunde el
+    SSIM aunque el encode sea bueno. En ese caso se escala conservando el
+    aspecto y se centra sobre un lienzo del tamaño original. `src_off`/`out_off`
+    son los start_time de cada fichero, para que un desfase de inicio no
+    desplace la comparación más allá del primer fotograma.
+    """
+    out_w = int(out_w or w)
+    out_h = int(out_h or h)
+    busca_s = ["-ss", f"{0.0 if inicio <= 0 else inicio + src_off:.3f}",
+               "-t", f"{duracion:.3f}"]
+    busca_o = ["-ss", f"{0.0 if inicio <= 0 else inicio + out_off:.3f}",
+               "-t", f"{duracion:.3f}"]
+    if (out_w, out_h) == (w, h):
+        cadena_o = f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b]"
+    else:
+        cadena_o = (f"[1:v]scale={w}:{h}:force_original_aspect_ratio=decrease:"
+                    f"flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,"
+                    f"format={fmt}[b]")
     lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
-             f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b];[a][b]ssim")
-    busca = ["-ss", f"{inicio:.3f}", "-t", f"{duracion:.3f}"]
+             f"{cadena_o};[a][b]ssim")
     r = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-nostats", *busca, "-i", src,
-         *busca, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
+        ["ffmpeg", "-hide_banner", "-nostats", *busca_s, "-i", src,
+         *busca_o, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
         capture_output=True, text=True, timeout=3600,
     )
     m = re.findall(r"All:([\d.]+)", r.stderr or "")
@@ -3116,6 +3347,16 @@ def compute_ssim(src, out, seconds=60, ventanas=5):
         raise RuntimeError("el original no tiene pista de vídeo")
     w, h = v["width"], v["height"]
     fmt = "yuv420p10le" if "10" in str(v.get("pix_fmt") or "") else "yuv420p"
+    ov = _vstream(_probe(out)) or {}
+    out_w, out_h = int(ov.get("width") or w), int(ov.get("height") or h)
+    try:
+        src_off = float(v.get("start_time") or 0)
+    except (TypeError, ValueError):
+        src_off = 0.0
+    try:
+        out_off = float(ov.get("start_time") or 0)
+    except (TypeError, ValueError):
+        out_off = 0.0
     try:
         total = float((d.get("format") or {}).get("duration") or 0)
     except (TypeError, ValueError):
@@ -3130,7 +3371,9 @@ def compute_ssim(src, out, seconds=60, ventanas=5):
             centro = total * (i + 0.5) / n
             ini = min(max(0.0, centro - trozo / 2), total - trozo)
             tramos.append((ini, trozo))
-    valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur) for ini, dur in tramos]
+    valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur,
+                             out_w, out_h, src_off, out_off)
+               for ini, dur in tramos]
     return sum(valores) / len(valores)
 
 
@@ -3231,7 +3474,7 @@ def save_ssim(job_id, value, error=None):
         conn.commit()
     finally:
         conn.close()
-    if fila and (fila["kind"] or "") == "test":
+    if fila and (fila["kind"] or "") == "test" and not fila["tune_id"]:
         _rm_file(fila["test_src"])     # el trozo solo hacía falta para medir el SSIM
     # el aviso de fin ya enviado: se edita para que lleve la calidad al final
     if value is not None and not error and fila and fila["tg_msg_id"]:
@@ -3427,7 +3670,7 @@ def _pause_for_test(worker):
     conn = db.connect()
     try:
         rows = conn.execute(
-            "SELECT id FROM jobs WHERE status = 'running' AND COALESCE(worker, ?) = ?"
+            "SELECT id FROM jobs WHERE status = 'running' AND finish_rc IS NULL AND COALESCE(worker, ?) = ?"
             " AND COALESCE(kind, '') != 'test'"
             " AND COALESCE(pause_manual, 0) = 0 AND COALESCE(pause_auto, 0) = 0"
             " AND COALESCE(pause_test, 0) = 0", (LOCAL_WORKER, worker)).fetchall()
@@ -3442,10 +3685,19 @@ def _pause_for_test(worker):
 
 
 def _resume_test_pause(worker):
-    """Quita la pausa puesta para una prueba, sin pisar una pausa manual."""
+    """Quita la pausa puesta para una prueba, sin pisar una pausa manual.
+
+    Si en esa máquina queda otra prueba activa (los otros trozos de un afinado
+    o una prueba en cola) no se reanuda todavía: se reanudaría entre trozos.
+    """
     worker = worker or LOCAL_WORKER
     conn = db.connect()
     try:
+        activa = conn.execute(
+            "SELECT 1 FROM jobs WHERE kind = 'test' AND status IN ('queued', 'running')"
+            " AND COALESCE(worker, ?) = ? LIMIT 1", (LOCAL_WORKER, worker)).fetchone()
+        if activa:
+            return
         now = time.time()
         rows = [dict(r) for r in conn.execute(
             "SELECT id, pause_manual, pause_auto, pause_since, paused_sec FROM jobs"
@@ -3721,7 +3973,17 @@ def _build_cmd(job):
         raise ValueError(_T("la prueba no tiene su trozo de vídeo", "the test has no video clip"))
     origen = job["test_src"] if es_prueba else job["path"]
     if es_prueba:
-        out_base = _test_output_base(job["rel"], ext)
+        # En el afinado los tres trozos de una iteración se codifican a la vez
+        # en la misma máquina: sin un sufijo propio los tres escribirían en el
+        # mismo fichero y se lo borrarían al cerrar el primero.
+        sufijo = ""
+        if job.get("tune_id"):
+            sufijo = f" · iter{job.get('tune_iter') or 1}p{int(job.get('tune_part') or 0) + 1}"
+        elif job.get("id"):
+            # dos pruebas del mismo vídeo con perfiles distintos no deben
+            # compartir fichero: se pisarían y una mediría el tamaño de la otra
+            sufijo = f" · #{job['id']}"
+        out_base = _test_output_base(job["rel"], ext, sufijo)
         os.makedirs(_pruebas_root(), exist_ok=True)
     else:
         out_base = _unique_output(job["rel"], ext)
@@ -3734,7 +3996,15 @@ def _build_cmd(job):
         "--preset", job["preset"],
         "--no-markers",
     ]
+    if es_prueba:
+        # HandBrake decide el recorte automático mirando el trozo; dos trozos
+        # del mismo vídeo pueden salir con anchos distintos. Un píxel menos
+        # desalinea el SSIM y lo hunde aunque el encode sea bueno.
+        cmd += ["--crop", "0:0:0:0"]
     audio_args, note = _audio_plan(origen, job["preset_full"] or "")
+    if job.get("tune_q") is not None:
+        # afinado de perfil: el RF de esa iteración manda sobre el del perfil
+        cmd += ["-q", f"{float(job['tune_q']):g}"]
     cmd += audio_args
     cmd += _sub_args(job["preset_full"] or "")
     return cmd, out_base + ext, note
@@ -3903,8 +4173,11 @@ def _requeue_interrupted(conn, job, why, count=False):
                 message=_T(f"se interrumpió {veces} veces seguidas ({why}): revísalo",
                            f"interrupted {veces} times in a row ({why}): check it"))
         if (job.get("kind") or "") == "test":
-            _rm_file(job.get("test_src"))
+            if not job.get("tune_id"):
+                _rm_file(job.get("test_src"))
             _resume_test_pause(job.get("worker") or LOCAL_WORKER)
+            if job.get("tune_id"):
+                _tune_job_failed_async(job["id"])
         return False
     _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
             started=None, claimed_at=None, out_path=None, pid=None,
@@ -3982,6 +4255,63 @@ def _drop_outputs(out_base):
             pass
 
 
+def _test_source_share(conn, job):
+    """Bytes del original que corresponden a la duración codificada en la prueba."""
+    try:
+        full = job.get("path")
+        full_size = os.path.getsize(full) if full else 0
+        fila = conn.execute("SELECT duration FROM files WHERE path = ?", (full,)).fetchone()
+        full_dur = float(fila["duration"]) if fila and fila["duration"] else 0.0
+        if full_dur <= 0:
+            full_dur = float(_probe_duration(full) or 0)
+        clip_dur = float(job.get("duration") or 0)
+        if full_size and full_dur > 0 and clip_dur > 0:
+            return float(full_size) * clip_dur / full_dur
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _test_estimates(conn, job, size, fin):
+    """(tamaño, segundos) estimados del vídeo completo a partir de la prueba.
+
+    La prueba codifica un montaje de fragmentos de duración conocida (job.duration);
+    si el resultado ocupa `size` y tardó `fin - started`, el vídeo completo de
+    `files.duration` ocupará y tardará proporcionalmente lo mismo.
+    """
+    try:
+        clip_dur = float(job.get("duration") or 0)
+    except (TypeError, ValueError):
+        clip_dur = 0.0
+    src_dur = None
+    try:
+        fila = conn.execute("SELECT duration FROM files WHERE path = ?",
+                            (job.get("path"),)).fetchone()
+        if fila and fila["duration"]:
+            src_dur = float(fila["duration"])
+    except Exception:  # noqa: BLE001
+        src_dur = None
+    if not src_dur:
+        try:
+            src_dur = float(_probe_duration(job.get("path")) or 0) or None
+        except Exception:  # noqa: BLE001
+            src_dur = None
+    if not (clip_dur > 0 and src_dur and src_dur > 0 and size):
+        return None, None
+    factor = src_dur / clip_dur
+    est_size = int(round(float(size) * factor))
+    est_seconds = None
+    try:
+        fila = conn.execute("SELECT started, created FROM jobs WHERE id = ?",
+                            (job.get("id"),)).fetchone()
+        t0 = (fila["started"] or fila["created"]) if fila else job.get("started")
+        if t0 and fin and fin > t0:
+            est_seconds = round((float(fin) - float(t0)) * factor, 1)
+    except Exception:  # noqa: BLE001
+        est_seconds = None
+    return est_size, est_seconds
+
+
 def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt, pausado,
                finished=None):
     """Cierra un trabajo: éxito con verificación, cancelado, reencolado o error.
@@ -4017,8 +4347,12 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             except OSError:
                 size = None
             _fix_owner(final)
+            # El ahorro debe compararse con la parte proporcional del original,
+            # no con el trozo sin comprimir: si no, salta un «97 % menos» falso.
+            size_src = _test_source_share(conn, job)
             try:
-                checks = verify_output(src, final, job.get("preset_full") or "")
+                checks = verify_output(src, final, job.get("preset_full") or "",
+                                       size_src=size_src, tracks_ref=job["path"])
             except Exception as e:  # noqa: BLE001
                 checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
             ok = bool(checks) and all(c["ok"] for c in checks)
@@ -4030,9 +4364,12 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 ssim = compute_ssim(src, final)
             except Exception as e:  # noqa: BLE001
                 log_lines.append(f"SSIM: {type(e).__name__}: {e}"[:200])
-            _rm_file(src)                    # el trozo ya no hace falta
+            if not job.get("tune_id") or job.get("verify_tune"):
+                _rm_file(src)                # trozo o montaje ya no hacen falta
+            est_size, est_seconds = _test_estimates(conn, job, size, fin)
             _update(conn, job["id"], status="done", progress=100.0, finished=fin,
-                    out_path=final, out_size=size, eta=0, paused_sec=pausado,
+                    out_path=final, out_size=size, est_size=est_size,
+                    est_seconds=est_seconds, eta=0, paused_sec=pausado,
                     verify=json.dumps(checks, ensure_ascii=False),
                     verify_ok=1 if ok else 0,
                     ssim=ssim, ssim_at=time.time() if ssim is not None else None,
@@ -4048,13 +4385,19 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                                       ensure_ascii=False),
                     message=(_T("prueba sin salida", "test produced no output") + note)[:250],
                     log="\n".join(log_lines[-25:]))
-            _rm_file(src)
+            if not job.get("tune_id") or job.get("verify_tune"):
+                _rm_file(src)
         try:
             os.remove(_cancel_flag(job["id"]))
         except OSError:
             pass
         conn.close()
         _resume_test_pause(job.get("worker") or LOCAL_WORKER)
+        if job.get("tune_id"):
+            _tune_job_closed(job["id"])
+        elif job.get("verify_tune"):
+            _tune_verify_finish(job["id"])
+            _tune_cleanup(job["verify_tune"])
         return
     if rc == 0 and not canceled and job.get("kind") == "bench":
         # prueba de velocidad: solo interesa la muestra (velocidad y ratio),
@@ -4167,7 +4510,13 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
     if (job.get("kind") or "") == "test":
         _resume_test_pause(job.get("worker") or LOCAL_WORKER)
         if not (canceled and jf_interrupt):
-            _rm_file(job.get("test_src"))  # una prueba que falla o se cancela no deja el trozo
+            if job.get("tune_id"):
+                _tune_job_failed_async(job["id"])
+            elif job.get("verify_tune"):
+                _rm_file(job.get("test_src"))
+                _tune_verify_failed_async(job["id"])
+            else:
+                _rm_file(job.get("test_src"))  # una prueba que falla o se cancela no deja el trozo
     try:
         os.remove(_cancel_flag(job["id"]))
     except OSError:
@@ -4341,11 +4690,11 @@ def _rm_file(path):
             pass
 
 
-def _test_output_base(rel, ext):
+def _test_output_base(rel, ext, suffix=""):
     """Ruta (sin extensión) del vídeo de una prueba: OUTPUT_ROOT/pruebas."""
     root = _pruebas_root()
     stem = os.path.splitext(os.path.basename(rel or ""))[0] or "prueba"
-    base = os.path.join(root, f"{stem} - prueba")
+    base = os.path.join(root, f"{stem} - prueba{suffix}")
     if not _inside(OUTPUT_ROOT, base):
         raise ValueError(_T("ruta de salida fuera de la carpeta de convertidos",
                             "output path outside the output folder"))
@@ -4358,12 +4707,38 @@ def _test_output_base(rel, ext):
 
 
 def _cut_test_clip(src, at, seconds, ext):
-    """Corta un trozo del original (sin recodificar) y devuelve su ruta."""
+    """Corta un trozo del original sin pérdida y con marcas de tiempo a cero.
+
+    No se copia el flujo (-c copy): al buscar entre fotogramas clave el trozo
+    empezaba con retraso o con B-frames descuadrados y HandBrake descartaba
+    fotogramas al codificarlo. Eso desalineaba la comparación y el SSIM salía
+    igual de bajo aunque se bajara mucho el RF. Recodificar el trozo en
+    sin pérdida (libx264 qp 0) apenas cuesta unos segundos y lo deja limpio.
+
+    El trozo temporario va siempre en MKV: libx264 y FFV1 no caben en WebM
+    (ni en otros contenedores que no los admiten), y el nombre solo lo usa
+    HandBrake como fuente; la extensión final la decide el perfil.
+    """
     os.makedirs(_pruebas_root(), exist_ok=True)
-    clip = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}{ext}")
+    clip = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}.mkv")
+    try:
+        v = _vstream(_probe(src)) or {}
+    except Exception:  # noqa: BLE001
+        v = {}
+    pix = str(v.get("pix_fmt") or "yuv420p")
+    soportados = {"yuv420p", "yuv422p", "yuv444p", "yuv420p10le", "yuv422p10le",
+                  "yuv444p10le", "gray", "gray10le"}
+    if pix in soportados:
+        vargs = ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", pix]
+    else:
+        vargs = ["-c:v", "ffv1", "-level", "3", "-pix_fmt", pix]
+    # el audio se recodifica (no se copia): al copiarlo con -ss entran
+    # paquetes de antes del corte, que con make_zero retrasan el vídeo varios
+    # segundos y estiran el trozo más allá de los 10 s
     cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y",
            "-ss", f"{at:.3f}", "-i", src, "-t", f"{seconds:.3f}",
-           "-map", "0:v:0?", "-map", "0:a?", "-c", "copy", "-map_metadata", "0",
+           "-map", "0:v:0?", "-map", "0:a?", "-c:a", "aac", "-b:a", "192k"] + vargs + [
+           "-map_metadata", "0", "-map_chapters", "-1",
            "-avoid_negative_ts", "make_zero", clip]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
@@ -4383,12 +4758,102 @@ def _cut_test_clip(src, at, seconds, ext):
     return clip
 
 
-def start_test(paths, preset, worker=LOCAL_WORKER):
-    """Encola pruebas de conversión: un trozo de 30 s de la mitad de cada vídeo.
+def _test_fragments(dur):
+    """Elige los 3 fragmentos de 20 s repartidos por el vídeo (inicio, centro y final).
 
-    El trozo se corta ya (sin recodificar) en OUTPUT_ROOT/pruebas; el trabajo
-    que se encola es un HandBrake normal sobre ese trozo, con las mismas
-    comprobaciones que una conversión de verdad. No entra en la cola visible.
+    Devuelve (segundos_por_fragmento, [inicios...]). Si el vídeo dura menos de
+    60 s se reparte en tres trozos iguales sin solaparse.
+    """
+    dur = float(dur)
+    partes = TEST_PARTS
+    if dur <= TEST_SECONDS * partes:
+        largo = dur / partes
+        return largo, [i * largo for i in range(partes)]
+    largo = float(TEST_SECONDS)
+    inicios = []
+    for i in range(partes):
+        centro = (i + 0.5) * dur / partes
+        inicios.append(max(0.0, min(dur - largo, centro - largo / 2.0)))
+    return largo, inicios
+
+
+def _cut_test_montage(src, inicios, seconds, ext):
+    """Corta los trozos de una prueba y los une en un solo vídeo sin pérdida.
+
+    Se hace en un único ffmpeg con el filtro concat: unir los trozos ya
+    cortados con -c copy dejaba huecos de marcas de tiempo en las juntas
+    (HandBrake descartaba fotogramas y la salida quedaba desalineada, con un
+    SSIM falsamente bajo). Codificar el montaje con libx264 qp 0 mantiene la
+    calidad y deja un flujo constante.
+    """
+    os.makedirs(_pruebas_root(), exist_ok=True)
+    # Matroska admite tanto libx264 como FFV1; usar la extensión del original
+    # (WebM/MP4) hacía fallar la prueba con códecs que su contenedor no admite.
+    out = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}.mkv")
+    try:
+        info = _probe(src)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(_T("no se pudo leer el vídeo para la prueba: ",
+                            "could not read the video for the test: ") + str(e)[:160]) from e
+    v = _vstream(info) or {}
+    if not v:
+        raise ValueError(_T("el vídeo no tiene pista de vídeo", "the video has no video track"))
+    pix = str(v.get("pix_fmt") or "yuv420p")
+    soportados = {"yuv420p", "yuv422p", "yuv444p", "yuv420p10le", "yuv422p10le",
+                  "yuv444p10le", "gray", "gray10le"}
+    if pix in soportados:
+        vargs = ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", pix]
+    else:
+        vargs = ["-c:v", "ffv1", "-level", "3", "-pix_fmt", pix]
+    fps = str(v.get("avg_frame_rate") or "")
+    if not fps or fps.startswith("0/") or fps.endswith("/0"):
+        fps = str(v.get("r_frame_rate") or "")
+    if not fps or fps.startswith("0/") or fps.endswith("/0"):
+        fps = ""
+    hay_audio = any(st.get("codec_type") == "audio" for st in (info.get("streams") or []))
+    cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y"]
+    for at in inicios:
+        cmd += ["-ss", f"{float(at):.3f}", "-t", f"{float(seconds):.3f}", "-i", src]
+    n = len(inicios)
+    if hay_audio:
+        pares = "".join(f"[{i}:v:0][{i}:a:0]" for i in range(n))
+        fc = f"{pares}concat=n={n}:v=1:a=1[v][a]"
+        cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+                "-c:a", "aac", "-b:a", "192k"]
+    else:
+        pares = "".join(f"[{i}:v:0]" for i in range(n))
+        fc = f"{pares}concat=n={n}:v=1:a=0[v]"
+        cmd += ["-filter_complex", fc, "-map", "[v]"]
+    cmd += vargs
+    if fps:
+        cmd += ["-fps_mode", "cfr", "-r", fps]
+    cmd += ["-map_metadata", "-1", "-map_chapters", "-1", out]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except FileNotFoundError as e:
+        _rm_file(out)
+        raise ValueError(_T("falta ffmpeg para preparar la prueba",
+                            "ffmpeg is needed to prepare the test")) from e
+    except subprocess.TimeoutExpired as e:
+        _rm_file(out)
+        raise ValueError(_T("ffmpeg tardó demasiado en preparar la prueba",
+                            "ffmpeg took too long to prepare the test")) from e
+    if r.returncode != 0 or not os.path.isfile(out) or os.path.getsize(out) == 0:
+        _rm_file(out)
+        lineas = [ln.strip() for ln in (r.stderr or "").splitlines() if ln.strip()]
+        detalle = lineas[-1][:160] if lineas else f"código {r.returncode}"
+        raise ValueError(_T("no se pudo preparar la prueba: ",
+                            "could not prepare the test: ") + detalle)
+    return out
+
+
+def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=None):
+    """Encola pruebas de conversión: 3 fragmentos de 20 s repartidos por el vídeo.
+
+    Los trozos se cortan ya (sin recodificar) y se unen en OUTPUT_ROOT/pruebas;
+    el trabajo que se encola es un HandBrake normal sobre ese montaje, con las
+    mismas comprobaciones que una conversión de verdad. No entra en la cola
+    visible.
     """
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
@@ -4411,10 +4876,15 @@ def start_test(paths, preset, worker=LOCAL_WORKER):
             continue
         conn = db.connect()
         try:
-            dup = conn.execute(
-                "SELECT status FROM jobs WHERE path = ? AND kind = 'test'"
-                " AND status IN ('queued', 'running') AND preset_full = ?",
-                (p, preset)).fetchone()
+            # La prueba de validación del afinado no debe quedarse esperando a
+            # una prueba manual del mismo vídeo/perfil: forma parte del afinado.
+            if verify_tune:
+                dup = None
+            else:
+                dup = conn.execute(
+                    "SELECT status FROM jobs WHERE path = ? AND kind = 'test'"
+                    " AND status IN ('queued', 'running') AND preset_full = ?",
+                    (p, preset)).fetchone()
             fila = conn.execute("SELECT name, size, duration FROM files WHERE path = ?",
                                 (p,)).fetchone()
         finally:
@@ -4428,13 +4898,13 @@ def start_test(paths, preset, worker=LOCAL_WORKER):
         if not dur or dur <= 0:
             skipped.append({"path": p, "name": os.path.basename(p), "reason": "probe"})
             continue
-        trozo = min(float(TEST_SECONDS), float(dur))
-        at = max(0.0, (float(dur) - trozo) / 2.0)
+        trozo, inicios = _test_fragments(dur)
+        at = inicios[0]
         src_ext = os.path.splitext(p)[1].lower()
         if src_ext not in (".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".webm"):
             src_ext = ".mkv"
         try:
-            clip = _cut_test_clip(p, at, trozo, src_ext)
+            clip = _cut_test_montage(p, inicios, trozo, src_ext)
         except ValueError as e:
             skipped.append({"path": p, "name": os.path.basename(p), "reason": "cut",
                             "detail": str(e)})
@@ -4452,12 +4922,13 @@ def start_test(paths, preset, worker=LOCAL_WORKER):
             prio = (prio if prio is not None else 0) - 10   # la prueba pasa delante
             cur = conn.execute(
                 "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
-                " status, created, worker, priority, kind, test_src, test_at)"
-                " VALUES (?,?,?,?,?,?,?,'queued',?,?,?,'test',?,?)",
+                " status, created, worker, priority, kind, test_src, test_at,"
+                " verify_tune, tune_q)"
+                " VALUES (?,?,?,?,?,?,?,'queued',?,?,?,'test',?,?,?,?)",
                 (p, p[len(LIBRARY_ROOT) + 1:],
                  fila["name"] if fila else os.path.basename(p),
                  clip_size, clip_dur, leaf, preset, ahora, worker or LOCAL_WORKER,
-                 prio, clip, at))
+                 prio, clip, at, verify_tune, quality))
             created.append(cur.lastrowid)
             conn.commit()
         except Exception:
@@ -4472,25 +4943,72 @@ def start_test(paths, preset, worker=LOCAL_WORKER):
 
 
 _TEST_FIELDS = ("id, path, rel, name, preset, preset_full, status, progress, fps, eta,"
-                " message, out_path, out_size, created, started, finished, verify,"
-                " verify_ok, ssim, ssim_requested, worker, test_at, duration,"
+                " message, out_path, out_size, est_size, est_seconds, created, started,"
+                " finished, verify, verify_ok, ssim, ssim_requested, worker, test_at, duration,"
                 " cancel_requested")
 
 
 def list_tests(limit=50):
     """Pruebas de conversión para la pestaña Prueba (lo más nuevo arriba)."""
     conn = db.connect()
+    out = []
     try:
         rows = conn.execute(
             f"SELECT {_TEST_FIELDS} FROM jobs WHERE kind = 'test'"
+            " AND COALESCE(tune_id, 0) = 0"
             " ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 200)),)).fetchall()
+        for r in rows:
+            d = dict(r)
+            d["video"] = bool(output_file(d))
+            # El fichero manda: si se pisó por dos pruebas con la misma ruta,
+            # el tamaño guardado (48 B, por ejemplo) era el de otro fichero.
+            try:
+                if d["status"] == "done" and d.get("out_path") and os.path.exists(d["out_path"]):
+                    real = os.path.getsize(d["out_path"])
+                    if real != d.get("out_size"):
+                        d["out_size"] = real
+                        d["est_size"] = None
+                        d["est_seconds"] = None
+                        conn.execute("UPDATE jobs SET out_size = ?, est_size = NULL,"
+                                     " est_seconds = NULL WHERE id = ?", (real, d["id"]))
+                        conn.commit()
+            except OSError:
+                pass
+            if d["status"] == "done" and d.get("verify") and d.get("out_size"):
+                # Corrige pruebas antiguas que comparaban el ahorro con el trozo
+                # sin comprimir en vez de con la parte proporcional del original.
+                try:
+                    checks = json.loads(d["verify"])
+                except (TypeError, ValueError):
+                    checks = []
+                src_share = _test_source_share(conn, d)
+                if src_share and checks:
+                    cambiado = False
+                    for c in checks:
+                        if c.get("key") == "size" or c.get("label") == "Ahorro de espacio":
+                            saved = (1 - float(d["out_size"]) / src_share) * 100
+                            cuanto = (f"{saved:.0f}% menos" if saved >= 0
+                                      else f"{-saved:.0f}% más")
+                            c["detail"] = (f"{_fmt_bytes(src_share)} → "
+                                           f"{_fmt_bytes(d['out_size'])} ({cuanto})")
+                            c["ok"] = d["out_size"] <= src_share * 1.05
+                            cambiado = True
+                    if cambiado:
+                        d["verify"] = json.dumps(checks, ensure_ascii=False)
+                        conn.execute("UPDATE jobs SET verify = ? WHERE id = ?",
+                                     (d["verify"], d["id"]))
+                        conn.commit()
+            if (d["status"] == "done" and d.get("est_size") is None
+                    and d.get("out_size") and d.get("duration")):
+                es, et = _test_estimates(conn, d, d["out_size"], d.get("finished"))
+                if es or et:
+                    conn.execute("UPDATE jobs SET est_size = ?, est_seconds = ? WHERE id = ?",
+                                 (es, et, d["id"]))
+                    conn.commit()
+                    d["est_size"], d["est_seconds"] = es, et
+            out.append(d)
     finally:
         conn.close()
-    out = []
-    for r in rows:
-        d = dict(r)
-        d["video"] = bool(output_file(d))
-        out.append(d)
     return out
 
 
@@ -4503,7 +5021,7 @@ def delete_test(job_id):
     try:
         row = conn.execute("SELECT * FROM jobs WHERE id = ? AND kind = 'test'",
                            (job_id,)).fetchone()
-        if not row:
+        if not row or row["tune_id"]:
             return False, [], _T("no existe esa prueba", "no such test")
         job = dict(row)
         if job["status"] in ("queued", "running"):
@@ -4545,7 +5063,7 @@ def full_test(job_id):
                            (job_id,)).fetchone()
     finally:
         conn.close()
-    if not row:
+    if not row or row["tune_id"]:
         raise ValueError(_T("no existe esa prueba", "no such test"))
     job = dict(row)
     if job["status"] in ("queued", "running"):
@@ -4572,6 +5090,903 @@ def full_test(job_id):
     ok, _borrados, err = delete_test(job_id)
     return {"ok": True, "job_id": ids[0], "test_deleted": bool(ok),
             "warning": err if not ok else None}
+
+
+# ---------------------------------------------------------------- afinar perfil
+TUNE_OFFSETS = (0.10, 0.50, 0.80)   # tres fragmentos del vídeo
+TUNE_CLIP_SECONDS = 10
+TUNE_MAX_ITER = 12
+
+
+def _tune_num(v, name_es, name_en):
+    try:
+        x = float(str(v).replace(",", "."))
+    except (TypeError, ValueError):
+        raise ValueError(_T(f"{name_es} tiene que ser un número", f"{name_en} must be a number"))
+    if x != x or x in (float("inf"), float("-inf")):
+        raise ValueError(_T(f"{name_es} no es un número válido", f"{name_en} is not a valid number"))
+    return x
+
+
+def _tune_get(conn, tune_id):
+    row = conn.execute("SELECT * FROM tunes WHERE id = ?", (tune_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def _tune_fields(tune, with_parts=False):
+    """Fila de `tunes` lista para la API (historial y piezas actuales)."""
+    out = dict(tune)
+    out.pop("clips", None)
+    try:
+        out["history"] = json.loads(tune.get("history") or "[]")
+    except (TypeError, ValueError):
+        out["history"] = []
+    if with_parts:
+        conn = db.connect()
+        try:
+            parts = conn.execute(
+                "SELECT tune_part, status, ssim, message, progress, fps, eta FROM jobs"
+                " WHERE tune_id = ? AND tune_iter = ? ORDER BY tune_part",
+                (tune["id"], tune["iteration"])).fetchall()
+        finally:
+            conn.close()
+        out["parts"] = [dict(r) for r in parts]
+        if tune.get("verify_job"):
+            conn = db.connect()
+            try:
+                ver = conn.execute(
+                    "SELECT id, status, ssim, message, progress, fps, eta, tune_q"
+                    " FROM jobs WHERE id = ?", (tune["verify_job"],)).fetchone()
+            finally:
+                conn.close()
+            if ver:
+                out["verify"] = dict(ver)
+    return out
+
+
+def _tune_enqueue(conn, tune, quality, iteration):
+    """Encola los tres fragmentos de una iteración con el RF indicado."""
+    try:
+        clips = json.loads(tune.get("clips") or "[]")
+    except (TypeError, ValueError):
+        clips = []
+    prio = conn.execute(
+        "SELECT MIN(COALESCE(priority, id)) FROM jobs WHERE status = 'queued'"
+        " AND COALESCE(kind, '') != 'bench'").fetchone()[0]
+    prio = (prio if prio is not None else 0) - 20
+    ahora = time.time()
+    rel = tune["path"][len(LIBRARY_ROOT) + 1:] if tune["path"].startswith(LIBRARY_ROOT + os.sep) else tune["name"]
+    ids = []
+    for i, clip in enumerate(clips):
+        dur = clip.get("duration") or 0
+        size = 0
+        try:
+            size = os.path.getsize(clip.get("src") or "")
+        except OSError:
+            pass
+        cur = conn.execute(
+            "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
+            " status, created, worker, priority, kind, test_src, test_at,"
+            " tune_id, tune_q, tune_part, tune_iter)"
+            " VALUES (?,?,?,?,?,?,?,'queued',?,?,?,'test',?,?,?,?,?,?)",
+            (tune["path"], rel, tune["name"], size, dur, tune["preset_name"],
+             tune["preset_full"], ahora, tune["worker"] or LOCAL_WORKER, prio,
+             clip.get("src"), clip.get("at"), tune["id"], float(quality), i, iteration))
+        ids.append(cur.lastrowid)
+    return ids
+
+
+def _tune_fragments(dur):
+    """Elige los 3 trozos del afinado SIN solapar los de la prueba.
+
+    La prueba usa 3×20 s centrados en los tercios; el afinado usa 3×10 s en los
+    huecos libres (los tres más anchos), así ninguna escena se mide dos veces y
+    el afinado no puede «aprobar» un RF mirando las mismas imágenes que validan.
+    """
+    dur = float(dur)
+    largo = float(TUNE_CLIP_SECONDS)
+    partes = len(TUNE_OFFSETS)
+    test_largo, test_inicios = _test_fragments(dur)
+    ocupados = sorted((float(a), float(a) + float(test_largo)) for a in test_inicios)
+    huecos = []
+    prev = 0.0
+    for a, b in ocupados:
+        if a - prev >= largo + 2.0:
+            huecos.append((prev, a))
+        prev = max(prev, b)
+    if dur - prev >= largo + 2.0:
+        huecos.append((prev, dur))
+    huecos.sort(key=lambda g: g[1] - g[0], reverse=True)
+    if len(huecos) >= partes:
+        huecos = huecos[:partes]
+        inicios = [round(a + (b - a - largo) / 2.0, 3) for a, b in huecos]
+        return largo, sorted(inicios)
+    # Vídeo demasiado corto para seis trozos disjuntos: reparto en tercios.
+    if dur <= largo * partes:
+        trozo = dur / partes
+        return trozo, [i * trozo for i in range(partes)]
+    trozo = largo
+    return trozo, [max(0.0, min(dur * pct, dur - trozo)) for pct in TUNE_OFFSETS]
+
+
+def _tune_prepare(tune_id, src, ext, worker):
+    """Corta los trozos y encola la primera iteración fuera de la petición HTTP.
+
+    Así el botón de empezar afinado responde enseguida: la sesión ya existe y la
+    ventana se puede pintar mientras se preparan los fragmentos.
+    """
+    hechos = []
+    try:
+        dur = _probe_duration(src)
+        if not dur or dur <= 0:
+            conn = db.connect()
+            try:
+                fila = conn.execute("SELECT duration FROM files WHERE path = ?", (src,)).fetchone()
+            finally:
+                conn.close()
+            dur = fila["duration"] if fila else None
+        if not dur or dur <= 0:
+            raise ValueError(_T("no se pudo leer la duración del vídeo",
+                                "could not read the video duration"))
+        trozo, inicios = _tune_fragments(dur)
+        clips = []
+        for pct, at in zip(TUNE_OFFSETS, inicios):
+            clip = _cut_test_clip(src, at, trozo, ext)
+            hechos.append(clip)
+            dclip = _probe_duration(clip) or trozo
+            clips.append({"at": at, "src": clip, "duration": dclip, "pct": pct})
+        with _TUNE_LOCK:
+            conn = db.connect()
+            try:
+                tune = _tune_get(conn, tune_id)
+                if not tune or tune["status"] != "running":
+                    for f in hechos:
+                        _rm_file(f)
+                    return
+                cur = conn.execute(
+                    "UPDATE tunes SET clips = ?, message = NULL"
+                    " WHERE id = ? AND status = 'running'",
+                    (json.dumps(clips, ensure_ascii=False), tune_id))
+                if cur.rowcount == 0:
+                    for f in hechos:
+                        _rm_file(f)
+                    return
+                tune = _tune_get(conn, tune_id)
+                _tune_enqueue(conn, tune, float(tune["quality"]), int(tune["iteration"]))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+        if (worker or LOCAL_WORKER) == LOCAL_WORKER:
+            start_worker()
+    except Exception as e:  # noqa: BLE001
+        for f in hechos:
+            _rm_file(f)
+        if isinstance(e, ValueError):
+            msg = str(e)
+        else:
+            msg = _T("no se pudieron preparar los trozos del afinado: ",
+                     "could not prepare the tuning clips: ") + f"{type(e).__name__}: {e}"
+        _tune_fail(tune_id, msg[:400])
+    finally:
+        with _TUNE_LOCK:
+            _TUNE_PREPARING.discard(tune_id)
+
+
+def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005,
+               background=False):
+    """Crea una sesión de afinado y encola la primera iteración (3 trozos de 10 s)."""
+    presets = {p["full"]: p for p in load_presets()}
+    if preset not in presets:
+        raise ValueError(_T("perfil desconocido", "unknown profile"))
+    p = presets[preset]
+    if p.get("quality_type") not in (None, 2):
+        raise ValueError(_T("ese perfil usa bitrate, no RF/ICQ", "that profile uses bitrate, not RF/ICQ"))
+    q0 = p.get("quality")
+    if q0 is None:
+        raise ValueError(_T("ese perfil no tiene RF/ICQ que afinar", "that profile has no RF/ICQ to tune"))
+    q0 = float(q0)
+    qmin, qmax = p.get("quality_min"), p.get("quality_max")
+    target = _tune_num(target, "el SSIM objetivo", "the target SSIM")
+    margin = _tune_num(margin, "el margen", "the margin")
+    if not 0 < target < 1:
+        raise ValueError(_T("el SSIM objetivo tiene que estar entre 0 y 1", "the target SSIM must be between 0 and 1"))
+    if not 0 < margin <= 0.05:
+        raise ValueError(_T("el margen tiene que ser mayor que 0 y como mucho 0,05",
+                            "the margin must be greater than 0 and at most 0.05"))
+    problema = encoder_problem(worker or LOCAL_WORKER, preset)
+    if problema:
+        raise ValueError(problema)
+    src = library_path(path)
+    if not src or not os.path.isfile(src):
+        raise ValueError(_T("no encuentro ese vídeo en la biblioteca", "that video is not in the library"))
+    # Evitar sesiones duplicadas por pulsar varias veces: si ya hay un afinado
+    # en marcha para el mismo vídeo, perfil y máquina, se devuelve ese.
+    conn = db.connect()
+    try:
+        fila = conn.execute(
+            "SELECT id FROM tunes WHERE status IN ('running', 'queued')"
+            " AND path = ? AND preset_full = ? AND worker = ? ORDER BY id LIMIT 1",
+            (src, preset, worker or LOCAL_WORKER)).fetchone()
+        if fila:
+            return _tune_fields(_tune_get(conn, fila["id"]), with_parts=True)
+    finally:
+        conn.close()
+    ext = os.path.splitext(src)[1].lower()
+    if ext not in (".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".webm"):
+        ext = ".mkv"
+    if background:
+        conn = db.connect()
+        try:
+            cur = conn.execute(
+                "INSERT INTO tunes (preset_full, preset_name, path, name, worker, target, margin,"
+                " quality, iteration, status, history, clips, created, message)"
+                " VALUES (?,?,?,?,?,?,?,?,?, 'running', '[]', '[]', ?, ?)",
+                (preset, p["name"], src, os.path.basename(src), worker or LOCAL_WORKER,
+                 target, margin, q0, 1, time.time(),
+                 _T("preparando los fragmentos del afinado…",
+                    "preparing the tuning clips…")))
+            tune_id = cur.lastrowid
+            conn.commit()
+            with _TUNE_LOCK:
+                _TUNE_PREPARING.add(tune_id)
+        finally:
+            conn.close()
+        threading.Thread(target=_tune_prepare,
+                         args=(tune_id, src, ext, worker or LOCAL_WORKER),
+                         daemon=True, name="tune-prepare").start()
+        conn = db.connect()
+        try:
+            return _tune_fields(_tune_get(conn, tune_id), with_parts=True)
+        finally:
+            conn.close()
+    dur = _probe_duration(src)
+    if not dur or dur <= 0:
+        conn = db.connect()
+        try:
+            fila = conn.execute("SELECT duration FROM files WHERE path = ?", (src,)).fetchone()
+        finally:
+            conn.close()
+        dur = fila["duration"] if fila else None
+    if not dur or dur <= 0:
+        raise ValueError(_T("no se pudo leer la duración del vídeo",
+                            "could not read the video duration"))
+    clips, hechos = [], []
+    try:
+        # El afinado y la prueba usan fragmentos DISTINTOS a propósito: si se
+        # miden las mismas escenas, un RF que solo va bien en ellas pasa por
+        # bueno. La prueba (3×20 s en los tercios) es la validación independiente.
+        trozo, inicios = _tune_fragments(dur)
+        for i, (pct, at) in enumerate(zip(TUNE_OFFSETS, inicios)):
+            clip = _cut_test_clip(src, at, trozo, ext)
+            hechos.append(clip)
+            dclip = _probe_duration(clip) or trozo
+            clips.append({"at": at, "src": clip, "duration": dclip, "pct": pct})
+        conn = db.connect()
+        try:
+            cur = conn.execute(
+                "INSERT INTO tunes (preset_full, preset_name, path, name, worker, target, margin,"
+                " quality, iteration, status, history, clips, created)"
+                " VALUES (?,?,?,?,?,?,?,?,?, 'running', '[]', ?, ?)",
+                (preset, p["name"], src, os.path.basename(src), worker or LOCAL_WORKER,
+                 target, margin, q0, 1, json.dumps(clips, ensure_ascii=False), time.time()))
+            tune_id = cur.lastrowid
+            tune = _tune_get(conn, tune_id)
+            _tune_enqueue(conn, tune, q0, 1)
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        for f in hechos:
+            _rm_file(f)
+        raise
+    if (worker or LOCAL_WORKER) == LOCAL_WORKER:
+        start_worker()
+    conn = db.connect()
+    try:
+        return _tune_fields(_tune_get(conn, tune_id), with_parts=True)
+    finally:
+        conn.close()
+
+
+# Serializa las transiciones de estado de una sesión de afinado: el cierre de
+# un trozo (hilo de trabajo) y _tune_reconcile pueden coincidir y encolar dos
+# veces la misma iteración.
+_TUNE_LOCK = threading.RLock()
+# IDs de sesiones cuyo hilo de preparación sigue vivo en este proceso. Tras un
+# reinicio están vacíos: una sesión sin trozos ni trabajos ya no se va a preparar.
+_TUNE_PREPARING = set()
+
+
+def _tune_next(history, target, margin, qmin, qmax):
+    """Siguiente RF con saltos progresivos; None si ya no puede afinar más."""
+    if not history:
+        return None
+    last = history[-1]
+    q = float(last["quality"])
+    s = float(last["ssim"])
+    diff = s - target
+    # más RF = más compresión = menos SSIM. Si sobra SSIM se sube el RF.
+    paso = 2.0 if abs(diff) <= margin * 2 + 1e-9 else 5.0
+    cand = q + (paso if diff > 0 else -paso)
+    # si ya hay muestras a ambos lados del objetivo, acotar por bisección
+    arriba = [float(h["quality"]) for h in history if h["ssim"] > target]
+    abajo = [float(h["quality"]) for h in history if h["ssim"] <= target]
+    tried = {round(float(h["quality"]), 3) for h in history}
+    if arriba and abajo:
+        # arriba del objetivo suele ser un RF menor; abajo uno mayor. Se
+        # biseca en el intervalo MÁS ESTRECHO: si hay 30→alto, 35→alto y
+        # 37→bajo, el siguiente punto es 36, no 33,5 (ya probado y alejado).
+        lo, hi = max(arriba), min(abajo)
+        if lo > hi:
+            lo, hi = min(arriba), max(abajo)
+        cand = (lo + hi) / 2.0
+        if round(cand, 3) in tried:
+            return None
+        cand = round(cand, 1)
+        if round(cand, 3) in tried:
+            return None
+    else:
+        cand = round(cand, 1)
+    if qmin is not None:
+        cand = max(float(qmin), cand)
+    if qmax is not None:
+        cand = min(float(qmax), cand)
+    if round(cand, 3) in tried:
+        return None
+    return cand
+
+
+def _tune_finish(tune_id, quality, ssim, history, status, message, launch_test=True):
+    """Guarda el RF en el perfil y cierra la sesión (limpia los trozos)."""
+    with _TUNE_LOCK:
+        conn = db.connect()
+        try:
+            tune = _tune_get(conn, tune_id)
+        finally:
+            conn.close()
+        if not tune or tune["status"] != "running":
+            return
+        res_full = res_name = None
+        err = None
+        actual = None
+        try:
+            for p in load_presets():
+                if p["full"] == tune["preset_full"]:
+                    actual = p.get("quality")
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        if quality is not None and actual is not None and abs(float(actual) - float(quality)) < 1e-6:
+            # ya tenía ese RF: no hace falta tocar el perfil
+            res_full, res_name = tune["preset_full"], tune["preset_name"]
+        elif quality is not None:
+            try:
+                res, err = edit_preset(tune["preset_full"], quality=quality)
+                if res:
+                    res_full, res_name = res.get("full"), res.get("name")
+            except Exception as e:  # noqa: BLE001
+                err = f"{type(e).__name__}: {e}"[:160]
+        if err:
+            if not res_full:
+                status = "failed"
+            if not message:
+                message = _T("no se pudo guardar el RF en el perfil: ",
+                             "could not save the RF into the profile: ") + str(err)
+        conn = db.connect()
+        try:
+            # Solo cierra si sigue en marcha: una cancelación concurrente gana.
+            cur = conn.execute(
+                "UPDATE tunes SET status = ?, quality = ?, ssim = ?, result_full = ?, result_name = ?,"
+                " result_quality = ?, message = ?, history = ?, finished = ?"
+                " WHERE id = ? AND status = 'running'",
+                (status, quality, ssim, res_full, res_name, quality, (message or "")[:400],
+                 json.dumps(history, ensure_ascii=False), time.time(), tune_id))
+            conn.commit()
+            aplicado = cur.rowcount > 0
+        finally:
+            conn.close()
+        if not aplicado:
+            return
+    _tune_cleanup(tune_id)
+    # La prueba final se lanza en segundo plano: el cierre del trabajo no debe
+    # esperar al montaje de 60 s en lossless.
+    if res_full and launch_test:
+        def lanzar():
+            try:
+                creados, _skipped = start_test([tune["path"]], res_full,
+                                               worker=tune.get("worker") or LOCAL_WORKER)
+                if not creados:
+                    print(f"[tune {tune_id}] no se lanzó la prueba final (duplicada o no válida)", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[tune {tune_id}] no se pudo lanzar la prueba final: {type(e).__name__}: {e}",
+                      flush=True)
+        threading.Thread(target=lanzar, daemon=True, name=f"tune-test-{tune_id}").start()
+
+
+def _tune_start_verify(tune_id):
+    """Lanza la prueba independiente (3×20 s en otros puntos) para validar el RF."""
+    with _TUNE_LOCK:
+        conn = db.connect()
+        try:
+            tune = _tune_get(conn, tune_id)
+        finally:
+            conn.close()
+        if not tune or tune["status"] != "running" or tune.get("verify_job"):
+            return
+        try:
+            creados, skipped = start_test(
+                [tune["path"]], tune["preset_full"],
+                worker=tune.get("worker") or LOCAL_WORKER,
+                verify_tune=tune_id, quality=float(tune["quality"]))
+        except Exception as e:  # noqa: BLE001
+            _tune_fail(tune_id, _T("no se pudo lanzar la prueba independiente: ",
+                                   "could not launch the independent test: ")
+                       + f"{type(e).__name__}: {e}")
+            return
+        if not creados:
+            _tune_fail(tune_id, _T("no se pudo lanzar la prueba independiente: ",
+                                   "could not launch the independent test: ")
+                       + str(skipped)[:160])
+            return
+        jid = creados[0]
+        conn = db.connect()
+        try:
+            cur = conn.execute(
+                "UPDATE tunes SET verify_job = ?, message = ?"
+                " WHERE id = ? AND status = 'running' AND COALESCE(verify_job, 0) = 0",
+                (jid, _T("comprobando el RF con la prueba independiente…",
+                         "checking the RF with the independent test…"), tune_id))
+            conn.commit()
+            guardado = cur.rowcount > 0
+        finally:
+            conn.close()
+        if not guardado:
+            try:
+                cancel(jid)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _tune_verify_finish(job_id):
+    """La prueba independiente ha terminado: guarda el RF o sigue afinando."""
+    with _TUNE_LOCK:
+        conn = db.connect()
+        try:
+            job = conn.execute(
+                "SELECT verify_tune, status, ssim, tune_q FROM jobs WHERE id = ?",
+                (job_id,)).fetchone()
+            if not job or not job["verify_tune"]:
+                return
+            tid = job["verify_tune"]
+            tune = _tune_get(conn, tid)
+            if not tune or tune["status"] != "running":
+                return
+            if int(tune.get("verify_job") or 0) != int(job_id):
+                return
+            if job["status"] in ("queued", "running"):
+                return
+            if job["status"] != "done" or job["ssim"] is None:
+                conn.execute("UPDATE tunes SET verify_job = NULL WHERE id = ?", (tid,))
+                conn.commit()
+                conn.close()
+                _tune_fail(tid, _T("no se pudo medir el SSIM de la prueba independiente",
+                                   "could not measure the SSIM of the independent test"))
+                return
+            q = float(job["tune_q"] if job["tune_q"] is not None else tune["quality"])
+            s = round(float(job["ssim"]), 5)
+            try:
+                history = json.loads(tune.get("history") or "[]")
+            except (TypeError, ValueError):
+                history = []
+            # Sustituye la medición del afinado por la de la prueba independiente
+            # para el mismo RF: así la bisección no ve dos valores del mismo punto.
+            entrada = None
+            for h in reversed(history):
+                if abs(float(h.get("quality", -999)) - q) < 1e-6 and not h.get("verified"):
+                    entrada = h
+                    break
+            if entrada is not None:
+                entrada["tune_ssim"] = entrada.get("ssim")
+                entrada["ssim"] = s
+                entrada["verified"] = True
+            else:
+                history.append({"quality": q, "iteration": tune["iteration"],
+                                "ssim": s, "parts": [], "verified": True})
+            objetivo, margen = float(tune["target"]), float(tune["margin"])
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+        prec = None
+        try:
+            for p in load_presets():
+                if p["full"] == tune["preset_full"]:
+                    prec = p
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        qmin = prec.get("quality_min") if prec else None
+        qmax = prec.get("quality_max") if prec else None
+        if abs(s - objetivo) <= margen + 1e-9:
+            tune_ssim = (entrada or {}).get("tune_ssim")
+            if tune_ssim is None:
+                msg = _T(f"prueba independiente {s:.4f} dentro del objetivo "
+                         f"({objetivo:g} ± {margen:g})",
+                         f"independent test {s:.4f} within the target "
+                         f"({objetivo:g} ± {margen:g})")
+            else:
+                msg = _T(f"afinado {float(tune_ssim):.4f} (3×10 s); prueba independiente "
+                         f"{s:.4f} (3×20 s) dentro de {objetivo:g} ± {margen:g}",
+                         f"tuned {float(tune_ssim):.4f} (3×10 s); independent test "
+                         f"{s:.4f} (3×20 s) within {objetivo:g} ± {margen:g}")
+            conn = db.connect()
+            try:
+                conn.execute("UPDATE tunes SET verify_job = NULL, history = ? WHERE id = ?",
+                             (json.dumps(history, ensure_ascii=False), tid))
+                conn.commit()
+            finally:
+                conn.close()
+            _tune_finish(tid, q, s, history, "done", msg, launch_test=False)
+            return
+        it = int(tune["iteration"])
+        nxt = None if it >= TUNE_MAX_ITER else _tune_next(history, objetivo, margen, qmin, qmax)
+        if nxt is None:
+            msg = _T(f"la prueba independiente da {s:.4f}, fuera de {objetivo:g} ± {margen:g}; "
+                     f"no se cambia el RF del perfil",
+                     f"the independent test gives {s:.4f}, outside {objetivo:g} ± {margen:g}; "
+                     f"the profile RF is left unchanged")
+            conn = db.connect()
+            try:
+                conn.execute("UPDATE tunes SET verify_job = NULL, history = ? WHERE id = ?",
+                             (json.dumps(history, ensure_ascii=False), tid))
+                conn.commit()
+            finally:
+                conn.close()
+            _tune_finish(tid, None, s, history, "failed", msg, launch_test=False)
+            return
+        conn = db.connect()
+        try:
+            tune["iteration"] = it + 1
+            conn.execute(
+                "UPDATE tunes SET verify_job = NULL, history = ?, quality = ?, iteration = ?,"
+                " message = NULL WHERE id = ?",
+                (json.dumps(history, ensure_ascii=False), nxt, it + 1, tid))
+            _tune_enqueue(conn, tune, nxt, it + 1)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def _tune_verify_failed_async(job_id):
+    """Cierra una prueba de validación fallida/error fuera de la transacción."""
+    def run():
+        time.sleep(0.3)
+        try:
+            _tune_verify_finish(job_id)
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=run, daemon=True, name="tune-verify-finish").start()
+
+
+def _tune_fail(tune_id, message):
+    """Marca una sesión como fallida y cancela lo que quede en cola."""
+    conn = db.connect()
+    try:
+        tune = _tune_get(conn, tune_id)
+        if not tune or tune["status"] != "running":
+            # Si ya estaba cancelada o fallida, limpia los trozos que quedaran
+            # cuando el último trabajo en marcha cierre.
+            if tune:
+                _tune_cleanup(tune_id)
+            return
+        conn.execute("UPDATE tunes SET status = 'failed', message = ?, finished = ? WHERE id = ?",
+                     ((message or "")[:400], time.time(), tune_id))
+        conn.execute("UPDATE jobs SET status = 'canceled', finished = ?,"
+                     " message = 'afinado cancelado'"
+                     " WHERE (tune_id = ? OR verify_tune = ?) AND status = 'queued'",
+                     (time.time(), tune_id, tune_id))
+        conn.commit()
+    finally:
+        conn.close()
+    _tune_drop_verify_srcs(tune_id)
+    _tune_cleanup(tune_id)
+
+
+def _tune_drop_verify_srcs(tune_id):
+    """Borra los montajes de pruebas de validación que ya no se van a usar."""
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            "SELECT test_src FROM jobs WHERE verify_tune = ? AND status = 'canceled'"
+            " AND test_src IS NOT NULL", (tune_id,)).fetchall()
+    finally:
+        conn.close()
+    for r in rows:
+        _rm_file(r["test_src"])
+
+
+def _tune_cleanup(tune_id):
+    """Borra los trozos cuando ya no queda ningún trabajo de esa sesión activo."""
+    conn = db.connect()
+    try:
+        activos = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE tune_id = ? AND status IN ('queued', 'running')",
+            (tune_id,)).fetchone()[0]
+        if activos:
+            return
+        tune = _tune_get(conn, tune_id)
+        if not tune or tune["status"] == "running":
+            # mientras el afinado siga vivo (p. ej. verificando) los trozos
+            # todavía pueden hacer falta en la siguiente iteración
+            return
+        try:
+            clips = json.loads(tune.get("clips") or "[]")
+        except (TypeError, ValueError):
+            clips = []
+    finally:
+        conn.close()
+    for c in clips:
+        _rm_file(c.get("src"))
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE tunes SET clips = '[]' WHERE id = ?", (tune_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    try:
+        os.rmdir(_pruebas_root())
+    except OSError:
+        pass
+
+
+def _tune_advance(tune_id):
+    """Revisa una sesión: si la iteración ha terminado, decide o encola la siguiente."""
+    with _TUNE_LOCK:
+        return _tune_advance_locked(tune_id)
+
+
+def _tune_advance_locked(tune_id):
+    conn = db.connect()
+    try:
+        tune = _tune_get(conn, tune_id)
+        if not tune or tune["status"] != "running":
+            return
+        if tune.get("verify_job"):
+            # Hay una prueba independiente pendiente o terminada sin procesar.
+            jid = tune["verify_job"]
+            conn.close()
+            _tune_verify_finish(jid)
+            return
+        it = tune["iteration"]
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, status, ssim, message FROM jobs"
+            " WHERE tune_id = ? AND tune_iter = ? ORDER BY tune_part", (tune_id, it))]
+        try:
+            clips_actuales = json.loads(tune.get("clips") or "[]")
+        except (TypeError, ValueError):
+            clips_actuales = []
+        if not rows and not clips_actuales and tune_id not in _TUNE_PREPARING:
+            # Reinicio (o hilo de preparación muerto) entre insertar la sesión y
+            # encolar su primera iteración: no hay nada que vaya a avanzar.
+            conn.rollback()
+            conn.close()
+            _tune_fail(tune_id, _T(
+                "la preparación de los fragmentos se interrumpió; vuelve a intentarlo",
+                "clip preparation was interrupted; please try again"))
+            return
+        if any(r["status"] in ("error", "canceled") for r in rows):
+            conn.rollback()
+            conn.close()
+            _tune_fail(tune_id, _T("un fragmento falló o se canceló", "one clip failed or was cancelled"))
+            return
+        if len(rows) < len(TUNE_OFFSETS) or any(
+                r["status"] != "done" or r["ssim"] is None for r in rows):
+            return                                  # todavía faltan fragmentos
+        try:
+            history = json.loads(tune.get("history") or "[]")
+            clips = json.loads(tune.get("clips") or "[]")
+        except (TypeError, ValueError):
+            history, clips = [], []
+        mean = sum(float(r["ssim"]) for r in rows) / len(rows)
+        history.append({"quality": float(tune["quality"]), "iteration": it,
+                         "ssim": round(mean, 5),
+                         "parts": [round(float(r["ssim"]), 5) for r in rows]})
+        objetivo, margen = float(tune["target"]), float(tune["margin"])
+        prec = None
+        try:
+            for p in load_presets():
+                if p["full"] == tune["preset_full"]:
+                    prec = p
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        qmin = prec.get("quality_min") if prec else None
+        qmax = prec.get("quality_max") if prec else None
+        if abs(mean - objetivo) <= margen + 1e-9:
+            # No se guarda todavía: la prueba independiente (3×20 s en otros
+            # puntos) tiene que confirmar el RF antes de tocar el perfil.
+            conn.execute("UPDATE tunes SET history = ?, message = ? WHERE id = ?",
+                         (json.dumps(history, ensure_ascii=False),
+                          _T("comprobando el RF con la prueba independiente…",
+                             "checking the RF with the independent test…"), tune_id))
+            conn.commit()
+            conn.close()
+            _tune_start_verify(tune_id)
+            return
+        nxt = None if it >= TUNE_MAX_ITER else _tune_next(history, objetivo, margen, qmin, qmax)
+        if nxt is None:
+            best = min(history, key=lambda h: abs(float(h["ssim"]) - objetivo))
+            conn.execute("UPDATE tunes SET history = ? WHERE id = ?",
+                         (json.dumps(history, ensure_ascii=False), tune_id))
+            conn.commit()
+            conn.close()
+            msg = _T(
+                f"no se llegó a {objetivo:g} ± {margen:g}; se guarda el RF más cercano ({best['ssim']:.4f})",
+                f"could not reach {objetivo:g} ± {margen:g}; saving the closest RF ({best['ssim']:.4f})")
+            _tune_finish(tune_id, float(best["quality"]), float(best["ssim"]), history, "failed", msg)
+            return
+        tune["iteration"] = it + 1
+        conn.execute("UPDATE tunes SET history = ?, quality = ?, iteration = ? WHERE id = ?",
+                     (json.dumps(history, ensure_ascii=False), nxt, it + 1, tune_id))
+        _tune_enqueue(conn, tune, nxt, it + 1)
+        conn.commit()
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _tune_job_closed(job_id):
+    """Un fragmento de prueba de afinado ha terminado bien: borra su salida y avanza."""
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT tune_id, out_path, ssim, status FROM jobs WHERE id = ?",
+                           (job_id,)).fetchone()
+        if row:
+            if row["out_path"]:
+                _rm_file(row["out_path"])
+            conn.execute("UPDATE jobs SET out_path = NULL WHERE id = ?", (job_id,))
+            conn.commit()
+    finally:
+        conn.close()
+    if row and row["tune_id"]:
+        if row["status"] != "done" or row["ssim"] is None:
+            _tune_fail(row["tune_id"], _T("no se pudo medir el SSIM de un fragmento",
+                                          "could not measure the SSIM of a clip"))
+            return
+        try:
+            _tune_advance(row["tune_id"])
+        except Exception as e:  # noqa: BLE001
+            _tune_fail(row["tune_id"], f"{type(e).__name__}: {e}")
+        _tune_cleanup(row["tune_id"])
+
+
+def _tune_job_failed_async(job_id):
+    """La escritura de jobs puede estar en una transacción: ciérralo en otro hilo."""
+    def run():
+        time.sleep(0.3)
+        try:
+            conn = db.connect()
+            try:
+                row = conn.execute("SELECT tune_id FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            finally:
+                conn.close()
+            if row and row["tune_id"]:
+                _tune_fail(row["tune_id"], _T("un fragmento de la prueba falló", "a test clip failed"))
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=run, daemon=True, name="tune-fail").start()
+
+
+def _tune_reconcile():
+    """Recupera sesiones a medias (p. ej. tras reiniciar la app)."""
+    try:
+        conn = db.connect()
+        try:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT id FROM tunes WHERE status = 'running'")]
+        finally:
+            conn.close()
+        for r in rows:
+            _tune_advance(r["id"])
+        # limpiar trozos de sesiones terminadas que aún los tengan
+        conn = db.connect()
+        try:
+            cerradas = [r["id"] for r in conn.execute(
+                "SELECT t.id FROM tunes t WHERE t.status != 'running' AND t.clips IS NOT NULL"
+                " AND t.clips != '[]'"
+                " AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.tune_id = t.id"
+                "   AND j.status IN ('queued', 'running')) LIMIT 20")]
+        finally:
+            conn.close()
+        for tid in cerradas:
+            _tune_cleanup(tid)
+        _resume_stale_test_pause()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def list_tunes(limit=20):
+    """Sesiones de afinado, la más nueva arriba; si hay una en marcha, con sus piezas."""
+    conn = db.connect()
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM tunes ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 100)),))]
+    finally:
+        conn.close()
+    return [_tune_fields(r, with_parts=(r["status"] == "running")) for r in rows]
+
+
+def cancel_tune(tune_id):
+    """Cancela una sesión en marcha y lo que tenga en cola."""
+    with _TUNE_LOCK:
+        conn = db.connect()
+        try:
+            tune = _tune_get(conn, tune_id)
+            if not tune:
+                return False, _T("no existe esa sesión de afinado", "no such tuning session")
+            if tune["status"] != "running":
+                return False, _T("esa sesión ya ha terminado", "that session has already finished")
+            cur = conn.execute(
+                "UPDATE tunes SET status = 'canceled', finished = ?, message = ?"
+                " WHERE id = ? AND status = 'running'",
+                (time.time(), _T("cancelado por el usuario", "cancelled by the user"), tune_id))
+            if cur.rowcount == 0:
+                conn.rollback()
+                return False, _T("esa sesión ya ha terminado", "that session has already finished")
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM jobs WHERE (tune_id = ? OR verify_tune = ?)"
+                " AND status IN ('queued', 'running')", (tune_id, tune_id))]
+            conn.execute("UPDATE jobs SET status = 'canceled', finished = ?,"
+                         " message = 'afinado cancelado'"
+                         " WHERE (tune_id = ? OR verify_tune = ?) AND status = 'queued'",
+                         (time.time(), tune_id, tune_id))
+            conn.commit()
+        finally:
+            conn.close()
+    for jid in ids:
+        try:
+            cancel(jid)   # el que esté en marcha (HandBrake) se para en la siguiente vuelta
+        except Exception:  # noqa: BLE001
+            pass
+    _tune_drop_verify_srcs(tune_id)
+    _tune_cleanup(tune_id)
+    _resume_stale_test_pause(tune.get("worker") or LOCAL_WORKER)
+    return True, None
+
+
+def _resume_stale_test_pause(worker=None):
+    """Quita una pausa por prueba si ya no queda ninguna prueba activa.
+
+    Si una sesión de afinado se cancela o la app se reinicia a mitad, un
+    trabajo puede quedarse con pause_test=1 esperando una prueba que ya no
+    existe; se reanuda aquí.
+    """
+    conn = db.connect()
+    try:
+        if worker:
+            workers = [worker]
+        else:
+            workers = [r[0] for r in conn.execute(
+                "SELECT DISTINCT COALESCE(worker, 'local') FROM jobs"
+                " WHERE status = 'running' AND COALESCE(pause_test, 0) = 1")]
+        for w in workers:
+            activa = conn.execute(
+                "SELECT 1 FROM jobs WHERE kind = 'test' AND status IN ('queued', 'running')"
+                " AND COALESCE(worker, 'local') = ? LIMIT 1", (w,)).fetchone()
+            if not activa:
+                _resume_test_pause(w)
+    finally:
+        conn.close()
+
 
 
 # ---------------------------------------------------------------- api helpers
@@ -5343,6 +6758,26 @@ def output_file(job):
     return real if os.path.isfile(real) else None
 
 
+def playable_file(job):
+    """Fichero que se puede reproducir de un trabajo terminado.
+
+    Si ya se sustituyó el original, la conversión vive en la biblioteca; si no,
+    en la carpeta de salida. Solo se devuelven rutas dentro de la biblioteca o
+    de la salida.
+    """
+    out = (job.get("out_path") or "").strip()
+    if job.get("replaced") and out:
+        src = (job.get("path") or "").strip()
+        if src:
+            same_ext = os.path.splitext(src)[1].lower() == os.path.splitext(out)[1].lower()
+            dest = src if same_ext else os.path.splitext(src)[0] + os.path.splitext(out)[1]
+            real = os.path.realpath(dest)
+            root = os.path.realpath(LIBRARY_ROOT)
+            if real.startswith(root + os.sep) and os.path.isfile(real):
+                return real
+    return output_file(job)
+
+
 def _remove_output(job):
     """Borra la conversión descartada. Devuelve (ruta borrada, error)."""
     f = output_file(job)
@@ -5421,7 +6856,7 @@ def delete(job_id, keep_output=False):
         f, ferr = (None, None) if keep_output else _remove_output(job)
         if ferr:
             return False, None, ferr
-        if (job.get("kind") or "") == "test":
+        if (job.get("kind") or "") == "test" and not job.get("tune_id"):
             clip = job.get("test_src")
             if clip and os.path.exists(clip):
                 try:
@@ -6487,8 +7922,9 @@ def encoder_problem(worker, preset_full):
     tiene = machine_encoders(worker)
     if not enc or tiene is None or enc in tiene:
         return None
-    quien = worker if (worker or LOCAL_WORKER) != LOCAL_WORKER else _T("este servidor", "this server")
-    otras = [m if m != LOCAL_WORKER else _T("este servidor", "this server") for m in machines_with(enc)]
+    nombre = _server_name()
+    quien = worker if (worker or LOCAL_WORKER) != LOCAL_WORKER else nombre
+    otras = [m if m != LOCAL_WORKER else nombre for m in machines_with(enc)]
     donde = (_T(f"; lo tienen: {', '.join(otras)}", f"; available on: {', '.join(otras)}") if otras
              else _T("; ninguna máquina lo tiene", "; no machine has it"))
     return _T(f"{quien} no tiene el codificador {enc}{donde}",
@@ -6563,7 +7999,7 @@ def workers_status():
         cur.setdefault(w, {"id": r["id"], "name": r["name"], "progress": r["progress"]})
     conn.close()
     raw_slots = cfg.get("worker_slots") or ""
-    out = [{"name": LOCAL_WORKER, "label": "Esta máquina", "host": "",
+    out = [{"name": LOCAL_WORKER, "label": _server_name(capital=True), "host": "",
             "online": True, "current": cur.get(LOCAL_WORKER),
             "running": n_running.get(LOCAL_WORKER, 0),
             "slots": worker_slots(LOCAL_WORKER, raw_slots), "slots_cap": SLOTS_MAX,

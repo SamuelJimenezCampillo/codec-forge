@@ -15,6 +15,7 @@ KEY = "settings"
 
 DEFAULTS = {
     # interfaz
+    "server_name": "",                 # nombre de esta máquina en la web (vacío = "este servidor")
     "lang": "",                        # es | en | vacío = el del navegador
     # audio
     "audio_langs": "",                 # "spa,eng" (orden de preferencia); vacío = las del perfil
@@ -55,6 +56,9 @@ DEFAULTS = {
     # sustituir el original solo al terminar, si pasan las comprobaciones y el SSIM
     "auto_replace": False,
     "auto_replace_ssim": 0.98,
+    # valores por defecto del formulario de afinado
+    "tune_target": 0.98,
+    "tune_margin": 0.005,
     # Jellyfin (pausa si está transcodificando)
     "jellyfin_url": os.environ.get("JELLYFIN_URL", ""),
     "jellyfin_key": os.environ.get("JELLYFIN_API_KEY", ""),
@@ -167,11 +171,16 @@ def _clean(values, notes=None):
                      f"“{val}” is not a valid number: the previous value is kept")
                 continue
             # ssim_min va de 0 a 1; un precio de la luz tiene otro techo
-            techo = 2.0 if key == "price_kwh" else 1.0
-            bien = min(techo, max(0.0, num))
+            if key == "tune_target":
+                lo, hi = 0.5, 1.0
+            elif key == "tune_margin":
+                lo, hi = 0.001, 0.05
+            else:
+                lo, hi = 0.0, (2.0 if key == "price_kwh" else 1.0)
+            bien = min(hi, max(lo, num))
             if bien != num:
-                nota(key, f"{num:g} está fuera de rango (0 a {techo:g}): se guarda {bien:g}",
-                     f"{num:g} is out of range (0 to {techo:g}): saved as {bien:g}")
+                nota(key, f"{num:g} está fuera de rango ({lo:g} a {hi:g}): se guarda {bien:g}",
+                     f"{num:g} is out of range ({lo:g} to {hi:g}): saved as {bien:g}")
             out[key] = bien
         elif isinstance(default, int):
             try:
@@ -212,6 +221,10 @@ def _clean(values, notes=None):
                     out[key] = "\n".join(buenas)
                 # si no queda ninguna URL válida, se queda lo anterior
                 continue
+            if key == "server_name":
+                # un nombre corto para la interfaz: sin saltos ni triples espacios
+                val = re.sub(r"\s+", " ", str(val)).strip()[:40]
+                val = val.replace("<", "").replace(">", "")
             if key == "public_url":
                 val = str(val).strip().rstrip("/")
                 if val and not val.lower().startswith(("http://", "https://")):

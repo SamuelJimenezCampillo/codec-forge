@@ -115,6 +115,9 @@ th.sortable{cursor:pointer}
 th.sortable:hover{color:var(--txt)}
 th.num{text-align:right}
 th.sorted{color:var(--accent)}
+th.sorted::after{content:" ▲";font-size:.8em;opacity:.9}
+th.sorted.desc::after{content:" ▼"}
+th.sorted.desc{color:var(--accent)}
 tbody tr{border-bottom:1px solid #182230;cursor:pointer}
 tbody tr:hover{background:var(--panel)}
 td{padding:8px 10px;vertical-align:middle}
@@ -233,6 +236,12 @@ tbody tr.sel{background:#12283f}
 .chkrow.bad .cico{color:var(--other)}
 .chkrow .clabel{min-width:150px;font-weight:600}
 .chkrow small{color:var(--dim)}
+.chkrow small .cktrks{display:block;margin-top:3px}
+.chkrow small .ckt{display:block;padding:1px 0;white-space:normal}
+.chkrow small .ckts{padding:0 5px;border-radius:8px;font-size:11px;border:1px solid var(--line);white-space:nowrap}
+.chkrow small .ckts.orig{color:var(--h265);border-color:color-mix(in srgb,var(--h265) 45%,transparent)}
+.chkrow small .ckts.conv{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+.chkrow small .ckts.burn{color:var(--other);border-color:color-mix(in srgb,var(--other) 45%,transparent)}
 
 /* ---------- pendientes / pausa ---------- */
 .pausebar{background:#2e2410;border:1px solid #5c481a;color:#fcd34d;border-radius:10px;
@@ -335,6 +344,10 @@ body.browsing #folders .folder{cursor:progress}
 .plitem .btn{margin-left:auto}
 /* Duplicar / Editar / Borrar juntos y pegados a la derecha, alineados entre filas */
 .plitem > span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plitem .pldrag{flex:none;color:var(--dim);cursor:grab;user-select:none}
+.plitem.dragging{opacity:.45}
+.plitem.dropzone{border-top:2px solid var(--accent)}
+.plitem .plname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .plitem .plactions{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;
   flex:none;margin-left:auto}
 .plitem .plactions .btn{margin-left:0;white-space:nowrap}
@@ -532,3 +545,31 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 #view-tests .testcard .btn[data-tact="full"]{background:#34d399;color:#071018}
 #view-tests .testcard .btn[data-tact="cancel"]{background:#eab308;color:#1b1404}
 #view-tests .testcard .btn[data-tact="del"]{background:#f87171;color:#071018}
+
+/* ---------- afinar perfil ---------- */
+.btn.tune{background:#8957e5;color:#fff;border-color:#8957e5}
+.pltune{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0 0 8px 0;display:flex;flex-direction:column;gap:8px}
+.pltunehead{font-weight:600}
+.pltunerow{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.pltunerow label{display:flex;gap:6px;align-items:center;white-space:nowrap}
+.pltunerow label.grow{flex:1;min-width:260px}
+.pltunerow input,.pltunerow select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+.pltunerow input[type=number]{width:84px}
+.pltunerow label.grow input{flex:1;min-width:160px}
+.tuneresults{display:flex;flex-direction:column;gap:2px;max-height:170px;overflow-y:auto}
+.tuneresult{text-align:left;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;cursor:pointer;font-size:12px}
+.tuneresult:hover{border-color:var(--accent)}
+.tunebox{margin:0 0 8px 0}
+.tunebox .tunebox{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;display:flex;flex-direction:column;gap:4px}
+.tunehead{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tuneparts,.tunehistory{display:flex;gap:6px;flex-wrap:wrap}
+.tunepart,.tunehist{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:1px 8px}
+.tunepart.ok,.tunehist.ok{border-color:var(--h265);color:var(--h265)}
+.tunepart.run{border-color:var(--acc,#3b82f6);color:var(--acc,#3b82f6)}
+.tunepart.bad{border-color:#f85149;color:#f85149}
+.tuneprog{display:flex;flex-direction:column;gap:4px}
+.tunesaved{font-size:13px}
+
+/* reproductor de un trabajo terminado */
+.videobox{width:min(1000px,100%)}
+.jobvideo{display:block;width:100%;max-height:75vh;margin-top:8px;background:#000;border-radius:8px}

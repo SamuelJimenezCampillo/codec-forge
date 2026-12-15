@@ -148,7 +148,7 @@
   <div class="queuehead">
     <div>
       <h2 data-i18n="tests.title">Prueba de conversión</h2>
-      <p class="dim" data-i18n="tests.subtitle">Convierte un trozo de 30 s de la mitad del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.</p>
+      <p class="dim" data-i18n="tests.subtitle">Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.</p>
     </div>
   </div>
   <div id="tests" class="tests"></div>
@@ -180,7 +180,7 @@
   <button id="convert" class="btn" data-i18n="lib.convert">Convertir</button>
   <button id="testconv" class="btn ghost" data-i18n="lib.test"
           data-i18n-title="lib.test.title"
-          title="Convierte un trozo de 30 s de la mitad del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.">Probar conversión</button>
+          title="Convierte tres fragmentos de 20 s de distintas partes del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.">Probar conversión</button>
   <button id="clearsel" class="btn ghost" data-i18n="lib.clear">Limpiar</button>
 </div>
 
@@ -189,6 +189,17 @@
   <span id="lastscan"></span>
   <span id="appversion" class="dim" title="Codec Forge">v__VERSION__</span>
 </footer>
+
+<div class="modal" id="videomodal" hidden>
+  <div class="modalbox videobox">
+    <div class="modalhead">
+      <b id="videotitle"></b>
+      <button class="btn tiny ghost" id="videoclose">✕</button>
+    </div>
+    <video id="jobvideo" class="jobvideo" controls playsinline preload="metadata"></video>
+    <div class="dim small" id="videopath"></div>
+  </div>
+</div>
 
 <div class="modal" id="presetsmodal" hidden>
   <div class="modalbox">
@@ -208,6 +219,7 @@
       <span data-i18n="presets.drop">Arrastra aquí el presets.json exportado de HandBrake</span><br>
       <small class="dim" data-i18n="presets.dropHint">o pulsa "Importar presets.json…". También vale soltarlo en cualquier sitio de la app.</small>
     </div>
+    <div class="tunebox" id="tunebox"></div>
     <div class="presetslist" id="presetslist"></div>
   </div>
 </div>

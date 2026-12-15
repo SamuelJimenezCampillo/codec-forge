@@ -624,6 +624,16 @@ def presets_edit(body: PresetEdit):
     return res
 
 
+class PresetOrder(BaseModel):
+    order: list[str] = []
+
+
+@app.post("/api/presets/order")
+def presets_order(body: PresetOrder):
+    """Guarda el orden de la lista de perfiles elegido en la web."""
+    return {"order": jobs.set_preset_order(body.order)}
+
+
 class PresetDelete(BaseModel):
     full: str = ""
 
@@ -719,9 +729,47 @@ class TestRequest(BaseModel):
     worker: str = jobs.LOCAL_WORKER
 
 
+class TuneRequest(BaseModel):
+    preset: str
+    path: str
+    worker: str = "local"
+    target: float | None = None
+    margin: float | None = None
+
+
+@app.post("/api/tunes")
+def tune_create(req: TuneRequest):
+    """Afinar un perfil: busca el RF que da el SSIM objetivo (± margen)."""
+    try:
+        cfg = settings.get_all()
+        target = req.target
+        margin = req.margin
+        if target is None:
+            target = float(cfg.get("tune_target", 0.98))
+        if margin is None:
+            margin = float(cfg.get("tune_margin", 0.005))
+        return {"tune": jobs.start_tune(req.preset, req.path, req.worker,
+                                        target, margin, background=True)}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.get("/api/tunes")
+def tune_list(limit: int = 20):
+    return {"tunes": jobs.list_tunes(limit)}
+
+
+@app.delete("/api/tunes/{tune_id}")
+def tune_cancel(tune_id: int):
+    ok, err = jobs.cancel_tune(tune_id)
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": ok}
+
+
 @app.post("/api/tests")
 def test_create(req: TestRequest):
-    """Pruebas de conversión: un trozo de 30 s de la mitad de cada vídeo."""
+    """Pruebas de conversión: tres fragmentos de 20 s repartidos por cada vídeo."""
     if not req.paths:
         raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
     try:
@@ -761,12 +809,28 @@ _VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-mat
 def test_video(test_id: int):
     """Vídeo de una prueba, para el reproductor de la web (admite Range)."""
     job = jobs.get_job(test_id)
-    if not job or (job.get("kind") or "") != "test":
+    if not job or (job.get("kind") or "") != "test" or job.get("tune_id"):
         raise HTTPException(404, jobs._T("no existe esa prueba", "no such test"))
     f = jobs.output_file(job)
     if not f:
         raise HTTPException(404, jobs._T("el vídeo de la prueba ya no está",
                                          "the test video is gone"))
+    ext = os.path.splitext(f)[1].lower()
+    return FileResponse(f, media_type=_VIDEO_TYPES.get(ext, "video/x-matroska"),
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/jobs/{job_id}/video")
+def job_video(job_id: int):
+    """Vídeo de un trabajo terminado, para ver el resultado (admite Range)."""
+    job = jobs.get_job(job_id)
+    if not job or (job.get("kind") or "") == "test" or job.get("status") != "done":
+        raise HTTPException(404, jobs._T("no existe ese trabajo terminado",
+                                        "no such finished job"))
+    f = jobs.playable_file(job)
+    if not f:
+        raise HTTPException(404, jobs._T("el vídeo convertido ya no está",
+                                        "the converted video is gone"))
     ext = os.path.splitext(f)[1].lower()
     return FileResponse(f, media_type=_VIDEO_TYPES.get(ext, "video/x-matroska"),
                         headers={"Cache-Control": "no-store"})

@@ -78,9 +78,9 @@ const I18N = {
     "queue.empty": "No hay conversiones en la cola.",
     "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
     "lib.test": "Probar conversión",
-    "lib.test.title": "Convierte un trozo de 30 s de la mitad del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
+    "lib.test.title": "Convierte tres fragmentos de 20 s de distintas partes del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
     "tests.title": "Prueba de conversión",
-    "tests.subtitle": "Convierte un trozo de 30 s de la mitad del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
+    "tests.subtitle": "Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
     "tests.empty": "No hay pruebas.",
     "settings.title": "Ajustes",
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
@@ -93,7 +93,7 @@ const I18N = {
     "presets.dropHint": "o pulsa \"Importar presets.json…\". También vale soltarlo en cualquier sitio de la app.",
     "close": "Cerrar",
     "chk.file": "Fichero generado", "chk.probe": "ffprobe", "chk.vstream": "Pista de vídeo",
-    "chk.codec": "Codec esperado", "chk.duration": "Duración", "chk.audio": "Audio", "chk.audio_expected": "Pistas de audio previstas",
+    "chk.codec": "Codec esperado", "chk.duration": "Duración", "chk.audio": "Audio", "chk.audio_expected": "Pistas de audio previstas", "chk.subs": "Subtítulos",
     "chk.decode": "Decodifica sin errores", "chk.timestamps": "Marcas de tiempo", "chk.size": "Ahorro de espacio",
   },
   en: {
@@ -117,9 +117,9 @@ const I18N = {
     "queue.empty": "The queue is empty.",
     "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
     "lib.test": "Try conversion",
-    "lib.test.title": "Converts a 30 s chunk from the middle of the video and checks it like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
+    "lib.test.title": "Converts three 20 s clips from different parts of the video and checks them like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
     "tests.title": "Conversion test",
-    "tests.subtitle": "Converts a 30 s chunk from the middle of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
+    "tests.subtitle": "Converts three 20 s clips from different parts of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
     "tests.empty": "No tests yet.",
     "settings.title": "Settings",
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
@@ -132,7 +132,7 @@ const I18N = {
     "presets.dropHint": "or press \"Import presets.json…\". You can also drop it anywhere in the app.",
     "close": "Close",
     "chk.file": "Output file", "chk.probe": "ffprobe", "chk.vstream": "Video track",
-    "chk.codec": "Expected codec", "chk.duration": "Duration", "chk.audio": "Audio", "chk.audio_expected": "Expected audio tracks",
+    "chk.codec": "Expected codec", "chk.duration": "Duration", "chk.audio": "Audio", "chk.audio_expected": "Expected audio tracks", "chk.subs": "Subtitles",
     "chk.decode": "Decodes cleanly", "chk.timestamps": "Timestamps", "chk.size": "Space saved",
   },
 };
@@ -457,7 +457,14 @@ function renderFooter(d) {
     ? L("Último escaneo: ", "Last scan: ") + fmtDate(d.last_scan)
     : L("Sin escaneo todavía", "Not scanned yet");
   $("#export").href = "/api/export?" + params({ offset: 0, limit: 0 });
-  $$("#table thead th").forEach((th) => th.classList.toggle("sorted", th.dataset.sort === state.sort));
+  $$("#table thead th").forEach((th) => {
+    const on = th.dataset.sort === state.sort;
+    th.classList.toggle("sorted", on);
+    th.classList.toggle("asc", on && state.order !== "desc");
+    th.classList.toggle("desc", on && state.order === "desc");
+    if (on) th.setAttribute("aria-sort", state.order === "desc" ? "descending" : "ascending");
+    else th.removeAttribute("aria-sort");
+  });
 }
 
 function syncUrl() {
@@ -618,9 +625,9 @@ async function loadWorkers() {
       ? L(`Convirtiendo ${w.current.name} (${Math.round(w.current.progress || 0)} %)`,
           `Converting ${w.current.name} (${Math.round(w.current.progress || 0)} %)`)
       : (w.online ? L("Sin trabajo ahora mismo", "Idle right now") : L("Sin conexión", "Offline"));
-    const label = w.name === "local" ? L(`Esta máquina${cur}`, `This machine${cur}`) : `${esc(w.name)}${st}${cur}`;
+    const label = w.name === "local" ? esc(`${localName("Esta máquina", "This machine")}${cur}`) : `${esc(w.name)}${st}${cur}`;
     return `<option value="${esc(w.name)}" title="${esc(title)}" ${w.name === prev ? "selected" : ""}>${label}</option>`;
-  }).join("") || `<option value="local">${L("Esta máquina", "This machine")}</option>`;
+  }).join("") || `<option value="local">${esc(localName("Esta máquina", "This machine"))}</option>`;
   state.worker = sel.value || "local";
   if (!sel.dataset.bound) {
     sel.addEventListener("change", () => { state.worker = sel.value; });
@@ -759,7 +766,7 @@ function tracksPreviewText(pv, total) {
                   `(${nf(pv.unchecked)} not checked: reading failed)`));
   }
   const perfil = (state.presets.find((p) => p.full === state.preset) || {}).name || state.preset;
-  const maquina = state.worker === "local" ? L("este servidor", "this server") : state.worker;
+  const maquina = state.worker === "local" ? localName("este servidor", "this server") : state.worker;
   partes.push(L(`¿Encolar ${total} conversión${total === 1 ? "" : "es"} con el perfil «${perfil}» en ${maquina}?`,
                 `Queue ${total} job${total === 1 ? "" : "s"} with profile “${perfil}” on ${maquina}?`));
   return partes.join("\n\n");
@@ -808,6 +815,28 @@ $("#convert").addEventListener("click", async () => {
 });
 
 
+/* ---------------- reproductor de un trabajo terminado ---------------- */
+function openVideo(job) {
+  const modal = $("#videomodal");
+  if (!modal || !job) return;
+  const v = $("#jobvideo");
+  $("#videotitle").textContent = job.name || "";
+  $("#videopath").textContent = job.out_path || "";
+  v.src = `/api/jobs/${job.id}/video`;
+  modal.hidden = false;
+  v.play().catch(() => {});
+}
+
+function closeVideo() {
+  const modal = $("#videomodal");
+  if (!modal || modal.hidden) return;
+  const v = $("#jobvideo");
+  v.pause();
+  v.removeAttribute("src");
+  v.load();
+  modal.hidden = true;
+}
+
 /* ---------------- prueba de conversión ---------------- */
 function fmtMinSeg(s) {
   s = Math.max(0, Math.round(Number(s) || 0));
@@ -818,8 +847,8 @@ function fmtMinSeg(s) {
 
 function testSig(t) {
   return JSON.stringify([t.status, t.verify_ok, t.ssim, t.ssim_requested, t.verify,
-    t.out_path, t.out_size, t.message, t.finished, t.preset_full, t.worker,
-    t.test_at, t.duration, t.video]);
+    t.out_path, t.out_size, t.est_size, t.est_seconds, t.message, t.finished,
+    t.preset_full, t.worker, t.test_at, t.duration, t.video]);
 }
 
 function testChecksHtml(prueba) {
@@ -835,7 +864,7 @@ function testChecksHtml(prueba) {
   const rows = checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
       <span class="cico">${c.ok ? "✓" : "✗"}</span>
       <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
-      <small>${esc(tdetail(c.detail || ""))}</small></div>`).join("");
+      <small>${esc(tdetail(c.detail || ""))}${chkTracksHtml(c)}</small></div>`).join("");
   return `<div class="verify ${okAll ? "ok" : "warn"}">
       <span class="vbtn" style="cursor:default">${okAll ? L("✓ verificado", "✓ verified") : L("⚠ revisar", "⚠ check")} ${checks.length ? `(${passed}/${checks.length})` : ""}</span>
       ${ssim}
@@ -844,35 +873,45 @@ function testChecksHtml(prueba) {
 }
 
 function testCardHtml(t) {
-  const maq = (t.worker || "local") === "local" ? L("este servidor", "this server") : esc(t.worker);
+  const maq = (t.worker || "local") === "local" ? esc(localName("este servidor", "this server")) : esc(t.worker);
+  const preparando = t.status === "preparing";
   const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
   const activo = t.status === "queued" || t.status === "running";
-  const barPct = t.status === "done" ? 100 : pct;
+  const barPct = t.status === "done" ? 100 : (preparando ? 0 : pct);
   const pctTxt = t.status === "running"
     ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "")
     : "";
-  const msg = t.message ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(t.message))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
+  const msgTxt = preparando
+    ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…")
+    : t.message;
+  const msg = msgTxt ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(msgTxt))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
   const video = (t.status === "done" && t.video && t.out_path)
     ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${t.id}/video"></video>
        <div class="dim small">${L("Guardado en", "Saved in")}: <code>${esc(t.out_path)}</code></div>`
     : "";
   const checks = t.status === "done" ? testChecksHtml(t) : "";
+  const est = (t.status === "done" && (t.est_size || t.est_seconds))
+    ? `<div class="jobmeta dim small" data-testest>${L("Vídeo completo (estimado)", "Full video (estimated)")}: `
+      + `<b>${t.est_size ? esc(fmtSize(t.est_size)) : "—"}</b> · `
+      + `${t.est_seconds ? esc(fmtDur(t.est_seconds)) : "—"}</div>`
+    : "";
   const buttons = [
     (t.status === "done")
       ? `<button class="btn tiny" data-tact="full" data-id="${t.id}">${L("Convertir completamente", "Convert full video")}</button>` : "",
     activo ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
-    !activo ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
+    !activo && !preparando ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
   ].filter(Boolean).join(" ");
   return `<div class="job testcard ${t.status}" data-id="${t.id}">
     <div class="jobtop">
       <div class="jobname" title="${esc(t.path || t.name)}">${esc(t.name)}</div>
       <span class="st ${t.status}">${statusLabel(t.status)}</span>
     </div>
-    <div class="jobmeta dim small">${esc(t.preset_full || t.preset || "")} · 🖥 ${maq} · ${L("del minuto", "from minute")} ${fmtMinSeg(t.test_at)} · ${Math.round(t.duration || 30)} s · ${fmtDate(t.created)}</div>
+    <div class="jobmeta dim small">${esc(t.preset_full || t.preset || "")} · 🖥 ${maq}${preparando ? "" : ` · ${L("del minuto", "from minute")} ${fmtMinSeg(t.test_at)}`} · ${Math.round(t.duration || 60)} s${preparando ? "" : ` · ${fmtDate(t.created)}`}</div>
     <div class="bar"><div class="bar-fill" data-testbar style="width:${barPct}%"></div></div>
     <div class="jobmeta dim small" data-testpct>${pctTxt}</div>
     ${msg}
     ${checks}
+    ${est}
     ${video}
     <div class="jobactions">${buttons}</div>
   </div>`;
@@ -883,12 +922,24 @@ function testCardHtml(t) {
 function renderTests(list) {
   const box = $("#tests");
   if (!box) return;
+  const pendientes = (state.testStarting || []).map((p, i) => ({
+    ...p, id: `pend${i}`, pending: true, status: "preparing", progress: 0,
+  }));
+  const todo = [...pendientes, ...list];
   const empty = $("#testsempty");
-  if (empty) empty.hidden = list.length > 0;
+  if (empty) empty.hidden = todo.length > 0;
+  // Quita primero lo que sobra o ha cambiado de firma. Así, al insertar una
+  // tarjeta nueva arriba, las demás no se tienen que mover: mover un <video>
+  // en el DOM lo pausa y reinicia (se notaba al refrescar con otra prueba).
+  const quiero = new Map(todo.map((t) => [String(t.id), testSig(t)]));
+  for (const el of [...box.children]) {
+    const id = String(el.dataset.id);
+    if (!quiero.has(id) || quiero.get(id) !== el.dataset.sig) el.remove();
+  }
   const existentes = new Map([...box.children].map((el) => [String(el.dataset.id), el]));
   const keep = new Set();
   let pos = 0;
-  for (const t of list) {
+  for (const t of todo) {
     const id = String(t.id);
     const sig = testSig(t);
     let el = existentes.get(id);
@@ -904,9 +955,10 @@ function renderTests(list) {
       }
       const msgEl = el.querySelector("[data-testmsg]");
       if (msgEl) msgEl.innerHTML = t.message ? `<span>${esc(tmsg(t.message))}</span>` : "";
-      // solo mover si no está ya en su sitio: quitar y reinsertar un <video>
-      // lo pausa aunque el orden no haya cambiado
-      if (box.children[pos] !== el) box.insertBefore(el, box.children[pos] || null);
+      // Si lleva un vídeo, nunca se mueve: quitar y reinsertar lo pausa.
+      if (box.children[pos] !== el && !el.querySelector("video")) {
+        box.insertBefore(el, box.children[pos] || null);
+      }
       pos += 1;
       continue;
     }
@@ -951,17 +1003,47 @@ $("#testconv").addEventListener("click", async () => {
   state.testBusy = true;
   const btn = $("#testconv");
   btn.disabled = true;
+  // La tarjeta aparece ya en Prueba; se rellena cuando el servidor corta los
+  // fragmentos y encola el trabajo (igual que la ventana del afinado).
+  const presetName = ((state.presets || []).find((p) => p.full === state.preset) || {}).name
+    || state.preset;
+  state.testStarting = paths.map((path) => ({
+    name: String(path).split("/").pop(),
+    path,
+    preset_full: state.preset,
+    preset: presetName,
+    worker: state.worker || "local",
+    duration: 60,
+  }));
+  setView("tests");
+  renderTests(state.tests || []);
   try {
-    const r = await fetch("/api/tests", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) { toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad"); return; }
+    let r, d;
+    try {
+      r = await fetch("/api/tests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
+      });
+      d = await r.json().catch(() => ({}));
+    } catch (e) {
+      state.testStarting = [];
+      renderTests(state.tests || []);
+      setView("lib");
+      toast(L("No se pudo lanzar la prueba", "Could not start the test"), "bad");
+      return;
+    }
+    if (!r.ok) {
+      state.testStarting = [];
+      renderTests(state.tests || []);
+      setView("lib");
+      toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad");
+      return;
+    }
+    state.testStarting = [];
     const sk = d.skipped || [];
-    let msg = L(`${d.created} prueba(s) en marcha: un trozo de 30 s de la mitad del vídeo`,
-               `${d.created} test(s) running: a 30 s chunk from the middle of the video`);
+    let msg = L(`${d.created} prueba(s) en marcha: tres fragmentos de 20 s del vídeo`,
+               `${d.created} test(s) running: three 20 s clips from the video`);
     const por = {};
     sk.forEach((s) => { por[s.reason] = (por[s.reason] || 0) + 1; });
     if (por.outside) msg += L(` · ${por.outside} fuera de la biblioteca`, ` · ${por.outside} outside the library`);
@@ -980,6 +1062,9 @@ $("#testconv").addEventListener("click", async () => {
       markRows(false);
       syncSelectAll();
       setView("tests");
+    } else {
+      renderTests(state.tests || []);
+      setView("lib");
     }
   } finally {
     state.testBusy = false;
@@ -1020,7 +1105,7 @@ $("#tests").addEventListener("click", async (e) => {
   }
   if (act === "full") {
     if (!t) return;
-    const maq = (t.worker || "local") === "local" ? L("este servidor", "this server") : t.worker;
+    const maq = (t.worker || "local") === "local" ? localName("este servidor", "this server") : t.worker;
     if (!confirm(L(`¿Encolar la conversión completa de «${t.name}» con el perfil «${t.preset_full}» en ${maq}?\n\nSe borrará la prueba.`,
                    `Queue the full conversion of “${t.name}” with profile “${t.preset_full}” on ${maq}?\n\nThe test will be deleted.`))) return;
     b.disabled = true;
@@ -1036,8 +1121,8 @@ $("#tests").addEventListener("click", async (e) => {
 
 /* ---------------- cola ---------------- */
 const STATUS_LABEL = {
-  es: { queued: "en cola", running: "convirtiendo", done: "terminado", error: "error", canceled: "cancelado" },
-  en: { queued: "queued", running: "converting", done: "done", error: "error", canceled: "canceled" },
+  es: { queued: "en cola", preparing: "preparando", running: "convirtiendo", done: "terminado", error: "error", canceled: "cancelado" },
+  en: { queued: "queued", preparing: "preparing", running: "converting", done: "done", error: "error", canceled: "canceled" },
 };
 const statusLabel = (st) => (STATUS_LABEL[LANG] || STATUS_LABEL.es)[st] || st;
 
@@ -1125,6 +1210,41 @@ const CHECK_DETAILS = [
   [/^(.+) → (.+) \((\d+)% más\)$/i, (m, a, b, p) => `${a} → ${b} (${p}% larger)`],
 ];
 
+function langName(code) {
+  const c = String(code || "").trim().toLowerCase();
+  if (!c || c === "und") return L("sin idioma", "undetermined");
+  try {
+    const dn = new Intl.DisplayNames([LANG === "en" ? "en" : "es"], { type: "language" });
+    return dn.of(c) || c;
+  } catch (e) {
+    return c;
+  }
+}
+
+function chkTracksHtml(c) {
+  if (!c.tracks || !c.tracks.length) return "";
+  const canales = (n) => (n === 1 ? "mono" : n === 2 ? L("estéreo", "stereo") : n === 6 ? "5.1" : n === 8 ? "7.1"
+    : n ? L(`${n} canales`, `${n} channels`) : "");
+  const filas = c.tracks.map((t) => {
+    const q = [];
+    if (t.codec) q.push(String(t.codec).toUpperCase());
+    if (t.channels) q.push(canales(t.channels));
+    if (t.bitrate) q.push(`${Math.round(t.bitrate / 1000)} kbps`);
+    if (t.forced) q.push(L("forzada", "forced"));
+    const src = t.src === "burn" ? L("quemada en el vídeo", "burned into video")
+      : t.src === "conv" ? L("convertida", "converted") : L("original", "original");
+    return `<span class="ckt"><b>${esc(langName(t.lang))}</b> · ${esc(q.join(" "))} <span class="ckts ${esc(t.src || "orig")}">${esc(src)}</span></span>`;
+  }).join("");
+  return `<span class="cktrks">${filas}</span>`;
+}
+
+// Nombre de esta máquina en la interfaz: el de Ajustes si se ha puesto, o
+// «este servidor» / «Esta máquina» como siempre.
+function localName(es, en) {
+  const n = String((state.settings || {}).server_name || "").trim();
+  return n || L(es, en);
+}
+
 function tdetail(text) {
   if (!text || LANG !== "en") return text || "";
   for (const [re, fn] of CHECK_DETAILS) {
@@ -1154,7 +1274,7 @@ function queuedEstimate(j) {
 }
 
 function queuedEstimateTip(j) {
-  const maquina = (j.worker || "local") === "local" ? L("este servidor", "this server") : j.worker;
+  const maquina = (j.worker || "local") === "local" ? localName("este servidor", "this server") : j.worker;
   const coste = j.est_cost != null
     ? L(` Coste eléctrico: ${j.watts} W en ${maquina} al precio del kWh de Ajustes. Cuenta el tiempo de reloj, pausas incluidas.`,
         ` Electricity: ${j.watts} W on ${maquina} at the price per kWh set in Settings. It counts wall time, pauses included.`)
@@ -1542,6 +1662,15 @@ function renderJobs() {
     const barPct = isReplacing ? (rep.pct || 0) : pct;
     const eta = j.status === "running" && j.eta ? `· ETA ${fmtDur(j.eta)}` : "";
     const fps = j.status === "running" && j.fps ? `· ${j.fps.toFixed(1)} fps` : "";
+    // la línea de HandBrake trae además la media y la tarea (p. ej. 1 de 1)
+    const hbAvg = (() => {
+      const m = /avg\s+([\d.]+)\s*fps/i.exec(j.message || "");
+      return m ? Number(m[1]) : null;
+    })();
+    const hbTask = (() => {
+      const m = /Encoding:\s*task\s*(\d+)\s*of\s*(\d+)/i.exec(j.message || "");
+      return m ? `${m[1]}/${m[2]}` : null;
+    })();
     // la pausa de Jellyfin solo afecta al trabajo de ESTA máquina: el estado es
     // global, así que sin comparar el id cualquier trabajo remoto parecía pausado
     const isLocalJob = !j.worker || j.worker === "local";
@@ -1600,10 +1729,12 @@ function renderJobs() {
         ${checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
             <span class="cico">${c.ok ? "✓" : "✗"}</span>
             <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
-            <small>${esc(tdetail(c.detail || ""))}</small></div>`).join("")}
+            <small>${esc(tdetail(c.detail || ""))}${chkTracksHtml(c)}</small></div>`).join("")}
       </div>`;
     }
     const buttons = [
+      (j.status === "done" && j.out_path)
+        ? `<button class="btn tiny" data-act="video" data-id="${j.id}" title="${esc(L("Abrir el vídeo convertido para ver el resultado", "Open the converted video to check the result"))}">▶ ${L("Ver vídeo", "Play")}</button>` : "",
       canCancel ? `<button class="btn tiny ghost" data-act="cancel" data-id="${j.id}">${L("Cancelar", "Cancel")}</button>` : "",
       (j.status === "running" && pausedNow)
         ? `<button class="btn tiny" data-act="resume" data-id="${j.id}">${L("Reanudar", "Resume")}</button>`
@@ -1629,18 +1760,21 @@ function renderJobs() {
         <div class="jobname" title="${esc(j.name)}">${esc(j.name)}</div>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
-      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : L("este servidor", "this server")}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
+      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : esc(localName("este servidor", "this server"))}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
       <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
       ${j.status === "queued" ? `<div class="qmove">
         <button class="btn tiny ghost" data-act="jup" data-id="${j.id}" title="${L("Subir en la cola", "Move up")}">↑</button>
         <button class="btn tiny ghost" data-act="jdown" data-id="${j.id}" title="${L("Bajar en la cola", "Move down")}">↓</button>
         <span class="dim small">${L("máquina:", "machine:")}</span>
         <select data-act="jworker" data-id="${j.id}">${(state.workers.length ? state.workers : [{ name: "local" }]).map((w) =>
-          `<option value="${esc(w.name)}" ${w.name === (j.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? L("este servidor", "this server") : w.name)}</option>`).join("")}</select>
+          `<option value="${esc(w.name)}" ${w.name === (j.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}</option>`).join("")}</select>
       </div>` : ""}
       <div class="jobmeta dim small"${j.status === "queued" ? ` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"` : ""}>${j.status === "queued"
         ? queuedEstimate(j)
-        : ""}${j.status === "running" && !isReplacing ? pct.toFixed(1) + " % " + fps + " " + eta : ""}${isReplacing
+        : ""}${j.status === "running" && !isReplacing
+          ? `${pausedNow ? L("En pausa", "Paused") : L("Progreso", "Progress")}: <b>${pct.toFixed(1)} %</b>${(!pausedNow && hbTask) ? ` · ${L("tarea", "task")} ${hbTask}` : ""}${pausedNow ? "" : fps}${hbAvg && !pausedNow ? L(` (media ${hbAvg.toFixed(1)})`, ` (avg ${hbAvg.toFixed(1)})`) : ""}${pausedNow ? "" : " " + eta}`
+            + (j.duration ? L(` · ${fmtDur((j.duration * pct) / 100)} de ${fmtDur(j.duration)}`, ` · ${fmtDur((j.duration * pct) / 100)} of ${fmtDur(j.duration)}`) : "")
+          : ""}${isReplacing
         ? L("sustituyendo", "replacing") + ` ${fmtNum((rep.pct || 0).toFixed(1))} %` +
           (rep.speed ? ` · ${fmtSize(rep.speed)}/s` : "") +
           (rep.eta ? L(` · quedan ${fmtDur(rep.eta)}`, ` · ${fmtDur(rep.eta)} left`) : "")
@@ -1661,6 +1795,11 @@ function renderJobs() {
     b.addEventListener("click", async () => {
       const id = b.dataset.id;
       const act = b.dataset.act;
+      if (act === "video") {
+        const job = state.jobs.find((x) => String(x.id) === String(id));
+        if (job) openVideo(job);
+        return;
+      }
       if (act === "log") {
         const el = document.getElementById("log-" + id);
         const key = Number(id);
@@ -1911,7 +2050,7 @@ function renderJobSelBar(rep) {
   if (n.worker && !sel.matches(":focus")) {
     const prev = sel.value;
     sel.innerHTML = (state.workers.length ? state.workers : [{ name: "local" }]).map((w) =>
-      `<option value="${esc(w.name)}">${esc(w.name === "local" ? L("este servidor", "this server") : w.name)}</option>`).join("");
+      `<option value="${esc(w.name)}">${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}</option>`).join("");
     if (prev) sel.value = prev;
     $("#bulkworkergo").textContent = n.worker > 1
       ? L(`Mover ${n.worker} a esa máquina`, `Move ${n.worker} to that machine`)
@@ -2305,7 +2444,7 @@ function fillPendingWorker() {
   const list = state.workers.length ? state.workers.map((w) => w.name) : ["local"];
   if (!state.pendingWorker) state.pendingWorker = state.worker || list[0];
   sel.innerHTML = list.map((n) =>
-    `<option value="${esc(n)}" ${n === state.pendingWorker ? "selected" : ""}>${esc(n === "local" ? L("este servidor", "this server") : n)}</option>`).join("");
+    `<option value="${esc(n)}" ${n === state.pendingWorker ? "selected" : ""}>${esc(n === "local" ? localName("este servidor", "this server") : n)}</option>`).join("");
   if (!sel.dataset.bound) {
     sel.addEventListener("change", () => {
       state.pendingWorker = sel.value;
@@ -2736,7 +2875,7 @@ async function loadPerformance() {
   const perfil = (perfilSel && perfilSel.value) || "";
   const perfilNombre = perfilSel && perfilSel.options[perfilSel.selectedIndex]
     ? perfilSel.options[perfilSel.selectedIndex].textContent : (perfil || "—");
-  const nombre = (w) => (w === "local" ? L("este servidor", "this server") : w);
+  const nombre = (w) => (w === "local" ? localName("este servidor", "this server") : w);
   let d = {};
   try { d = await (await fetch("/api/performance")).json(); } catch (e) { box.textContent = "—"; return; }
   const todas = d.rows || [];
@@ -2829,6 +2968,13 @@ function renderSettings() {
           <option value="light" ${st.theme === "light" ? "selected" : ""}>${L("Claro", "Light")}</option>
         </select>
       </div>
+      <div class="setrow">
+        <label for="setservername">${L("Nombre de esta máquina", "Name of this machine")}</label>
+        <div>
+          <input id="setservername" type="text" maxlength="40" value="${esc(st.server_name || "")}" placeholder="${esc(L("este servidor", "this server"))}">
+          <div class="dim small">${L("Cómo se llama este servidor en la cola, los agentes y las pruebas. Vacío = «este servidor» / «esta máquina».", "What this server is called in the queue, the agents and the tests. Empty = “this server” / “this machine”.")}</div>
+        </div>
+      </div>
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Audio", "Audio")}</div>
@@ -2892,7 +3038,7 @@ function renderSettings() {
             const agentes = [...new Set([...(state.workers || []).map((w) => w.name).filter((n) => n !== "local"),
                                          ...Object.keys(guardados)])];
             return `<div class="wrow">
-              <span class="wlabel">${L("este servidor", "this server")}</span>
+              <span class="wlabel">${esc(localName("este servidor", "this server"))}</span>
               <input data-slots="local" type="number" min="1" max="16" step="1" value="${esc(guardados.local ?? "1")}">
             </div>` + agentes.filter((m) => m !== "local").map((m) => {
               // un agente sin actualizar tiene su propio tope: se dice aquí,
@@ -2936,6 +3082,18 @@ function renderSettings() {
         <label for="setautoreplacessim">${L("SSIM mínimo para sustituir", "Minimum SSIM to replace")}</label>
         <div><input id="setautoreplacessim" type="number" min="0.5" max="1" step="0.01" value="${Number(st.auto_replace_ssim ?? 0.98)}"${st.ssim_auto && st.auto_replace ? "" : " disabled"}>
           <div class="dim small">${L("Solo sustituye si pasan todas las comprobaciones (las 10) y el SSIM es igual o mayor que este valor. Si alguna falla o el SSIM es menor, la conversión se queda en la Cola sin sustituir.", "Only replaces when every check passes (all 10) and SSIM is equal to or above this value. If any check fails or SSIM is lower, the conversion stays in the Queue unreplaced.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="settunetarget">${L("SSIM objetivo del afinado", "Tuning target SSIM")}</label>
+        <div><input id="settunetarget" type="number" min="0.5" max="1" step="0.001" value="${Number(st.tune_target ?? 0.98)}">
+          <div class="dim small">${L("Valor inicial al abrir el afinado; se puede cambiar antes de empezar.", "Initial value when opening tuning; it can still be changed before starting.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="settunemargin">${L("Margen del afinado", "Tuning margin")}</label>
+        <div><input id="settunemargin" type="number" min="0.001" max="0.05" step="0.001" value="${Number(st.tune_margin ?? 0.005)}">
+          <div class="dim small">${L("Margen ± alrededor del objetivo (0,001 a 0,05).", "Margin ± around the target (0.001 to 0.05).")}</div>
         </div>
       </div>
     </div>
@@ -2993,7 +3151,7 @@ function renderSettings() {
           ${(() => {
             const elegidas = String(st.pause_nodes || "").split(",").map((x) => x.trim()).filter(Boolean);
             const lista = [...new Set(["local", ...(state.workers || []).map((w) => w.name), ...elegidas])];
-            return lista.map((m) => `<label class="pnode"><input type="checkbox" data-pausenode="${esc(m)}"${elegidas.includes(m) ? " checked" : ""}> ${esc(m === "local" ? L("este servidor", "this server") : m)}</label>`).join(" ");
+            return lista.map((m) => `<label class="pnode"><input type="checkbox" data-pausenode="${esc(m)}"${elegidas.includes(m) ? " checked" : ""}> ${esc(m === "local" ? localName("este servidor", "this server") : m)}</label>`).join(" ");
           })()}
           <div class="dim small">${L("Marca la máquina que comparte equipo con Jellyfin o Plex: solo esa se pausa y el resto sigue convirtiendo. Sin ninguna marcada se pausan todas.",
                                      "Tick the machine that shares hardware with Jellyfin or Plex: only that one pauses and the rest keep converting. With none ticked, all of them pause.")}</div>
@@ -3044,7 +3202,7 @@ function renderSettings() {
             });
             const lista = [...new Set(["local", ...(state.workers || []).map((w) => w.name), ...Object.keys(guardados)])];
             return lista.map((m) => `<div class="wrow">
-              <span class="wlabel">${esc(m === "local" ? L("este servidor", "this server") : m)}</span>
+              <span class="wlabel">${esc(m === "local" ? localName("este servidor", "this server") : m)}</span>
               <input data-watts="${esc(m)}" type="number" min="0" max="5000" step="1" placeholder="—" value="${esc(guardados[m] ?? "")}">
               <span class="dim small">W</span>
             </div>`).join("");
@@ -3057,7 +3215,7 @@ function renderSettings() {
         <div>
           <div class="benchrow">
             <select id="setbenchworker">${(state.workers.length ? state.workers : [{name:"local"}]).map((w) =>
-              `<option value="${esc(w.name)}" ${w.name === (state.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? L("este servidor", "this server") : w.name)}</option>`).join("")}</select>
+              `<option value="${esc(w.name)}" ${w.name === (state.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}</option>`).join("")}</select>
             <select id="setbenchpreset">${presets.map((p) =>
               `<option value="${esc(p.full)}" ${p.full === (st.default_preset || (presets[0] || {}).full) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
             <button class="btn tiny" id="setbenchgo">${L("Probar ahora", "Test now")}</button>
@@ -3168,7 +3326,7 @@ async function runBenchmark() {
   const preset = presetSel.value;
   const presetNombre = presetSel.options[presetSel.selectedIndex] ? presetSel.options[presetSel.selectedIndex].textContent : preset;
   const worker = $("#setbenchworker").value;
-  const nombre = worker === "local" ? L("este servidor", "this server") : worker;
+  const nombre = worker === "local" ? localName("este servidor", "this server") : worker;
   if (!preset) { toast(L("Elige un perfil", "Pick a profile"), "bad"); return; }
   const codecs = [];
   if ($("#benchh264") && $("#benchh264").checked) codecs.push("h264");
@@ -3197,7 +3355,7 @@ async function runBenchmark() {
 
 // Pinta el estado de las pruebas (y sigue sondeando) para una máquina.
 async function benchTick(worker, presetNombre) {
-  const nombre = worker === "local" ? L("este servidor", "this server") : worker;
+  const nombre = worker === "local" ? localName("este servidor", "this server") : worker;
   const paso = async () => {
     const caja = $("#benchprog");
     if (!caja) return;                      // se salió de Ajustes
@@ -3315,6 +3473,7 @@ $("#settingssave").addEventListener("click", async () => {
   const values = {
     lang: $("#setlang").value,
     theme: $("#settheme").value,
+    server_name: $("#setservername").value.trim(),
     audio_langs: $("#setaudio").value,
     audio_fallback: $("#setfallback").value,
     sub_langs: $("#setsublangs").value,
@@ -3357,6 +3516,8 @@ $("#settingssave").addEventListener("click", async () => {
     pause_encode_on_test: $("#settestpause").checked,
     auto_replace: $("#setautoreplace").checked,
     auto_replace_ssim: Number($("#setautoreplacessim").value || 0.98),
+    tune_target: Number($("#settunetarget").value || 0.98),
+    tune_margin: Number($("#settunemargin").value || 0.005),
   };
   const wattsOff = [];
   document.querySelectorAll("#setwatts [data-watts]").forEach((el) => {
@@ -3491,7 +3652,7 @@ function creatorAudioOf(p) {
 
 function creatorMachinesText(enc) {
   if (!enc) return "";
-  const m = (enc.machines || []).map((x) => esc(x === "local" ? L("este servidor", "this server") : x));
+  const m = (enc.machines || []).map((x) => esc(x === "local" ? localName("este servidor", "this server") : x));
   return m.length
     ? L(`Disponible en: ${m.join(", ")}`, `Available on: ${m.join(", ")}`)
     : `⚠ ${L("Ninguna máquina conectada tiene este codificador.", "No connected machine has this encoder.")}`;
@@ -3560,7 +3721,7 @@ function creatorForm(base, list, opts) {
           ["none", "foreign", "first"].includes(base.sub_burn) ? base.sub_burn : "none"))}
     <div class="pleditfoot">
       <button class="btn tiny" data-pc="create">${editMode ? L("Guardar cambios", "Save changes") : L("Crear perfil", "Create profile")}</button>
-      <button class="btn tiny ghost" data-pc="test" data-tip="${esc(L("Convierte 5 s de un vídeo de prueba con HandBrake en este servidor, sin guardar el perfil.", "Converts 5 s of a test video with HandBrake on this server, without saving the profile."))}">${L("Probar", "Test")}</button>
+      <button class="btn tiny ghost" data-pc="test" data-tip="${esc(L(`Convierte 5 s de un vídeo de prueba con HandBrake en ${localName("este servidor", "this server")}, sin guardar el perfil.`, `Converts 5 s of a test video with HandBrake on ${localName("este servidor", "this server")}, without saving the profile.`))}">${L("Probar", "Test")}</button>
       <button class="btn tiny ghost" data-pc="cancel">${L("Cancelar", "Cancel")}</button>
       <span class="dim small">${L("Se guarda en «Importados». El audio usa un único códec para todas las pistas.", "It is saved under «Importados». Audio uses a single codec for every track.")}</span>
     </div>
@@ -3584,6 +3745,193 @@ function creatorFields(box) {
 async function creatorOptions() {
   if (!state.creatorOpts) state.creatorOpts = await (await fetch("/api/presets/creator")).json();
   return state.creatorOpts;
+}
+
+// ---------------------------------------------------------------- afinar perfil
+function tuneWorkerOptions() {
+  const ws = state.workers && state.workers.length ? state.workers : [{ name: "local", label: L("esta máquina", "this machine") }];
+  const cur = state.tuneWorker || "local";
+  return ws.map((w) => `<option value="${esc(w.name)}"${w.name === cur ? " selected" : ""}>${esc(w.name === "local" ? localName("Esta máquina", "This machine") : w.name)}</option>`).join("");
+}
+
+function tuneFormHtml(p) {
+  return `<div class="pltune" data-tuneform="${esc(p.full)}">
+    <div class="pltunehead">${L("Afinar perfil", "Tune profile")} · ${esc(p.name)} <span class="dim small">(${L("RF actual", "current RF")}: ${esc(String(p.quality ?? "?"))})</span></div>
+    <div class="pltunerow">
+      <label>${L("SSIM objetivo", "Target SSIM")} <input id="tune-target" type="number" min="0.5" max="1" step="0.001" value="${Number((state.settings && state.settings.tune_target) ?? 0.98)}"></label>
+      <label>${L("Margen", "Margin")} ± <input id="tune-margin" type="number" min="0.001" max="0.05" step="0.001" value="${Number((state.settings && state.settings.tune_margin) ?? 0.005)}"></label>
+    </div>
+    <div class="pltunerow">
+      <label class="grow">${L("Vídeo de la biblioteca", "Library video")}
+        <input id="tune-video" type="text" placeholder="${esc(L("Escribe parte del nombre y busca", "Type part of the name and search"))}" value="${esc(state.tuneVideo ? state.tuneVideoRel || "" : "")}">
+      </label>
+      <button class="btn tiny ghost" id="tune-searchbtn">${L("Buscar", "Search")}</button>
+    </div>
+    <div id="tuneresults" class="tuneresults"></div>
+    <div class="pltunerow">
+      <label>${L("Máquina", "Machine")} <select id="tune-worker">${tuneWorkerOptions()}</select></label>
+      <button class="btn tiny" id="tune-go">${L("Empezar afinado", "Start tuning")}</button>
+      <button class="btn tiny ghost" id="tune-cancelform">${L("Cerrar", "Close")}</button>
+      <span class="dim small">${L("3 fragmentos de 10 s en escenas distintas a las de la prueba. Usa la cola de pruebas: si hay una prueba en marcha, espera.", "3 clips of 10 s at scenes different from the test's. Uses the test queue: if a test is running, it waits.")}</span>
+    </div>
+  </div>`;
+}
+
+async function tuneSearch() {
+  const q = ($("#tune-video").value || "").trim();
+  const box = $("#tuneresults");
+  if (!box) return;
+  if (!q) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="dim small">${L("Buscando…", "Searching…")}</div>`;
+  let d;
+  try {
+    d = await (await fetch(`/api/browse?q=${encodeURIComponent(q)}&recursive=true&limit=20`)).json();
+  } catch (e) {
+    box.innerHTML = `<div class="dim small">${L("No se pudo buscar.", "Search failed.")}</div>`;
+    return;
+  }
+  const files = d.files || [];
+  if (!files.length) { box.innerHTML = `<div class="dim small">${L("Ningún vídeo coincide.", "No video matches.")}</div>`; return; }
+  box.innerHTML = files.map((f) => `<button class="tuneresult" data-tunepick="${esc(f.path)}" data-tunerel="${esc(f.rel || f.name || "")}">${esc(f.rel || f.name || f.path)}</button>`).join("");
+}
+
+function renderTuneStarting() {
+  const box = $("#tunebox");
+  const s = state.tuneStarting;
+  if (!box || !s) return;
+  box.innerHTML = `<div class="tunebox"><div class="tunehead"><b>${esc(s.preset)}</b> · ${esc(s.name)} · ${L("Preparando…", "Preparing…")}</div>`
+    + `<div class="dim small">${esc(s.worker === "local" ? localName("esta máquina", "this machine") : s.worker)} · SSIM ${esc(String(s.target))} ± ${esc(String(s.margin))}</div>`
+    + `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:0%"></div></div>`
+    + `<div class="dim small">${L("Cortando los fragmentos del afinado…", "Cutting the tuning clips…")}</div></div></div>`;
+}
+
+async function tuneStart(full) {
+  const target = Number($("#tune-target").value);
+  const margin = Number($("#tune-margin").value);
+  const worker = $("#tune-worker").value || "local";
+  if (!state.tuneVideo) { toast(L("Elige un vídeo de la biblioteca", "Choose a library video"), "bad"); return; }
+  if (!Number.isFinite(target) || target <= 0 || target >= 1) { toast(L("SSIM objetivo entre 0 y 1", "Target SSIM between 0 and 1"), "bad"); return; }
+  if (!Number.isFinite(margin) || margin <= 0 || margin > 0.05) { toast(L("Margen entre 0,001 y 0,05", "Margin between 0.001 and 0.05"), "bad"); return; }
+  // La ventana aparece antes de esperar al servidor: si no, el botón parece
+  // roto mientras se cortan los fragmentos.
+  const btn = $("#tune-go");
+  if (btn) { btn.disabled = true; btn.textContent = L("Empezando…", "Starting…"); }
+  state.tuneStarting = {
+    preset: (full || "").split("/").pop() || full,
+    name: (state.tuneVideoRel || state.tuneVideo).split("/").pop(),
+    worker, target, margin,
+  };
+  renderTuneStarting();
+  let r, d;
+  try {
+    r = await fetch("/api/tunes", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preset: full, path: state.tuneVideo, worker, target, margin }) });
+    d = await r.json();
+  } catch (e) {
+    state.tuneStarting = null;
+    if (btn) { btn.disabled = false; btn.textContent = L("Empezar afinado", "Start tuning"); }
+    renderTuneBox();
+    toast(L("No se pudo lanzar el afinado", "Could not start the tuning"), "bad");
+    return;
+  }
+  if (!r.ok) {
+    state.tuneStarting = null;
+    if (btn) { btn.disabled = false; btn.textContent = L("Empezar afinado", "Start tuning"); }
+    renderTuneBox();
+    toast(d.detail || L("No se pudo lanzar el afinado", "Could not start the tuning"), "bad");
+    return;
+  }
+  state.tuneStarting = null;
+  state.tuneForm = null; state.tuneVideo = null; state.tuneVideoRel = ""; state.tuneHide = null;
+  toast(L("Afinado en marcha", "Tuning started"));
+  await renderPresetsList();
+  renderTuneBox();
+}
+
+function tuneStatusText(t) {
+  if (t.status === "running") return L("Afinando…", "Tuning…");
+  if (t.status === "done") return L("Afinado", "Tuned");
+  if (t.status === "canceled") return L("Cancelado", "Cancelled");
+  return L("No convergió", "Did not converge");
+}
+
+async function renderTuneBox() {
+  const box = $("#tunebox");
+  if (!box || $("#presetsmodal").hidden) return;
+  if (state.tuneStarting) { renderTuneStarting(); return; }
+  let d;
+  try { d = await (await fetch("/api/tunes?limit=5")).json(); } catch (e) { return; }
+  const list = d.tunes || [];
+  const t = list.find((x) => x.status === "running") || list[0];
+  if (!t || state.tuneHide === t.id) { box.innerHTML = ""; return; }
+  const head = `<div class="tunehead"><b>${esc(t.preset_name || t.preset_full)}</b> · ${esc(t.name || "")} · ${tuneStatusText(t)}`
+    + (t.status === "running" ? ` <button class="btn tiny ghost" data-tunecancel="${t.id}">${L("Cancelar", "Cancel")}</button>` : ` <button class="btn tiny ghost" data-tunehide="${t.id}">${L("Ocultar", "Hide")}</button>`)
+    + `</div>`;
+  let body = `<div class="dim small">${esc(t.name || "")} · ${esc(t.worker === "local" ? localName("esta máquina", "this machine") : t.worker)} · SSIM ${esc(String(t.target))} ± ${esc(String(t.margin))}</div>`;
+  const hist = (t.history || []).map((h) => {
+    const det = (h.parts || []).map((v, i) => L(`Trozo ${i + 1}: ${Number(v).toFixed(4)}`, `Clip ${i + 1}: ${Number(v).toFixed(4)}`)).join(" · ");
+    const tipParts = [];
+    if (det) tipParts.push(`${L("SSIM de cada trozo", "SSIM of each clip")} — ${det}`);
+    if (h.tune_ssim != null) {
+      const noPasa = Math.abs(h.ssim - t.target) > t.margin;
+      tipParts.push(L(`Prueba independiente (3×20 s): ${Number(h.ssim).toFixed(4)} · afinado (3×10 s): ${Number(h.tune_ssim).toFixed(4)}`,
+        `Independent test (3×20 s): ${Number(h.ssim).toFixed(4)} · tuned (3×10 s): ${Number(h.tune_ssim).toFixed(4)}`)
+        + (noPasa ? L(" · no llega al objetivo; se siguió afinando", " · misses the target; tuning continued") : ""));
+    }
+    const tip = tipParts.join(" — ");
+    return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(Number(h.ssim).toFixed(4))}</span>`;
+  }).join(" ");
+  if (t.status === "running" && !(t.parts || []).length) {
+    body += `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:0%"></div></div>`
+      + `<div class="dim small">${esc(t.message || L("preparando los fragmentos del afinado…", "preparing the tuning clips…"))}</div></div>`;
+  }
+  if (t.status === "running" && (t.parts || []).length) {
+    const parts = (t.parts || []).map((p) => {
+      const lbl = L(`Trozo ${p.tune_part + 1}`, `Clip ${p.tune_part + 1}`);
+      if (p.status === "done" && p.ssim != null) return `<span class="tunepart ok">${lbl}: SSIM ${Number(p.ssim).toFixed(4)}</span>`;
+      if (p.status === "queued") return `<span class="tunepart">${lbl}: ${L("en cola", "queued")}</span>`;
+      if (p.status === "running") {
+        const pct = Math.max(0, Math.min(100, Number(p.progress) || 0));
+        const extra = [
+          Number(p.fps) > 0 ? `${Number(p.fps).toFixed(1)} fps` : "",
+          Number(p.eta) > 0 ? L(`quedan ${fmtDur(p.eta)}`, `${fmtDur(p.eta)} left`) : "",
+        ].filter(Boolean).join(" · ");
+        return `<span class="tunepart run">${lbl}: <b>${pct.toFixed(1)} %</b>${extra ? ` · ${esc(extra)}` : ""}</span>`;
+      }
+      return `<span class="tunepart bad">${lbl}: ${esc(p.status)}</span>`;
+    }).join(" ");
+    // porcentaje de la iteración completa: trozos terminados + el que está en marcha
+    const total = (t.parts || []).length || 3;
+    const hechos = (t.parts || []).filter((p) => p.status === "done").length;
+    const enCurso = (t.parts || []).find((p) => p.status === "running");
+    const frac = Math.min(1, (hechos + (enCurso ? (Number(enCurso.progress) || 0) / 100 : 0)) / total);
+    const pctIter = (frac * 100).toFixed(1);
+    body += `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:${pctIter}%"></div></div>`
+      + `<div class="dim small">${L("Iteración", "Iteration")} ${esc(String(t.iteration))} · RF ${esc(String(t.quality))} · `
+      + `<b>${pctIter} %</b> ${L(`(${hechos}/${total} trozos)`, `(${hechos}/${total} clips)`)}</div></div>`;
+    body += `<div class="tuneparts">${parts}</div>`;
+  }
+  if (t.status === "running" && t.verify) {
+    const v = t.verify;
+    const pct = Math.max(0, Math.min(100, Number(v.progress) || 0));
+    const extra = [
+      v.status === "queued" ? L("en cola", "queued") : "",
+      Number(v.fps) > 0 ? `${Number(v.fps).toFixed(1)} fps` : "",
+      Number(v.eta) > 0 ? L(`quedan ${fmtDur(v.eta)}`, `${fmtDur(v.eta)} left`) : "",
+    ].filter(Boolean).join(" · ");
+    const pctV = v.status === "queued" ? 0 : pct;
+    body += `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:${pctV}%"></div></div>`
+      + `<div class="dim small">${L("Prueba independiente", "Independent test")} (3×20 s) · RF ${esc(String(v.tune_q ?? t.quality))} · `
+      + `<b>${pctV.toFixed(1)} %</b>${extra ? ` · ${esc(extra)}` : ""}</div></div>`;
+  }
+  if (hist) body += `<div class="tunehistory">${hist}</div>`;
+  if (t.status !== "running") {
+    const saved = t.result_quality != null
+      ? `<div class="tunesaved">${L("RF guardado", "Saved RF")}: <b>${esc(String(t.result_quality))}</b>${t.result_name ? ` → ${esc(t.result_full || t.result_name)}` : ""} · SSIM ${t.ssim != null ? esc(Number(t.ssim).toFixed(4)) : "—"}</div>`
+      : `<div class="dim small">${L("No se guardó ningún RF.", "No RF was saved.")}</div>`;
+    body += saved + (t.message ? `<div class="dim small">${esc(t.message)}</div>` : "");
+  }
+  box.innerHTML = `<div class="tunebox">${head}${body}</div>`;
 }
 
 async function renderPresetsList() {
@@ -3623,19 +3971,23 @@ async function renderPresetsList() {
   box.innerHTML = creador + aviso + (Object.entries(groups).map(([g, items]) => `
     <div class="plgroup">
       <div class="plgt">${esc(g)} <span class="dim small">(${items.length})</span></div>
-      ${items.map((p) => {
+      ${items.map((p, idx) => {
         const abierto = state.presetEdit === p.full;
         const meta = [p.encoder, p.quality != null ? `q${p.quality}` : "",
                       p.speed ? `v${p.speed}` : ""].filter(Boolean).join(" · ");
-        return `<div class="plitem${abierto ? " editing" : ""}">
-          <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
+        return `<div class="plitem${abierto ? " editing" : ""}" draggable="true" data-full="${esc(p.full)}" data-grp="${esc(g)}">
+          <span class="pldrag" title="${esc(L("Arrastra para reordenar", "Drag to reorder"))}">⠿</span>
+          <span class="plname">${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
           <small class="dim">${esc(meta)}</small>
           <span class="plactions">
+            <button class="btn tiny ghost" data-pup="${esc(p.full)}"${idx === 0 ? " disabled" : ""} title="${esc(L("Subir en la lista", "Move up"))}">↑</button>
+            <button class="btn tiny ghost" data-pdown="${esc(p.full)}"${idx === items.length - 1 ? " disabled" : ""} title="${esc(L("Bajar en la lista", "Move down"))}">↓</button>
+            <button class="btn tiny tune" data-tune="${esc(p.full)}" title="${esc(L("Busca el RF/ICQ que da el SSIM que le pidas, con 3 fragmentos de 10 s", "Finds the RF/ICQ that gives the SSIM you ask for, using 3 clips of 10 s"))}">${L("Afinar perfil", "Tune profile")}</button>
             <button class="btn tiny dup" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
             <button class="btn tiny edit" data-edit="${esc(p.full)}" title="${esc(L("Abre el editor del perfil: CRF y velocidad, y desde ahí «Editar perfil completo…» para cambiar cualquier opción", "Opens the profile editor: CRF and speed, and from there “Full profile edit…” to change any option"))}">${L("Editar", "Edit")}</button>
             ${p.imported ? `<button class="btn tiny del" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
           </span>
-        </div>${abierto ? presetEditor(p) : ""}`;
+        </div>${abierto ? presetEditor(p) : ""}${state.tuneForm === p.full ? tuneFormHtml(p) : ""}`;
       }).join("")}
     </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
   if (tenia) box.scrollTop = scroll;
@@ -3682,6 +4034,12 @@ function creatorRestore() {
   Object.keys(keep).filter((f) => f !== "encoder" && f !== "base").forEach(poner);
 }
 
+$("#presetslist").addEventListener("keydown", (e) => {
+  if (e.target.id === "tune-video" && e.key === "Enter") { e.preventDefault(); tuneSearch(); }
+});
+$("#presetslist").addEventListener("change", (e) => {
+  if (e.target.id === "tune-worker") state.tuneWorker = e.target.value;
+});
 $("#presetslist").addEventListener("input", (e) => {
   if (e.target.closest(".pcreate") && e.target.dataset.f && e.target.dataset.f !== "base") {
     e.target.dataset.dirty = "1";
@@ -3722,6 +4080,79 @@ $("#presetslist").addEventListener("change", (e) => {
   }
 });
 
+async function savePresetOrder(order) {
+  const r = await fetch("/api/presets/order", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ order }),
+  });
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    toast(d.detail || L("No se pudo guardar el orden de los perfiles", "Could not save the profile order"), "bad");
+    return false;
+  }
+  await loadPresets();
+  fillPendingPresets();
+  return true;
+}
+
+// Mueve un perfil una posición dentro de su grupo (los perfiles se pintan
+// agrupados: Mis perfiles / carpeta / Otros).
+async function movePreset(full, dir) {
+  const d = await (await fetch("/api/presets")).json();
+  const list = d.presets || [];
+  const cur = list.find((p) => p.full === full);
+  if (!cur) return;
+  const g = presetGroup(cur);
+  const same = list.filter((p) => presetGroup(p) === g);
+  const i = same.findIndex((p) => p.full === full);
+  const j = i + dir;
+  if (j < 0 || j >= same.length) return;
+  const flat = list.map((p) => p.full);
+  const a = flat.indexOf(same[i].full), b = flat.indexOf(same[j].full);
+  [flat[a], flat[b]] = [flat[b], flat[a]];
+  if (await savePresetOrder(flat)) await renderPresetsList();
+}
+
+// Arrastrar y soltar dentro del mismo grupo: el arrastrado se coloca en la
+// posición del destino y el orden entero se guarda en el servidor.
+let presetDrag = null;
+$("#presetslist").addEventListener("dragstart", (e) => {
+  const it = e.target.closest(".plitem[draggable]");
+  if (!it) return;
+  presetDrag = { full: it.dataset.full, grp: it.dataset.grp };
+  it.classList.add("dragging");
+  try { e.dataTransfer.setData("text/plain", it.dataset.full); } catch (err) { /* noop */ }
+  e.dataTransfer.effectAllowed = "move";
+});
+$("#presetslist").addEventListener("dragend", (e) => {
+  presetDrag = null;
+  $$("#presetslist .plitem.dragging").forEach((x) => x.classList.remove("dragging"));
+  $$("#presetslist .plitem.dropzone").forEach((x) => x.classList.remove("dropzone"));
+});
+$("#presetslist").addEventListener("dragover", (e) => {
+  const it = e.target.closest(".plitem[draggable]");
+  if (!it || !presetDrag || it.dataset.grp !== presetDrag.grp || it.dataset.full === presetDrag.full) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  $$("#presetslist .plitem.dropzone").forEach((x) => { if (x !== it) x.classList.remove("dropzone"); });
+  it.classList.add("dropzone");
+});
+$("#presetslist").addEventListener("drop", async (e) => {
+  const it = e.target.closest(".plitem[draggable]");
+  if (!it || !presetDrag || it.dataset.grp !== presetDrag.grp || it.dataset.full === presetDrag.full) return;
+  e.preventDefault();
+  const dragFull = presetDrag.full;
+  const target = it.dataset.full;
+  presetDrag = null;
+  const d = await (await fetch("/api/presets")).json();
+  const list = d.presets || [];
+  const flat = list.map((p) => p.full).filter((f) => f !== dragFull);
+  const at = flat.indexOf(target);
+  if (at < 0) return;
+  flat.splice(at, 0, dragFull);
+  if (await savePresetOrder(flat)) await renderPresetsList();
+});
+
 $("#presetsnew").addEventListener("click", async () => {
   state.presetCreate = { base: state.preset || "", name: "", mode: "new" };
   state.presetEdit = null;
@@ -3730,6 +4161,39 @@ $("#presetsnew").addEventListener("click", async () => {
 });
 
 $("#presetslist").addEventListener("click", async (e) => {
+  const tn = e.target.closest("[data-tune]");
+  if (tn) {
+    state.tuneForm = state.tuneForm === tn.dataset.tune ? null : tn.dataset.tune;
+    state.tuneEdit = null; state.presetEdit = null;
+    if (state.tuneForm) await loadWorkers();
+    await renderPresetsList();
+    return;
+  }
+  if (e.target.closest("#tune-searchbtn")) { await tuneSearch(); return; }
+  if (e.target.closest("#tune-go")) {
+    const box = e.target.closest("[data-tuneform]");
+    if (box) await tuneStart(box.dataset.tuneform);
+    return;
+  }
+  if (e.target.closest("#tune-cancelform")) {
+    state.tuneForm = null; state.tuneVideo = null; state.tuneVideoRel = "";
+    await renderPresetsList();
+    return;
+  }
+  const pick = e.target.closest("[data-tunepick]");
+  if (pick) {
+    state.tuneVideo = pick.dataset.tunepick;
+    state.tuneVideoRel = pick.dataset.tunerel || pick.dataset.tunepick;
+    const inp = $("#tune-video");
+    if (inp) inp.value = state.tuneVideoRel;
+    const res = $("#tuneresults");
+    if (res) res.innerHTML = `<div class="dim small">${L("Elegido", "Selected")}: ${esc(state.tuneVideoRel)}</div>`;
+    return;
+  }
+  const pup = e.target.closest("[data-pup]");
+  if (pup) { await movePreset(pup.dataset.pup, -1); return; }
+  const pdown = e.target.closest("[data-pdown]");
+  if (pdown) { await movePreset(pdown.dataset.pdown, 1); return; }
   const dele = e.target.closest("[data-delpreset]");
   if (dele) {
     const full = dele.dataset.delpreset;
@@ -3782,7 +4246,7 @@ $("#presetslist").addEventListener("click", async (e) => {
         const r = await fetch("/api/presets/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         const d = await r.json().catch(() => ({}));
         const lineas = d.ok
-          ? [L("✓ HandBrake acepta el perfil en este servidor.", "✓ HandBrake accepts the profile on this server."),
+          ? [L(`✓ HandBrake acepta el perfil en ${localName("este servidor", "this server")}.`, `✓ HandBrake accepts the profile on ${localName("este servidor", "this server")}.`),
              `${L("Vídeo", "Video")}: ${d.video || "?"}`,
              `${L("Audio", "Audio")} (${L("de", "from")} spa ac3 5.1 + eng aac): ${(d.audio || []).join(", ") || "—"}`,
              `${L("Subtítulos", "Subtitles")} (${L("de", "from")} spa): ${(d.subs || []).join(", ") || "—"}`]
@@ -3909,10 +4373,30 @@ $("#presetslist").addEventListener("click", async (e) => {
   if (state.view === "settings") renderSettings();
 });
 
+$("#tunebox").addEventListener("click", async (e) => {
+  const c = e.target.closest("[data-tunecancel]");
+  if (c) {
+    if (!confirm(L("¿Cancelar el afinado en marcha?", "Cancel the tuning in progress?"))) return;
+    const r = await fetch(`/api/tunes/${c.dataset.tunecancel}`, { method: "DELETE" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) toast(d.detail || L("No se pudo cancelar", "Could not cancel"), "bad");
+    renderTuneBox();
+    return;
+  }
+  const h = e.target.closest("[data-tunehide]");
+  if (h) { state.tuneHide = Number(h.dataset.tunehide); renderTuneBox(); }
+});
+
 function openPresets(on) {
   $("#presetsmodal").hidden = !on;
   state.creatorOpts = null;              // las máquinas (y sus codificadores) pueden haber cambiado
-  if (on) renderPresetsList();
+  if (on) {
+    renderPresetsList();
+    renderTuneBox();
+    if (!state.tuneTimer) state.tuneTimer = setInterval(() => {
+      if (!$("#presetsmodal").hidden) renderTuneBox();
+    }, 2000);
+  }
 }
 
 $("#presetsbtn").addEventListener("click", () => openPresets(true));
@@ -3920,8 +4404,13 @@ $("#presetsclose").addEventListener("click", () => openPresets(false));
 $("#presetsmodal").addEventListener("click", (e) => {
   if (e.target.id === "presetsmodal") openPresets(false);
 });
+$("#videoclose").addEventListener("click", closeVideo);
+$("#videomodal").addEventListener("click", (e) => {
+  if (e.target.id === "videomodal") closeVideo();
+});
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("#presetsmodal").hidden) openPresets(false);
+  if (e.key === "Escape" && !$("#videomodal").hidden) closeVideo();
+  else if (e.key === "Escape" && !$("#presetsmodal").hidden) openPresets(false);
 });
 
 async function importPresetFiles(files) {
