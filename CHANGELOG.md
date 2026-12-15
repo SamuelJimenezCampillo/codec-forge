@@ -29,7 +29,7 @@ conversión con tres fragmentos repartidos y reproductor para la cola.
 - **Versiones separadas**: la app se publica con tags `vX.Y.Z` y el agente con
   tags `worker-vX.Y.Z` (`WORKER_VERSION` en `worker.py`); cada tag construye
   solo su imagen. El agente estrena su propia versión independiente,
-  **1.6.0**, sin obligar a actualizar los agentes en cada versión de la app.
+  **1.5.1**, sin obligar a actualizar los agentes en cada versión de la app.
 - **Corrección**: la prueba del afinado se lanza aunque ya hubiera otra prueba
   del mismo vídeo y perfil en cola; los errores al lanzarla cierran la sesión
   en vez de dejarla esperando; cancelar o reiniciar durante la preparación ya no

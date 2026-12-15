@@ -2,7 +2,7 @@ name: imagen
 
 # Publica las imágenes en GitHub Container Registry con versiones SEPARADAS:
 #   - app:    tag v1.5.0        → ghcr.io/.../codec-forge:1.5.0        (app/version.py)
-#   - agente: tag worker-v1.6.0 → ghcr.io/.../codec-forge-worker:1.6.0 (WORKER_VERSION en worker.py)
+#   - agente: tag worker-v1.5.1 → ghcr.io/.../codec-forge-worker:1.5.1 (WORKER_VERSION en worker.py)
 # Cada tag construye solo su imagen; una versión de la app no toca el agente si
 # worker.py no ha cambiado. También se puede lanzar a mano desde Actions.
 #
