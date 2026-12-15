@@ -29,6 +29,7 @@ sustitución del original y cálculo de ahorro.
   - [Crear un perfil sin salir de la app](#crear-un-perfil)
   - [Cambiar el CRF y la velocidad de un perfil](#cambiar-el-crf-y-la-velocidad-de-un-perfil)
 - [Verificación de cada conversión](#verificacion-de-cada-conversion)
+  - [Probar antes de convertir (trozo de 30 s)](#probar-conversion)
 - [Sustituir el original (con tu aprobación)](#sustituir-el-original)
   - [Sustituir varios a la vez](#sustituir-varios-a-la-vez)
 - [Vista «Pendientes»](#vista-pendientes)
@@ -101,7 +102,7 @@ Si no quieres el código en tu equipo, basta con un fichero:
 
 La imagen (`ghcr.io/samueljimenezcampillo/codec-forge`) se publica en cada
 versión para `amd64` y `arm64`. Por defecto baja `latest`; para fijar una
-versión, `TAG=1.4.2 docker compose up -d`.
+versión, `TAG=1.5.0 docker compose up -d`.
 
 ### Etiquetas de la imagen <a id="etiquetas-de-la-imagen"></a>
 
@@ -113,10 +114,10 @@ nueva. Se ven sin arrancar el contenedor:
 
     docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' codec-forge
 
-La versión la pone el workflow desde el tag (`v1.4.2` → `1.4.2`) y **falla el
+La versión la pone el workflow desde el tag (`v1.5.0` → `1.5.0`) y **falla el
 build si no coincide con `app/version.py`**, así que la etiqueta no puede decir
-una cosa y el código otra. Al construir a mano, `VERSION=1.4.2 docker compose
-build` (o `docker build --build-arg VERSION=1.4.2 .`); sin nada, la imagen se
+una cosa y el código otra. Al construir a mano, `VERSION=1.5.0 docker compose
+build` (o `docker build --build-arg VERSION=1.5.0 .`); sin nada, la imagen se
 identifica como `dev`.
 
 ### Con rutas propias <a id="con-rutas-propias"></a>
@@ -229,7 +230,7 @@ Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
 
 `.env`:
 
-    TAG=1.4.2
+    TAG=1.5.0
     PORT=8099
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
@@ -452,6 +453,14 @@ cola conservan el comando con el que se crearon.
   ficheros que hay dentro de las subcarpetas, no solo los de la carpeta actual;
   las carpetas siguen ahí para entrar. Solo aparece en la pestaña Biblioteca:
   en las demás no sirve de nada y se oculta (igual que el buscador).
+- La carpeta `HandBrake` (y `Convertidos`) donde la app deja las conversiones
+  no se escanea ni sale en Biblioteca: no es parte de la biblioteca.
+- **Ocultar convertidos sin sustituir**: casilla en la fila de chips de
+  Biblioteca y en los alcances de Pendientes. Esconde los ficheros que ya tienen
+  una conversión terminada cuyo original todavía no se ha sustituido (los
+  recuenta y ajusta totales, carpetas y CSV). En Biblioteca viene desmarcada;
+  en Pendientes viene marcada (esos ficheros ya no se contaban entre los
+  pendientes) y al desmarcarla vuelven a la lista como pendientes.
 
 ## Variables de entorno <a id="variables-de-entorno"></a>
 
@@ -578,9 +587,16 @@ avanzadas del codificador, capítulos…) se copia tal cual. Se guarda en
 
 ### Cambiar el CRF y la velocidad de un perfil <a id="cambiar-el-crf-y-la-velocidad-de-un-perfil"></a>
 
-Cada fila del panel tiene **Editar**: abre un formulario con la **calidad
-(CRF)**, la **velocidad** y el **nombre**. Al guardar queda aplicado para las
-próximas conversiones.
+Cada fila del panel tiene **Editar**, que abre el editor del perfil con
+la **calidad (CRF)**, la **velocidad** y el **nombre**. Al guardar queda
+aplicado para las próximas conversiones.
+
+Dentro de ese editor está el botón **Editar perfil completo…**: abre el
+formulario de creación con ese perfil ya cargado para cambiar cualquier opción
+(codificador, calidad, resolución, audio, subtítulos…). En un perfil
+**importado** los cambios se guardan en ese mismo perfil (y se puede renombrar);
+en uno de la **GUI**, que es de solo lectura, se guarda una copia en
+**Importados** con «(editado)» en el nombre.
 
 - En un perfil **importado** se modifica ese mismo (en su sitio), así que los
   trabajos en cola con ese perfil usan ya el valor nuevo.
@@ -644,7 +660,54 @@ el mismo canal). En este servidor, si hay una conversión en curso el análisis
 queda en cola y se hace al terminar, en vez de rechazarse. Los agentes necesitan
 `ffmpeg` (ya va en `Dockerfile.worker`).
 
+### Probar antes de convertir (trozo de 30 s) <a id="probar-conversion"></a>
+
+En Biblioteca, el botón **Probar conversión** (al lado de Convertir) coge un
+trozo de 30 s de la **mitad** del vídeo (cortado sin recodificar con `ffmpeg`),
+lo convierte con el perfil y la máquina elegidos y le pasa las mismas
+comprobaciones que a una conversión real, incluido el SSIM. El resultado se
+guarda en `Convertidos/pruebas/` y aparece en la pestaña **Prueba**, al lado de
+Cola, con un reproductor para verlo y escucharlo.
+
+- Por defecto espera a que su máquina quede libre: pasa delante de lo que haya
+  en cola, pero no corta la conversión que ya esté en marcha. No sale en la
+  Cola, no cuenta en las estimaciones y no manda avisos de Telegram.
+- En **Ajustes → Conversión** hay dos casillas para decidir qué pasa si la
+  máquina está convirtiendo:
+  - **Poder ejecutar pruebas mientras codificas**: lanza la prueba aunque la
+    máquina esté ocupada, con un hueco extra y de una en una por máquina.
+  - **Pausar la conversión actual mientras se ejecuta una prueba**: congela el
+    encode en marcha mientras dura la prueba y lo reanuda solo al terminar. Si
+    se deja sin marcar, encode y prueba siguen en paralelo y se reparten la CPU.
+  La pausa no pisa una pausa manual ni la de Jellyfin/Plex. En máquinas
+  remotas, el hueco extra necesita el agente en la versión 7 o superior; un
+  agente viejo sigue esperando a quedar libre.
+- **Convertir completamente** encola la conversión del fichero entero con el
+  mismo perfil y máquina, y borra la prueba.
+- **Borrar prueba** elimina el vídeo de prueba y el trozo temporal.
+- El trozo se guarda en `Convertidos/pruebas/.fuente-…` mientras dura la prueba
+  y se borra al terminar (o al medir el SSIM, si la prueba corrió en un agente).
+
 ## Sustituir el original (con tu aprobación) <a id="sustituir-el-original"></a>
+
+### Autosustituir tras convertir <a id="autosustituir"></a>
+
+En **Ajustes → Calidad** se puede activar **«Sustituir el original automáticamente
+tras convertir»** y fijar el **SSIM mínimo para sustituir** (0,5–1; por defecto
+0,98). Una conversión se sustituye sola solo si se cumplen las dos cosas:
+
+- Han pasado **todas** las comprobaciones (las 10: codec, duración, audio,
+  decodificación, marcas de tiempo, ahorro…). Si falla alguna, no se sustituye.
+- El **SSIM** medido entre el original y la conversión es **igual o mayor** que
+  el mínimo. Si es menor, no se sustituye y se queda en la Cola para revisarla.
+
+La autosustitución **necesita «Analizar SSIM tras cada conversión» activado**:
+sin él la casilla no se puede marcar (y en el servidor, apagar el SSIM apaga
+también la autosustitución). Solo afecta a las conversiones terminadas desde
+que se activó (analizar a mano una conversión antigua no la sustituye). Si hay otra sustitución en curso, espera y reintenta;
+y todo lo demás de sustituir (copia en `_Originales` según `keep_originals`,
+avisos, reescaneo de Jellyfin/Plex) funciona igual que con el botón manual.
+
 
 Solo aparece en trabajos **terminados y verificados**. Al pulsarlo:
 
@@ -1179,7 +1242,7 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **361 pruebas**. La CI las pasa sin root y sin
+chat ajeno). Ahora mismo son **426 pruebas**. La CI las pasa sin root y sin
 `/data`: todo lo que escriben va a una carpeta temporal.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación

@@ -5,6 +5,7 @@ o en variables de entorno vive aquí, para que cada instalación lo configure
 desde la web.
 """
 import json
+import math
 import os
 import re
 
@@ -51,6 +52,9 @@ DEFAULTS = {
     # calidad
     "ssim_auto": True,                 # medir la calidad al terminar cada conversión
     "ssim_min": 0.95,
+    # sustituir el original solo al terminar, si pasan las comprobaciones y el SSIM
+    "auto_replace": False,
+    "auto_replace_ssim": 0.98,
     # Jellyfin (pausa si está transcodificando)
     "jellyfin_url": os.environ.get("JELLYFIN_URL", ""),
     "jellyfin_key": os.environ.get("JELLYFIN_API_KEY", ""),
@@ -78,6 +82,10 @@ DEFAULTS = {
     "price_kwh": 0.0,                  # €/kWh; 0 = sin configurar (no se enseña coste)
     "worker_watts": "",                # una línea por máquina: "local=45"
     "worker_slots": "",                # conversiones a la vez por agente: "nas=2"
+    # una prueba de conversión puede ir a la vez que los encodes (de una en una)
+    "tests_while_encoding": False,
+    # ...y, si se activa, la conversión en marcha se pausa mientras dura la prueba
+    "pause_encode_on_test": False,
     # trabajos terminados: 0 = no borrar nunca
     "retention_days": 0,
     # qué avisa por Telegram
@@ -135,6 +143,16 @@ def _clean(values, notes=None):
             continue
         default = DEFAULTS[key]
         if isinstance(default, bool):
+            if isinstance(val, str):
+                txt = val.strip().lower()
+                if txt in ("1", "true", "yes", "on", "sí", "si"):
+                    val = True
+                elif txt in ("0", "false", "no", "off", ""):
+                    val = False
+                else:
+                    nota(key, f"«{val}» no es verdadero ni falso: se queda el valor anterior",
+                         f"“{val}” is neither true nor false: the previous value is kept")
+                    continue
             out[key] = bool(val)
         elif isinstance(default, float):
             # 0,15 y 0.15 valen igual: en español se escribe con coma
@@ -143,6 +161,10 @@ def _clean(values, notes=None):
             except (TypeError, ValueError):
                 nota(key, f"«{val}» no es un número: se queda el valor anterior",
                      f"“{val}” is not a number: the previous value is kept")
+                continue
+            if not math.isfinite(num):
+                nota(key, f"«{val}» no es un número válido: se queda el valor anterior",
+                     f"“{val}” is not a valid number: the previous value is kept")
                 continue
             # ssim_min va de 0 a 1; un precio de la luz tiene otro techo
             techo = 2.0 if key == "price_kwh" else 1.0
@@ -157,6 +179,10 @@ def _clean(values, notes=None):
             except (TypeError, ValueError):
                 nota(key, f"«{val}» no es un número: se queda el valor anterior",
                      f"“{val}” is not a number: the previous value is kept")
+                continue
+            if not math.isfinite(num):
+                nota(key, f"«{val}» no es un número válido: se queda el valor anterior",
+                     f"“{val}” is not a valid number: the previous value is kept")
                 continue
             lo, hi = INT_RANGE.get(key, (0, None))
             # 0,5 horas no puede acabar en 0 (que apaga el rescaneo): hacia arriba
@@ -221,8 +247,11 @@ def _clean(values, notes=None):
                     nombre, _, n = ln.partition("=")
                     nombre = nombre.strip()
                     try:
-                        n = int(float(n.strip().replace(",", ".")))
-                    except ValueError:
+                        fn = float(n.strip().replace(",", "."))
+                        if not math.isfinite(fn):
+                            continue
+                        n = int(fn)
+                    except (ValueError, OverflowError):
                         continue
                     if n > SLOTS_MAX:      # más se ajusta al tope, no se descarta
                         nota(key, f"{nombre}: {n} conversiones a la vez pasa del máximo ({SLOTS_MAX}): se guarda {SLOTS_MAX}",
@@ -276,6 +305,8 @@ def get_all():
             data.update(_clean(json.loads(raw)))
         except json.JSONDecodeError:
             pass
+    if data.get("auto_replace") and not data.get("ssim_auto"):
+        data["auto_replace"] = False
     return data
 
 
@@ -288,6 +319,14 @@ def update(values, notes=None):
     (una lista) quedan los valores que se descartaron o se ajustaron."""
     data = get_all()
     data.update(_clean(values, notes))
+    # sin medir el SSIM no se puede decidir si sustituir: la autosustitución
+    # depende de «Analizar SSIM tras cada conversión»
+    if data.get("auto_replace") and not data.get("ssim_auto"):
+        data["auto_replace"] = False
+        if notes is not None:
+            notes.append({"key": "auto_replace",
+                          "es": "para sustituir automáticamente hace falta «Analizar SSIM tras cada conversión»: se ha desactivado",
+                          "en": "automatic replace needs “Run SSIM after every conversion”: it has been turned off"})
     conn = db.connect()
     try:
         db.set_meta(conn, KEY, json.dumps(data, ensure_ascii=False))

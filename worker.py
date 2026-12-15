@@ -39,8 +39,9 @@ PRESETS_LOCAL = os.environ.get("PRESETS_FILE", "/data/presets.json")
 FILE_UID = int(os.environ.get("FILE_UID", "0") or 0)
 FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
 # 3: codificadores; 4: varios a la vez; 5: reencola al pararse; 6: hasta 16 a
-# la vez, perfiles por la ruta de agentes y entrega del resultado con reintentos
-VERSION = "6"
+# la vez, perfiles por la ruta de agentes y entrega del resultado con reintentos;
+# 7: pide una prueba extra si el servidor permite «pruebas mientras codifica»
+VERSION = "7"
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 
@@ -143,6 +144,27 @@ def local_cmd(cmd):
 # el agente ejecuta lo que le manda el servidor: se comprueba antes de lanzarlo
 EXE_OK = ("HandBrakeCLI", "HandBrakeCLI.exe")
 RUTAS_OK = ("/media", "/output", "/data", "/tmp")
+SALIDA_ROOT = "/output"
+
+
+def check_out_path(path):
+    """La salida de un trabajo tiene que estar dentro de OUTPUT_ROOT."""
+    if not path or not isinstance(path, str):
+        raise ValueError("ruta de salida vacía")
+    if "\x00" in path or ".." in path.replace("\\", "/").split("/"):
+        raise ValueError("ruta de salida con '..': %r" % path)
+    norm = os.path.normpath(path)
+    if not (norm == SALIDA_ROOT or norm.startswith(SALIDA_ROOT + "/")):
+        raise ValueError("salida fuera de lo permitido: %r" % path)
+    return norm
+
+
+def _args_rama(arg):
+    """Valores que pueden ser una ruta: el argumento entero y, si es --opt=valor, el valor."""
+    vals = [arg]
+    if arg.startswith("-") and "=" in arg:
+        vals.append(arg.split("=", 1)[1])
+    return vals
 
 
 def check_cmd(cmd):
@@ -158,10 +180,19 @@ def check_cmd(cmd):
         raise ValueError("el comando no es HandBrakeCLI: %r" % (cmd[0],))
     for arg in cmd[1:]:
         arg = str(arg)
-        if arg.startswith("/") and not arg.startswith(RUTAS_OK):
-            raise ValueError("ruta fuera de lo permitido: %r" % arg)
-        if arg.startswith("/") and ".." in arg.split("/"):
-            raise ValueError("ruta con '..': %r" % arg)
+        for val in _args_rama(arg):
+            if not val:
+                continue
+            if val.startswith("/"):
+                if ".." in val.split("/"):
+                    raise ValueError("ruta con '..': %r" % val)
+                norm = os.path.normpath(val)
+                if not any(norm == r or norm.startswith(r + "/") for r in RUTAS_OK):
+                    raise ValueError("ruta fuera de lo permitido: %r" % val)
+            else:
+                partes = val.replace("\\", "/").split("/")
+                if ".." in partes:
+                    raise ValueError("ruta con '..': %r" % val)
     return True
 
 
@@ -218,6 +249,9 @@ PROCS = {}
 STOPPING = {"on": False}
 # cuántos a la vez: lo decide el servidor (Ajustes → Conversiones a la vez)
 SLOTS = {"n": 1}
+# el servidor permite una prueba extra estando lleno (agentes 7+, ajuste
+# «Poder ejecutar pruebas mientras codificas»)
+TEST_SLOT = {"on": False}
 
 
 def running_ids():
@@ -230,6 +264,8 @@ def _slots_from(ans):
         SLOTS["n"] = max(1, min(16, int(ans.get("slots") or 1)))
     except (TypeError, ValueError, AttributeError):
         pass
+    # servidor antiguo sin la clave: no hay hueco extra para pruebas
+    TEST_SLOT["on"] = bool(ans.get("test_slot"))
 
 
 def heartbeat_loop():
@@ -267,7 +303,8 @@ def run_job(job):
         except OSError:
             pass
 
-    out_dir = os.path.dirname(job["out_path"])
+    salida = check_out_path(job.get("out_path"))
+    out_dir = os.path.dirname(salida)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     cmd = local_cmd(list(job.get("cmd") or []))
@@ -398,6 +435,7 @@ def run_job(job):
 
     if FILE_UID and job.get("out_path"):
         try:
+            check_out_path(job["out_path"])
             os.chown(job["out_path"], FILE_UID, FILE_GID)
             d = os.path.dirname(job["out_path"])
             for _ in range(6):
@@ -413,9 +451,11 @@ def run_job(job):
         # se para el contenedor: la salida a medias no sirve; el servidor lo
         # devuelve a la cola para hacerlo entero
         try:
-            if job.get("out_path") and os.path.exists(job["out_path"]):
-                os.remove(job["out_path"])
-        except OSError:
+            if job.get("out_path"):
+                check_out_path(job["out_path"])
+                if os.path.exists(job["out_path"]):
+                    os.remove(job["out_path"])
+        except (OSError, ValueError):
             pass
         try:
             post("/api/worker/%d/finish" % jid,
@@ -627,6 +667,7 @@ def main():
     log("agente '%s' (%s) conectado a %s" % (NAME, HOST, SERVER))
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     warned = 0.0
+    extra_ask = 0.0
     while True:
         # sin biblioteca montada no se pide trabajo: el comando fallaría y el
         # trabajo quedaría marcado como error sin motivo
@@ -646,6 +687,26 @@ def main():
         elif not running_ids():
             do_tasks()
         if len(running_ids()) >= SLOTS["n"]:
+            # lleno: si el servidor da hueco extra, pedirlo (una prueba, o un
+            # trabajo normal si la prueba en curso ocupa el hueco sobrante)
+            if TEST_SLOT["on"] and time.time() - extra_ask >= max(POLL, 5):
+                extra_ask = time.time()
+                try:
+                    ans = post("/api/worker/claim",
+                               {"worker": NAME, "host": HOST, "version": VERSION,
+                                "encoders": encoders(), "extra": True})
+                except Exception as e:  # noqa: BLE001
+                    log("sin conexión con el servidor:", e)
+                    time.sleep(POLL)
+                    continue
+                _slots_from(ans)
+                job = ans.get("job")
+                if job and not job.get("error"):
+                    with RUNNING_LOCK:
+                        RUNNING.add(job.get("job_id"))
+                    threading.Thread(target=_run_slot, args=(job,), daemon=True,
+                                     name="job-%s" % job.get("job_id")).start()
+                    continue
             time.sleep(2)
             continue
         try:

@@ -15,13 +15,14 @@
       <div class="crumbs" id="crumbs"></div>
     </div>
   </div>
+  <nav class="tabs">
+    <button class="tab on" id="tab-lib" data-i18n="tab.library">Biblioteca</button>
+    <button class="tab" id="tab-pending" data-i18n="tab.pending">Pendientes</button>
+    <button class="tab" id="tab-queue" data-i18n="tab.queue">Cola <span class="pill" id="queuecount">0</span></button>
+    <button class="tab" id="tab-tests" data-i18n="tab.tests">Prueba</button>
+    <button class="tab" id="tab-settings" data-i18n="tab.settings">Ajustes</button>
+  </nav>
   <div class="actions">
-    <nav class="tabs">
-      <button class="tab on" id="tab-lib" data-i18n="tab.library">Biblioteca</button>
-      <button class="tab" id="tab-pending" data-i18n="tab.pending">Pendientes</button>
-      <button class="tab" id="tab-queue" data-i18n="tab.queue">Cola <span class="pill" id="queuecount">0</span></button>
-      <button class="tab" id="tab-settings" data-i18n="tab.settings">Ajustes</button>
-    </nav>
     <input id="search" type="search" data-i18n-placeholder="search" placeholder="Buscar por nombre…" autocomplete="off">
     <label class="dim small" id="reclabel" style="display:flex;align-items:center;gap:6px;cursor:pointer"
            data-i18n-title="recursive.title"
@@ -143,16 +144,25 @@
   <div class="empty" id="jobsempty" hidden data-i18n="queue.empty">No hay conversiones en la cola.</div>
 </section>
 
+<section id="view-tests" hidden>
+  <div class="queuehead">
+    <div>
+      <h2 data-i18n="tests.title">Prueba de conversión</h2>
+      <p class="dim" data-i18n="tests.subtitle">Convierte un trozo de 30 s de la mitad del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.</p>
+    </div>
+  </div>
+  <div id="tests" class="tests"></div>
+  <div class="empty" id="testsempty" hidden data-i18n="tests.empty">No hay pruebas.</div>
+</section>
+
 <section id="view-settings" hidden>
   <div class="queuehead">
     <div>
       <h2 data-i18n="settings.title">Ajustes</h2>
       <p class="dim" id="settingsinfo" data-i18n="settings.subtitle">Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.</p>
     </div>
-    <div class="actions">
-      <button class="btn" id="settingssave" data-i18n="settings.save">Guardar</button>
-    </div>
   </div>
+  <div class="setssave"><button class="btn" id="settingssave" data-i18n="settings.save">Guardar</button></div>
   <div class="settings" id="settingsbox"></div>
 </section>
 
@@ -168,6 +178,9 @@
   <label class="dim" for="worker" data-i18n="lib.machine">Máquina:</label>
   <select id="worker"></select>
   <button id="convert" class="btn" data-i18n="lib.convert">Convertir</button>
+  <button id="testconv" class="btn ghost" data-i18n="lib.test"
+          data-i18n-title="lib.test.title"
+          title="Convierte un trozo de 30 s de la mitad del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.">Probar conversión</button>
   <button id="clearsel" class="btn ghost" data-i18n="lib.clear">Limpiar</button>
 </div>
 

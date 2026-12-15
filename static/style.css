@@ -24,7 +24,7 @@ a{color:var(--accent);text-decoration:none}
 
 /* header */
 .top{
-  display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;
+  display:flex;justify-content:flex-start;align-items:center;gap:16px;flex-wrap:wrap;
   padding:12px 18px;background:var(--panel);border-bottom:1px solid var(--line);
   position:sticky;top:0;z-index:20;
 }
@@ -35,7 +35,7 @@ a{color:var(--accent);text-decoration:none}
 .crumbs a:hover{color:var(--accent)}
 .crumbs .sep{opacity:.4}
 .crumbs .cur{color:var(--txt)}
-.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}
 input[type=search]{
   background:var(--panel2);border:1px solid var(--line);color:var(--txt);
   border-radius:8px;padding:8px 12px;min-width:220px;font-size:13px;outline:none;
@@ -52,6 +52,9 @@ input[type=search]:focus{border-color:var(--accent)}
 .btn.ghost.danger{color:var(--other)}
 .btn.ghost.danger:hover{color:var(--other);border-color:var(--other)}
 .btn[disabled]{opacity:.5;cursor:default}
+/* controles bloqueados (p. ej. autosustituir sin Analizar SSIM): bien visibles como bloqueados */
+input:disabled,select:disabled{opacity:.45;cursor:not-allowed;pointer-events:none}
+.setrow:has(input:disabled) label{opacity:.5;cursor:not-allowed}
 
 /* sin conexión con el servidor */
 .netbar{background:#3b1d1d;color:#fca5a5;border-bottom:1px solid #7f1d1d;font-size:12.5px;
@@ -81,6 +84,9 @@ input[type=search]:focus{border-color:var(--accent)}
 .chip small{color:var(--dim)}
 .chip.on{border-color:var(--accent);background:#14263a}
 .chip-all{border-style:dashed}
+.chipfilter{display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:6px 4px;
+  font-size:12.5px;color:var(--dim);cursor:pointer;user-select:none}
+.chipfilter input{accent-color:var(--accent)}
 
 /* folders */
 .folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;padding:14px 18px}
@@ -156,7 +162,7 @@ input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);cursor:po
 tbody tr.sel{background:#12283f}
 
 .selbar{
-  position:fixed;left:0;right:0;bottom:33px;z-index:18;display:flex;gap:12px;align-items:center;
+  position:fixed;left:0;right:0;bottom:33px;z-index:18;display:flex;gap:8px;align-items:center;
   padding:10px 18px;background:#16283c;border-top:1px solid #2c4a6b;
   box-shadow:0 -6px 18px rgba(0,0,0,.35);font-size:13px;flex-wrap:wrap;
 }
@@ -164,9 +170,19 @@ tbody tr.sel{background:#12283f}
   background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:8px;
   padding:7px 10px;font-size:13px;max-width:min(420px,60vw);
 }
+/* con «Probar conversión» la barra tiene que caber en una fila en escritorio */
+.selbar{gap:6px}
+.selbar select{max-width:min(300px,42vw)}
+.selbar .btn{padding:6px 9px}
 #selcount{font-weight:600}
 
 .queuehead{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:18px 18px 6px;flex-wrap:wrap}
+/* en Ajustes el botón Guardar está siempre visible, pegado bajo la cabecera,
+   alineado con el borde derecho del contenido centrado */
+.setssave{position:fixed;top:calc(var(--top-h, 66px) + 10px);
+  right:18px;z-index:19;display:flex;
+  justify-content:flex-end;padding:0;pointer-events:none}
+.setssave .btn{pointer-events:auto;box-shadow:0 6px 16px rgba(0,0,0,.35)}
 .queuehead h2{font-size:15px;margin:0}
 .queuehead p{margin:2px 0 0;font-size:12px}
 .jobs{padding:8px 18px 80px;display:flex;flex-direction:column;gap:10px;max-width:1100px}
@@ -317,6 +333,11 @@ body.browsing #folders .folder{cursor:progress}
 .plitem small{white-space:nowrap}
 .plitem.editing{border-bottom-color:transparent}
 .plitem .btn{margin-left:auto}
+/* Duplicar / Editar / Borrar juntos y pegados a la derecha, alineados entre filas */
+.plitem > span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plitem .plactions{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;
+  flex:none;margin-left:auto}
+.plitem .plactions .btn{margin-left:0;white-space:nowrap}
 /* editor de un perfil: CRF y velocidad, dentro de la lista */
 .pledit{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
   padding:8px 10px;margin:2px 0 8px;display:flex;flex-direction:column;gap:6px}
@@ -338,7 +359,8 @@ body.browsing #folders .folder{cursor:progress}
 .dropzone.busy{opacity:.55}
 
 /* ---------- ajustes ---------- */
-.settings{padding:8px 18px 80px;max-width:860px;display:flex;flex-direction:column;gap:14px}
+.settings{padding:8px 18px 80px;max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+#view-settings .queuehead{max-width:860px;margin:0 auto;padding-left:18px;padding-right:18px;width:100%}
 .setgroup{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 .settitle{font-size:12px;font-weight:700;color:var(--accent);text-transform:uppercase;
   letter-spacing:.4px;margin-bottom:8px}
@@ -446,3 +468,67 @@ body.browsing #folders .folder{cursor:progress}
 /* campo numérico ajustado a su rango (ver app.js) */
 input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 .rangehint{margin-left:8px;font-size:11.5px;color:#fcd34d}
+/* pestaña Prueba: tarjetas con reproductor del resultado */
+.tests{padding:8px 18px 80px;display:flex;flex-direction:column;gap:10px;max-width:1100px}
+.testcard .checks{margin-top:8px}
+.testvideo{display:block;width:100%;max-height:460px;margin-top:10px;background:#000;border-radius:8px}
+/* «Probar conversión» en amarillo, junto a Convertir */
+#testconv{background:#d29922;border-color:#d29922;color:#1b1404;font-weight:600}
+#testconv:hover{background:#e3a92f;border-color:#e3a92f}
+#testconv:disabled{opacity:.45}
+
+/* Duplicar en azul y Editar en verde (Borrar sigue en rojo fantasma) */
+.plitem .plactions .btn.dup{background:var(--accent);color:#05121f;border:1px solid var(--accent)}
+.plitem .plactions .btn.edit{background:var(--h265);color:#05121f;border:1px solid var(--h265)}
+.plitem .plactions .btn.del{background:var(--other);color:#160404;border:1px solid var(--other)}
+[data-theme="light"] .plitem .plactions .btn.del{color:#fff}
+/* botones Duplicar/Editar/Borrar: hover suave */
+.plitem .plactions .btn{transition:transform .16s ease, box-shadow .16s ease,
+  background .16s ease, border-color .16s ease, color .16s ease}
+.plitem .plactions .btn:hover{transform:translateY(-1px);box-shadow:0 3px 8px rgba(0,0,0,.28)}
+.plitem .plactions .btn:active{transform:translateY(0) scale(.97)}
+/* el formulario de Editar (en línea) y el de Duplicar/Nuevo aparecen con animación */
+.pledit{animation:form-in .24s cubic-bezier(.2,.8,.25,1) both;transform-origin:top}
+.pcreate{animation:form-in .26s cubic-bezier(.2,.8,.25,1) both;transform-origin:top}
+@keyframes form-in{from{opacity:0;transform:translateY(-8px) scaleY(.94)}to{opacity:1;transform:none}}
+/* al borrar un perfil, la fila se va desvaneciendo y encogiendo */
+.plitem.removing{box-sizing:border-box;overflow:hidden;pointer-events:none;
+  animation:plitem-out .3s ease forwards}
+@keyframes plitem-out{to{opacity:0;transform:translateX(18px);height:0;
+  padding-top:0;padding-bottom:0;border-bottom-color:transparent}}
+#presetsmodal:not([hidden]) .modalbox{animation:presets-in .18s ease-out both}
+@keyframes presets-in{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){
+  .plitem .plactions .btn, #presetsmodal:not([hidden]) .modalbox,
+  .pledit, .pcreate, .plitem.removing{animation:none;transition:none}
+}
+
+/* ---------- botones de la Cola con color: que se vean pulsables ---------- */
+#view-queue .job .btn[data-act],
+#view-queue .job .qmove .btn{color:#071018 !important;border:0;font-weight:600}
+#view-queue .job .btn[data-act="cancel"],
+#view-queue .job .btn[data-act="del"]{background:#f87171}
+#view-queue .job .btn[data-act="pause"]{background:#eab308}
+#view-queue .job .btn[data-act="resume"],
+#view-queue .job .btn[data-act="replace"]{background:#34d399}
+#view-queue .job .btn[data-act="retry"],
+#view-queue .job .btn[data-act="jup"],
+#view-queue .job .btn[data-act="jdown"]{background:#60a5fa}
+#view-queue .job .btn[data-act="undo"]{background:#fb923c}
+#view-queue .job .btn[data-act="ssim"]{background:#2dd4bf}
+#view-queue .job .btn[data-act="log"],
+#view-queue .job .btn[data-act="dequeue"]{background:#94a3b8}
+#holdbtn.ghost{background:#eab308 !important;color:#1b1404 !important;border:0;font-weight:600}
+#bulkreplace,#bulkresume{background:#34d399 !important;color:#071018 !important;border:0;font-weight:600}
+#bulkpause{background:#eab308 !important;color:#1b1404 !important;border:0;font-weight:600}
+#bulkretry,#bulktop,#bulkbottom,#bulkworkergo{background:#60a5fa !important;color:#071018 !important;border:0;font-weight:600}
+#bulkssim{background:#2dd4bf !important;color:#071018 !important;border:0;font-weight:600}
+#bulkundo{background:#fb923c !important;color:#071018 !important;border:0;font-weight:600}
+#bulkcancel,#bulkdel{background:#f87171 !important;color:#071018 !important;border:0;font-weight:600}
+#bulkdelout,#replacestop{background:#f87171 !important;color:#071018 !important;border:0;font-weight:600}
+#bulkclear{background:#94a3b8 !important;color:#071018 !important;border:0;font-weight:600}
+/* prueba de conversión: acciones con color */
+#view-tests .testcard .btn[data-tact]{border:0;font-weight:600}
+#view-tests .testcard .btn[data-tact="full"]{background:#34d399;color:#071018}
+#view-tests .testcard .btn[data-tact="cancel"]{background:#eab308;color:#1b1404}
+#view-tests .testcard .btn[data-tact="del"]{background:#f87171;color:#071018}

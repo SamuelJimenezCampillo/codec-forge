@@ -29,6 +29,10 @@ const state = {
   // resumen de cada trabajo seleccionado (estado, si tiene salida…), esté
   // cargado en la lista o no: con «Seleccionar todo» pueden ser miles
   jobInfo: new Map(),
+  tests: [],         // pruebas de conversión de la pestaña Prueba
+  // filtros: ocultar ficheros con una conversión terminada sin sustituir
+  hideConvertedLib: localStorage.getItem("hideConvertedLib") === "1",
+  hideConvertedPending: localStorage.getItem("hideConvertedPending") !== "0",
   jobFilter: localStorage.getItem("jobFilter") || "",   // filtro de la cola por estado
   // la cola se pide por páginas: se carga más al llegar al final (scroll infinito)
   jobLimit: 200,
@@ -55,7 +59,7 @@ window.fetch = async (url, opts) => {
 const I18N = {
   es: {
     "title": "Codec Forge · Biblioteca",
-    "tab.library": "Biblioteca", "tab.pending": "Pendientes", "tab.queue": "Cola", "tab.settings": "Ajustes",
+    "tab.library": "Biblioteca", "tab.pending": "Pendientes", "tab.queue": "Cola", "tab.tests": "Prueba", "tab.settings": "Ajustes",
     "search": "Buscar por nombre…",
     "recursive": "Ficheros de subcarpetas",
     "recursive.title": "Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.",
@@ -73,11 +77,16 @@ const I18N = {
     "queue.selectall": "Seleccionar todo", "queue.selectall.title": "Marcar o desmarcar todos los trabajos de la lista",
     "queue.empty": "No hay conversiones en la cola.",
     "lib.profile": "Perfil:", "lib.machine": "Máquina:", "lib.convert": "Convertir", "lib.clear": "Limpiar",
+    "lib.test": "Probar conversión",
+    "lib.test.title": "Convierte un trozo de 30 s de la mitad del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
+    "tests.title": "Prueba de conversión",
+    "tests.subtitle": "Convierte un trozo de 30 s de la mitad del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
+    "tests.empty": "No hay pruebas.",
     "settings.title": "Ajustes",
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
     "settings.save": "Guardar",
     "presets.title": "Perfiles de HandBrake",
-    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con «Nuevo perfil…» o Duplicar creas uno sin pasar por HandBrake; con Editar cambias el CRF y la velocidad de un perfil. Lo que crees o edites se guarda en «Importados».",
+    "presets.help": "Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con «Nuevo perfil…» o Duplicar creas uno sin pasar por HandBrake. El botón «Editar» abre el editor del perfil (calidad y velocidad); desde ahí, «Editar perfil completo…» abre este formulario con todas las opciones. Lo que crees o edites se guarda en «Importados».",
     "presets.import": "Importar presets.json…", "presets.download": "Descargar los actuales",
     "presets.clear": "Quitar los importados", "presets.new": "Nuevo perfil…",
     "presets.drop": "Arrastra aquí el presets.json exportado de HandBrake",
@@ -89,7 +98,7 @@ const I18N = {
   },
   en: {
     "title": "Codec Forge · Library",
-    "tab.library": "Library", "tab.pending": "Pending", "tab.queue": "Queue", "tab.settings": "Settings",
+    "tab.library": "Library", "tab.pending": "Pending", "tab.queue": "Queue", "tab.tests": "Test", "tab.settings": "Settings",
     "search": "Search by name…",
     "recursive": "Files in subfolders",
     "recursive.title": "Also lists the files inside subfolders, not just this folder’s. The folders are still there to go into.",
@@ -107,11 +116,16 @@ const I18N = {
     "queue.selectall": "Select all", "queue.selectall.title": "Check or uncheck every job in the list",
     "queue.empty": "The queue is empty.",
     "lib.profile": "Profile:", "lib.machine": "Machine:", "lib.convert": "Convert", "lib.clear": "Clear",
+    "lib.test": "Try conversion",
+    "lib.test.title": "Converts a 30 s chunk from the middle of the video and checks it like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
+    "tests.title": "Conversion test",
+    "tests.subtitle": "Converts a 30 s chunk from the middle of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
+    "tests.empty": "No tests yet.",
     "settings.title": "Settings",
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
     "settings.save": "Save",
     "presets.title": "HandBrake profiles",
-    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With “New profile…” or Duplicate you create one without going through HandBrake; with Edit you change a profile's CRF and speed. Whatever you create or edit is saved under «Importados».",
+    "presets.help": "Your presets are read from presets.json (read-only). You can import others exported from the HandBrake GUI: they are kept apart and added to the list when converting, without touching the original file. With “New profile…” or Duplicate you create one without going through HandBrake. The “Edit” button opens the profile editor (quality and speed); from there, “Full profile edit…” opens this form with every option. Whatever you create or edit is saved under «Importados».",
     "presets.import": "Import presets.json…", "presets.download": "Download current file",
     "presets.clear": "Remove imported", "presets.new": "New profile…",
     "presets.drop": "Drop the presets.json exported from HandBrake here",
@@ -242,6 +256,7 @@ function params(extra = {}) {
     offset: state.offset,
     limit: state.limit,
     recursive: state.recursive ? "1" : "0",
+    hide_converted: state.hideConvertedLib ? "1" : "0",
     ...extra,
   }).toString();
 }
@@ -315,7 +330,19 @@ function renderChips(d) {
       <span class="dot" style="background:${dotColor(s.codec)}"></span>
       ${esc(codecLabel(s.codec, d.labels))} <b>${s.count}</b> <small>${fmtSize(s.size)}</small></div>`;
   }
+  html += `<label class="chipfilter" title="${esc(L(
+    "Oculta los ficheros que ya tienen una conversión terminada cuyo original todavía no se ha sustituido.",
+    "Hides files that already have a finished conversion whose original has not been replaced yet."))}">
+      <input type="checkbox" id="hideconvlib"${state.hideConvertedLib ? " checked" : ""}>
+      ${L("Ocultar convertidos sin sustituir", "Hide converted, not replaced")}</label>`;
   el.innerHTML = html;
+  const hc = el.querySelector("#hideconvlib");
+  if (hc) hc.addEventListener("change", () => {
+    state.hideConvertedLib = hc.checked;
+    localStorage.setItem("hideConvertedLib", hc.checked ? "1" : "0");
+    state.offset = 0;
+    load();
+  });
   el.querySelectorAll(".chip").forEach((c) =>
     c.addEventListener("click", () => {
       const codec = c.dataset.codec;
@@ -478,7 +505,9 @@ function renderSelbar() {
   const inLib = state.view === "lib";
   bar.hidden = !inLib;
   document.body.style.paddingBottom = inLib ? "70px" : "";
-  $("#convert").disabled = n === 0;
+  $("#convert").disabled = n === 0 || !!state.convertBusy;
+  const tb = $("#testconv");
+  if (tb) tb.disabled = n === 0 || !!state.testBusy;
   $("#clearsel").disabled = n === 0;
   if (n === 0) {
     $("#selcount").textContent = L("Ningún fichero seleccionado", "No files selected");
@@ -737,9 +766,11 @@ function tracksPreviewText(pv, total) {
 }
 
 $("#convert").addEventListener("click", async () => {
+  if (state.convertBusy) return;
   const paths = [...state.selected];
   if (!paths.length) return;
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
+  state.convertBusy = true;
   $("#convert").disabled = true;
   try {
     const pv = await tracksPreview(paths);
@@ -771,7 +802,235 @@ $("#convert").addEventListener("click", async () => {
     await pollJobs();
     setView("queue");
   } finally {
-    $("#convert").disabled = false;
+    state.convertBusy = false;
+    renderSelbar();
+  }
+});
+
+
+/* ---------------- prueba de conversión ---------------- */
+function fmtMinSeg(s) {
+  s = Math.max(0, Math.round(Number(s) || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}`
+           : `${m}:${String(ss).padStart(2, "0")}`;
+}
+
+function testSig(t) {
+  return JSON.stringify([t.status, t.verify_ok, t.ssim, t.ssim_requested, t.verify,
+    t.out_path, t.out_size, t.message, t.finished, t.preset_full, t.worker,
+    t.test_at, t.duration, t.video]);
+}
+
+function testChecksHtml(prueba) {
+  let checks = [];
+  try { checks = prueba.verify ? JSON.parse(prueba.verify) : []; } catch (e) { checks = []; }
+  const okAll = prueba.verify_ok === 1;
+  const passed = checks.filter((c) => c.ok).length;
+  const ssim = prueba.ssim != null
+    ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
+        "Similitud entre el trozo original y el convertido, de 0 a 1: no es un porcentaje. Por encima de 0,98 no se nota; entre 0,95 y 0,98 la pérdida es fina; por debajo de 0,95 conviene revisar el perfil.",
+        "Similarity between the original chunk and the converted one, 0 to 1: not a percentage. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile."))}">SSIM ${Number(prueba.ssim).toFixed(4)}</span>`
+    : (prueba.ssim_requested ? `<span class="tag">${L("calidad: analizando…", "quality: analysing…")}</span>` : "");
+  const rows = checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
+      <span class="cico">${c.ok ? "✓" : "✗"}</span>
+      <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
+      <small>${esc(tdetail(c.detail || ""))}</small></div>`).join("");
+  return `<div class="verify ${okAll ? "ok" : "warn"}">
+      <span class="vbtn" style="cursor:default">${okAll ? L("✓ verificado", "✓ verified") : L("⚠ revisar", "⚠ check")} ${checks.length ? `(${passed}/${checks.length})` : ""}</span>
+      ${ssim}
+    </div>
+    <div class="checks">${rows}</div>`;
+}
+
+function testCardHtml(t) {
+  const maq = (t.worker || "local") === "local" ? L("este servidor", "this server") : esc(t.worker);
+  const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
+  const activo = t.status === "queued" || t.status === "running";
+  const barPct = t.status === "done" ? 100 : pct;
+  const pctTxt = t.status === "running"
+    ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "")
+    : "";
+  const msg = t.message ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(t.message))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
+  const video = (t.status === "done" && t.video && t.out_path)
+    ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${t.id}/video"></video>
+       <div class="dim small">${L("Guardado en", "Saved in")}: <code>${esc(t.out_path)}</code></div>`
+    : "";
+  const checks = t.status === "done" ? testChecksHtml(t) : "";
+  const buttons = [
+    (t.status === "done")
+      ? `<button class="btn tiny" data-tact="full" data-id="${t.id}">${L("Convertir completamente", "Convert full video")}</button>` : "",
+    activo ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
+    !activo ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
+  ].filter(Boolean).join(" ");
+  return `<div class="job testcard ${t.status}" data-id="${t.id}">
+    <div class="jobtop">
+      <div class="jobname" title="${esc(t.path || t.name)}">${esc(t.name)}</div>
+      <span class="st ${t.status}">${statusLabel(t.status)}</span>
+    </div>
+    <div class="jobmeta dim small">${esc(t.preset_full || t.preset || "")} · 🖥 ${maq} · ${L("del minuto", "from minute")} ${fmtMinSeg(t.test_at)} · ${Math.round(t.duration || 30)} s · ${fmtDate(t.created)}</div>
+    <div class="bar"><div class="bar-fill" data-testbar style="width:${barPct}%"></div></div>
+    <div class="jobmeta dim small" data-testpct>${pctTxt}</div>
+    ${msg}
+    ${checks}
+    ${video}
+    <div class="jobactions">${buttons}</div>
+  </div>`;
+}
+
+// Repinta sin destruir lo que no ha cambiado: el <video> en marcha no se
+// recarga cada vez que el sondeo actualiza el progreso.
+function renderTests(list) {
+  const box = $("#tests");
+  if (!box) return;
+  const empty = $("#testsempty");
+  if (empty) empty.hidden = list.length > 0;
+  const existentes = new Map([...box.children].map((el) => [String(el.dataset.id), el]));
+  const keep = new Set();
+  let pos = 0;
+  for (const t of list) {
+    const id = String(t.id);
+    const sig = testSig(t);
+    let el = existentes.get(id);
+    if (el && el.dataset.sig === sig) {
+      keep.add(el);
+      const bar = el.querySelector("[data-testbar]");
+      if (bar) bar.style.width = (t.status === "done" ? 100 : Math.max(0, Math.min(100, Number(t.progress) || 0))) + "%";
+      const pctEl = el.querySelector("[data-testpct]");
+      if (pctEl) {
+        const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
+        pctEl.textContent = t.status === "running"
+          ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "") : "";
+      }
+      const msgEl = el.querySelector("[data-testmsg]");
+      if (msgEl) msgEl.innerHTML = t.message ? `<span>${esc(tmsg(t.message))}</span>` : "";
+      // solo mover si no está ya en su sitio: quitar y reinsertar un <video>
+      // lo pausa aunque el orden no haya cambiado
+      if (box.children[pos] !== el) box.insertBefore(el, box.children[pos] || null);
+      pos += 1;
+      continue;
+    }
+    const d = document.createElement("div");
+    d.innerHTML = testCardHtml(t);
+    el = d.firstElementChild;
+    el.dataset.sig = sig;
+    el.dataset.id = id;
+    keep.add(el);
+    box.insertBefore(el, box.children[pos] || null);
+    pos += 1;
+  }
+  for (const el of [...box.children]) if (!keep.has(el)) el.remove();
+}
+
+async function pollTests() {
+  const seq = (pollTests._seq = (pollTests._seq || 0) + 1);
+  clearTimeout(pollTests._t);
+  if (state.view !== "tests") return;
+  let activo = false;
+  try {
+    const r = await fetch("/api/tests");
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    if (seq !== pollTests._seq) return;
+    state.tests = d.tests || [];
+    renderTests(state.tests);
+    activo = state.tests.some((t) => t.status === "queued" || t.status === "running");
+  } catch (e) {
+    // red caída o servidor reiniciándose: se reintenta sin perder la vista
+  }
+  if (seq !== pollTests._seq) return;
+  clearTimeout(pollTests._t);
+  pollTests._t = setTimeout(pollTests, activo ? 1500 : 15000);
+}
+
+$("#testconv").addEventListener("click", async () => {
+  if (state.testBusy) return;
+  const paths = [...state.selected];
+  if (!paths.length) return;
+  if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
+  state.testBusy = true;
+  const btn = $("#testconv");
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/tests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad"); return; }
+    const sk = d.skipped || [];
+    let msg = L(`${d.created} prueba(s) en marcha: un trozo de 30 s de la mitad del vídeo`,
+               `${d.created} test(s) running: a 30 s chunk from the middle of the video`);
+    const por = {};
+    sk.forEach((s) => { por[s.reason] = (por[s.reason] || 0) + 1; });
+    if (por.outside) msg += L(` · ${por.outside} fuera de la biblioteca`, ` · ${por.outside} outside the library`);
+    if (por.queued) msg += L(` · ${por.queued} ya tienen una prueba en marcha`, ` · ${por.queued} already have a test running`);
+    if (por.missing) msg += L(` · ${por.missing} no existen`, ` · ${por.missing} do not exist`);
+    if (por.probe) msg += L(` · ${por.probe} sin duración legible`, ` · ${por.probe} with unreadable duration`);
+    if (por.cut) {
+      msg += L(` · ${por.cut} no se pudieron cortar`, ` · ${por.cut} could not be cut`);
+      if (!d.created && sk.length === 1 && sk[0].detail) msg += `: ${sk[0].detail}`;
+    }
+    toast(msg, d.created ? "ok" : "bad", sk.length ? 9000 : 5000);
+    if (d.created) {
+      state.selected.clear();
+      state.selSizes.clear();
+      state.allSelView = "";
+      markRows(false);
+      syncSelectAll();
+      setView("tests");
+    }
+  } finally {
+    state.testBusy = false;
+    renderSelbar();
+  }
+});
+
+$("#tests").addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("button[data-tact]");
+  if (!b) return;
+  const id = b.dataset.id, act = b.dataset.tact;
+  const t = (state.tests || []).find((x) => String(x.id) === String(id));
+  if (act === "cancel") {
+    b.disabled = true;
+    try {
+      const r = await fetch(`/api/jobs/${id}/cancel`, { method: "POST" });
+      if (!r.ok) {
+        b.disabled = false;
+        toast(L("No se pudo cancelar la prueba", "Could not cancel the test"), "bad");
+      }
+    } catch (e) {
+      b.disabled = false;
+      toast(L("No se pudo cancelar la prueba", "Could not cancel the test"), "bad");
+    }
+    pollTests();
+    return;
+  }
+  if (act === "del") {
+    const donde = t && t.out_path ? `\n\n${t.out_path}` : "";
+    if (!confirm(L(`¿Borrar la prueba y su vídeo?${donde}`, `Delete the test and its video?${donde}`))) return;
+    b.disabled = true;
+    const r = await fetch(`/api/tests/${id}`, { method: "DELETE" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { b.disabled = false; toast(d.detail || L("No se pudo borrar la prueba", "Could not delete the test"), "bad"); return; }
+    toast(L("Prueba borrada", "Test deleted"), "ok");
+    pollTests();
+    return;
+  }
+  if (act === "full") {
+    if (!t) return;
+    const maq = (t.worker || "local") === "local" ? L("este servidor", "this server") : t.worker;
+    if (!confirm(L(`¿Encolar la conversión completa de «${t.name}» con el perfil «${t.preset_full}» en ${maq}?\n\nSe borrará la prueba.`,
+                   `Queue the full conversion of “${t.name}” with profile “${t.preset_full}” on ${maq}?\n\nThe test will be deleted.`))) return;
+    b.disabled = true;
+    const r = await fetch(`/api/tests/${id}/full`, { method: "POST" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { b.disabled = false; toast(d.detail || L("No se pudo encolar la conversión", "Could not queue the conversion"), "bad"); return; }
+    if (d.warning) toast(d.warning, "bad", 9000);
+    else toast(L("Conversión completa encolada", "Full conversion queued"), "ok");
+    await pollJobs();
+    setView("queue");
   }
 });
 
@@ -798,6 +1057,8 @@ if (window.ResizeObserver) {
 // los mensajes de estado los escribe el servidor en español; aquí se traducen
 const MSGS = [
   [/^completado y verificado(.*)$/i, (m, rest) => `completed and verified${tmsg(rest)}`],
+  [/^ \(prueba\)$/i, () => " (test)"],
+  [/^prueba sin salida$/i, () => "test produced no output"],
   [/^completado, revisar(.*)$/i, (m, rest) => `completed, needs review${tmsg(rest)}`],
   [/^arrancando HandBrakeCLI$/i, () => "starting HandBrakeCLI"],
   [/^cancelado por el usuario$/i, () => "cancelled by the user"],
@@ -1315,7 +1576,8 @@ function renderJobs() {
     const canCancel = j.status === "running" || j.status === "queued";
     let verifyHtml = "";
     if (j.status === "done") {
-      const checks = j.verify ? JSON.parse(j.verify) : [];
+      let checks = [];
+      try { checks = j.verify ? JSON.parse(j.verify) : []; } catch (e) { checks = []; }
       const okAll = j.verify_ok === 1;
       const passed = checks.filter((c) => c.ok).length;
       verifyHtml = `<div class="verify ${okAll ? "ok" : "warn"}">
@@ -1982,15 +2244,19 @@ function setView(v) {
   $("#view-lib").hidden = v !== "lib";
   $("#view-queue").hidden = v !== "queue";
   $("#view-pending").hidden = v !== "pending";
+  $("#view-tests").hidden = v !== "tests";
   $("#view-settings").hidden = v !== "settings";
   $("#tab-lib").classList.toggle("on", v === "lib");
   $("#tab-queue").classList.toggle("on", v === "queue");
   $("#tab-pending").classList.toggle("on", v === "pending");
+  $("#tab-tests").classList.toggle("on", v === "tests");
   $("#tab-settings").classList.toggle("on", v === "settings");
   $("#search").style.display = v === "lib" ? "" : "none";
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
   $("#reclabel").style.display = v === "lib" ? "flex" : "none";
+  if (v === "lib") load();
   if (v === "queue") pollJobs();
+  if (v === "tests") pollTests();
   if (v === "pending") { updateScopeLabels(); loadPending(); }
   if (v === "settings") renderSettings();
   renderSelbar();
@@ -1999,6 +2265,7 @@ function setView(v) {
 }
 $("#tab-lib").addEventListener("click", () => setView("lib"));
 $("#tab-queue").addEventListener("click", () => setView("queue"));
+$("#tab-tests").addEventListener("click", () => setView("tests"));
 $("#tab-pending").addEventListener("click", () => setView("pending"));
 $("#tab-settings").addEventListener("click", () => setView("settings"));
 
@@ -2013,6 +2280,7 @@ function pendingQuery(target) {
     preset: state.pendingPreset || "",
     worker: state.pendingWorker || state.worker || "local",
     folders: state.pendingAll === state.path ? 5000 : 60,
+    show_converted: state.hideConvertedPending ? "0" : "1",
   }).toString();
 }
 
@@ -2078,12 +2346,23 @@ function updateScopeLabels() {
   if (target === "av1") opts.splice(1, 0, { scope: "other", label: `${TARGET_LABEL[OTHER_TARGET[target]]} → ${tl}` });
   if (!opts.some((o) => o.scope === state.pendingScope)) state.pendingScope = "pending";
   box.innerHTML = opts.map((o) =>
-    `<button class="sbtn${o.scope === state.pendingScope ? " on" : ""}" data-scope="${o.scope}">${esc(o.label)}</button>`).join("");
+    `<button class="sbtn${o.scope === state.pendingScope ? " on" : ""}" data-scope="${o.scope}">${esc(o.label)}</button>`).join("") +
+    `<label class="chipfilter" title="${esc(L(
+      "Oculta los ficheros que ya tienen una conversión terminada cuyo original todavía no se ha sustituido. Al desmarcarlo vuelven a la lista como pendientes.",
+      "Hides files that already have a finished conversion whose original has not been replaced yet. Uncheck it to list them as pending again."))}">
+      <input type="checkbox" id="hideconvpending"${state.hideConvertedPending ? " checked" : ""}>
+      ${L("Ocultar convertidos sin sustituir", "Hide converted, not replaced")}</label>`;
   box.querySelectorAll(".sbtn").forEach((b) => b.addEventListener("click", () => {
     state.pendingScope = b.dataset.scope;
     box.querySelectorAll(".sbtn").forEach((x) => x.classList.toggle("on", x === b));
     loadPending();
   }));
+  const hc = box.querySelector("#hideconvpending");
+  if (hc) hc.addEventListener("change", () => {
+    state.hideConvertedPending = hc.checked;
+    localStorage.setItem("hideConvertedPending", hc.checked ? "1" : "0");
+    loadPending();
+  });
 }
 
 function renderPending(d, other) {
@@ -2295,8 +2574,7 @@ $("#targetsel").addEventListener("change", (e) => {
 
 $("#pendingpreset").addEventListener("change", (e) => {
   state.pendingPreset = e.target.value;
-  const d = state.pending;
-  if (d) renderPending(d, state.pendingOther);
+  loadPending();          // las estimaciones dependen del perfil: recalcularlas
 });
 
 /* ---------------- scan ---------------- */
@@ -2637,6 +2915,8 @@ function renderSettings() {
             "How many jobs each machine converts in parallel (this server and each agent). With a GPU (QSV, NVENC) or many cores 2 or more usually pays off: each one is a bit slower, but more finish per hour. If the machine is tight, keep 1. The change applies to whatever starts next; what is already converting carries on.")}</div>
         </div>
       </div>
+      ${check("settestswhile", st.tests_while_encoding, L("Poder ejecutar pruebas mientras codificas", "Run tests while converting"))}
+      ${check("settestpause", st.pause_encode_on_test, L("Pausar la conversión actual mientras se ejecuta una prueba", "Pause the current conversion while a test runs"))}
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Calidad", "Quality")}</div>
@@ -2644,6 +2924,19 @@ function renderSettings() {
       <div class="setrow">
         <label for="setssimmin">${L("Avisar si el SSIM baja de", "Warn if SSIM drops below")}</label>
         <div><input id="setssimmin" type="number" min="0.5" max="1" step="0.01" value="${Number(st.ssim_min ?? 0.95)}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setautoreplace">${L("Sustituir el original automáticamente tras convertir", "Replace the original automatically after converting")}</label>
+        <div>
+          <input id="setautoreplace" type="checkbox"${st.auto_replace && st.ssim_auto ? " checked" : ""}${st.ssim_auto ? "" : " disabled"}>
+          ${st.ssim_auto ? "" : `<div class="dim small">${L("Primero activa «Analizar SSIM tras cada conversión»: sin el SSIM no se puede decidir si sustituir.", "First enable “Run SSIM after every conversion”: without SSIM there is no way to decide whether to replace.")}</div>`}
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="setautoreplacessim">${L("SSIM mínimo para sustituir", "Minimum SSIM to replace")}</label>
+        <div><input id="setautoreplacessim" type="number" min="0.5" max="1" step="0.01" value="${Number(st.auto_replace_ssim ?? 0.98)}"${st.ssim_auto && st.auto_replace ? "" : " disabled"}>
+          <div class="dim small">${L("Solo sustituye si pasan todas las comprobaciones (las 10) y el SSIM es igual o mayor que este valor. Si alguna falla o el SSIM es menor, la conversión se queda en la Cola sin sustituir.", "Only replaces when every check passes (all 10) and SSIM is equal to or above this value. If any check fails or SSIM is lower, the conversion stays in the Queue unreplaced.")}</div>
+        </div>
       </div>
     </div>
     <div class="setgroup">
@@ -3060,6 +3353,10 @@ $("#settingssave").addEventListener("click", async () => {
     notify_queue: $("#setnqueue").checked,
     notify_group_minutes: Number($("#setngroup").value || 0),
     retention_days: Number($("#setretention").value || 0),
+    tests_while_encoding: $("#settestswhile").checked,
+    pause_encode_on_test: $("#settestpause").checked,
+    auto_replace: $("#setautoreplace").checked,
+    auto_replace_ssim: Number($("#setautoreplacessim").value || 0.98),
   };
   const wattsOff = [];
   document.querySelectorAll("#setwatts [data-watts]").forEach((el) => {
@@ -3102,6 +3399,8 @@ $("#settingssave").addEventListener("click", async () => {
       scan_interval_hours: L("Rescanear cada (horas)", "Rescan every (hours)"),
       scan_workers: L("Hilos de ffprobe", "ffprobe workers"),
       ssim_min: L("Umbral de SSIM", "SSIM threshold"),
+      auto_replace: L("Sustituir el original automáticamente", "Replace the original automatically"),
+      auto_replace_ssim: L("SSIM mínimo para sustituir", "Minimum SSIM to replace"),
       price_kwh: L("Precio de la luz", "Electricity price"),
       retention_days: L("Días de retención", "Retention days"),
       notify_group_minutes: L("Agrupar avisos", "Group notices"),
@@ -3161,6 +3460,7 @@ function presetEditor(p) {
     <div class="pleditrow"><span>${L("Nombre", "Name")}</span><div><input data-name type="text" value="${esc(nombre)}"></div></div>
     <div class="pleditfoot">
       <button class="btn tiny" data-save="${esc(p.full)}">${L("Guardar", "Save")}</button>
+      <button class="btn tiny ghost" data-editprofile="${esc(p.full)}"><span role="img" aria-label="perfil">👤</span> ${L("Editar perfil completo…", "Full profile edit…")}</button>
       <button class="btn tiny ghost" data-cancel="1">${L("Cancelar", "Cancel")}</button>
       <span class="dim small">${p.imported
         ? L("Se modifica este perfil importado.", "This imported profile is modified in place.")
@@ -3191,13 +3491,17 @@ function creatorAudioOf(p) {
 
 function creatorMachinesText(enc) {
   if (!enc) return "";
-  const m = (enc.machines || []).map((x) => x === "local" ? L("este servidor", "this server") : x);
+  const m = (enc.machines || []).map((x) => esc(x === "local" ? L("este servidor", "this server") : x));
   return m.length
     ? L(`Disponible en: ${m.join(", ")}`, `Available on: ${m.join(", ")}`)
     : `⚠ ${L("Ninguna máquina conectada tiene este codificador.", "No connected machine has this encoder.")}`;
 }
 
 function creatorForm(base, list, opts) {
+  const editMode = !!(state.presetCreate && state.presetCreate.mode === "edit");
+  const nombreBase = editMode
+    ? (base.imported ? base.name : base.name + L(" (editado)", " (edited)"))
+    : base.name + L(" (mío)", " (mine)");
   const sel = (id, pares, actual, extra = "") => `<select data-f="${id}" ${extra}>${pares.map(([v, t]) =>
     `<option value="${esc(v)}" ${String(v) === String(actual) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
   const row = (label, html, tip = "") => `<div class="pleditrow"><span>${label}</span><div>${html}${tip ? `<div class="dim small">${tip}</div>` : ""}</div></div>`;
@@ -3211,10 +3515,15 @@ function creatorForm(base, list, opts) {
   const res = base.height >= 2000 ? "2160" : base.height >= 1000 ? "1080" : base.height >= 700 ? "720" : "";
   const aenc = creatorAudioOf(base);
   return `<div class="pcreate" data-base="${esc(base.full)}">
-    <h4>${L("Nuevo perfil", "New profile")}</h4>
-    ${row(L("A partir de", "Based on"), sel("base", list.map((p) => [p.full, p.full]), base.full),
-          L("Lo que no cambies aquí (filtros, opciones avanzadas…) se copia de este perfil.", "Anything not changed here (filters, advanced options…) is copied from this profile."))}
-    ${row(L("Nombre", "Name"), `<input data-f="name" type="text" value="${esc(state.presetCreate.name || base.name + L(" (mío)", " (mine)"))}">`)}
+    <h4>${editMode ? L("Editar perfil", "Edit profile") : L("Nuevo perfil", "New profile")}</h4>
+    ${row(L("A partir de", "Based on"),
+          editMode ? `<span>${esc(base.full)}</span><input type="hidden" data-f="base" value="${esc(base.full)}">`
+                   : sel("base", list.map((p) => [p.full, p.full]), base.full),
+          editMode ? "" : L("Lo que no cambies aquí (filtros, opciones avanzadas…) se copia de este perfil.", "Anything not changed here (filters, advanced options…) is copied from this profile."))}
+    ${row(L("Nombre", "Name"), `<input data-f="name" type="text" value="${esc(state.presetCreate.name || nombreBase)}">`,
+          editMode ? (base.imported
+            ? L("Se guardarán los cambios en este perfil.", "Changes will be saved to this profile.")
+            : L("Este perfil es de HandBrake (solo lectura): se guardará una copia en «Importados».", "This is a HandBrake profile (read-only): a copy will be saved under «Importados».")) : "")}
     <div class="pcsec">${L("Vídeo", "Video")}</div>
     ${row(L("Codificador", "Encoder"), sel("encoder", encPares, enc) +
           ` <label class="pnode"><input type="checkbox" data-f="ten_bit"${diez ? " checked" : ""}${encOpt && !encOpt.ten_bit ? " disabled" : ""}> 10 bits</label>` +
@@ -3250,7 +3559,7 @@ function creatorForm(base, list, opts) {
     ${row(L("Quemar en la imagen", "Burn into the picture"), sel("sub_burn", [["none", L("No", "No")], ["foreign", L("Solo los forzados (diálogos en otro idioma)", "Forced only (foreign dialogue)")], ["first", L("La primera pista", "The first track")]],
           ["none", "foreign", "first"].includes(base.sub_burn) ? base.sub_burn : "none"))}
     <div class="pleditfoot">
-      <button class="btn tiny" data-pc="create">${L("Crear perfil", "Create profile")}</button>
+      <button class="btn tiny" data-pc="create">${editMode ? L("Guardar cambios", "Save changes") : L("Crear perfil", "Create profile")}</button>
       <button class="btn tiny ghost" data-pc="test" data-tip="${esc(L("Convierte 5 s de un vídeo de prueba con HandBrake en este servidor, sin guardar el perfil.", "Converts 5 s of a test video with HandBrake on this server, without saving the profile."))}">${L("Probar", "Test")}</button>
       <button class="btn tiny ghost" data-pc="cancel">${L("Cancelar", "Cancel")}</button>
       <span class="dim small">${L("Se guarda en «Importados». El audio usa un único códec para todas las pistas.", "It is saved under «Importados». Audio uses a single codec for every track.")}</span>
@@ -3279,7 +3588,11 @@ async function creatorOptions() {
 
 async function renderPresetsList() {
   const box = $("#presetslist");
-  box.innerHTML = `<p class="dim small">${L("Cargando…", "Loading…")}</p>`;
+  // sin «Cargando…» cuando ya hay lista: quitarla y volver a pintarla hacía
+  // parpadear el panel entero en cada clic (editar, duplicar, borrar…)
+  const tenia = box.children.length > 0;
+  const scroll = box.scrollTop;
+  if (!tenia) box.innerHTML = `<p class="dim small">${L("Cargando…", "Loading…")}</p>`;
   const d = await (await fetch("/api/presets")).json();
   const list = d.presets || [];
   let creador = "";
@@ -3317,12 +3630,15 @@ async function renderPresetsList() {
         return `<div class="plitem${abierto ? " editing" : ""}">
           <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
           <small class="dim">${esc(meta)}</small>
-          <button class="btn tiny ghost" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
-          <button class="btn tiny ghost" data-edit="${esc(p.full)}">${L("Editar", "Edit")}</button>
-          ${p.imported ? `<button class="btn tiny ghost danger" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
+          <span class="plactions">
+            <button class="btn tiny dup" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
+            <button class="btn tiny edit" data-edit="${esc(p.full)}" title="${esc(L("Abre el editor del perfil: CRF y velocidad, y desde ahí «Editar perfil completo…» para cambiar cualquier opción", "Opens the profile editor: CRF and speed, and from there “Full profile edit…” to change any option"))}">${L("Editar", "Edit")}</button>
+            ${p.imported ? `<button class="btn tiny del" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
+          </span>
         </div>${abierto ? presetEditor(p) : ""}`;
       }).join("")}
     </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
+  if (tenia) box.scrollTop = scroll;
   creatorRestore();
 }
 
@@ -3406,10 +3722,11 @@ $("#presetslist").addEventListener("change", (e) => {
   }
 });
 
-$("#presetsnew").addEventListener("click", () => {
-  state.presetCreate = { base: state.preset || "", name: "" };
+$("#presetsnew").addEventListener("click", async () => {
+  state.presetCreate = { base: state.preset || "", name: "", mode: "new" };
   state.presetEdit = null;
-  renderPresetsList();
+  await renderPresetsList();
+  $("#presetslist").scrollTop = 0;
 });
 
 $("#presetslist").addEventListener("click", async (e) => {
@@ -3418,21 +3735,35 @@ $("#presetslist").addEventListener("click", async (e) => {
     const full = dele.dataset.delpreset;
     const nombre = full.split("/").pop();
     if (!confirm(L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`, `Delete the profile “${nombre}”? This cannot be undone.`))) return;
+    // la fila se va desvaneciendo y encogiendo antes de desaparecer
+    const fila = dele.closest(".plitem");
+    if (fila) {
+      fila.style.height = fila.offsetHeight + "px";
+      fila.classList.add("removing");
+      await new Promise((ok) => setTimeout(ok, 300));
+    }
     const r = await fetch("/api/presets/delete", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ full }),
     });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { toast(d.detail || L("No se pudo borrar el perfil", "Could not delete the profile"), "bad"); return; }
+    if (!r.ok) {
+      if (fila) { fila.classList.remove("removing"); fila.style.height = ""; }
+      toast(d.detail || L("No se pudo borrar el perfil", "Could not delete the profile"), "bad");
+      return;
+    }
     if (state.presetEdit === full) state.presetEdit = null;
     await loadPresets();
+    fillPendingPresets();
     await renderPresetsList();
+    if (state.view === "pending") loadPending();
+    if (state.view === "settings") renderSettings();
     toast(L("Perfil borrado", "Profile deleted"), "ok");
     return;
   }
   const dup = e.target.closest("[data-dup]");
   if (dup) {
-    state.presetCreate = { base: dup.dataset.dup, name: "" };
+    state.presetCreate = { base: dup.dataset.dup, name: "", mode: "new" };
     state.presetEdit = null;
     await renderPresetsList();
     $("#presetslist").scrollTop = 0;
@@ -3460,14 +3791,28 @@ $("#presetslist").addEventListener("click", async (e) => {
           (d.log ? `<details><summary class="dim small">${L("Log de HandBrake", "HandBrake log")}</summary><pre>${esc(d.log)}</pre></details>` : "");
         return;
       }
-      const r = await fetch("/api/presets/create", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const editando = !!(state.presetCreate && state.presetCreate.mode === "edit");
+      const antes = editando ? state.presetCreate.base : null;
+      const r = await fetch(editando ? "/api/presets/update" : "/api/presets/create", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(editando ? { full: body.base, fields: body.fields } : body),
+      });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) { out.innerHTML = `<div class="pctest bad">✗ ${esc(d.detail || L("No se pudo crear", "Could not create"))}</div>`; return; }
+      if (!r.ok) { out.innerHTML = `<div class="pctest bad">✗ ${esc(d.detail || L("No se pudo guardar", "Could not save"))}</div>`; return; }
       state.presetCreate = null;
-      toast(L(`Perfil creado: ${d.full}`, `Profile created: ${d.full}`), "ok");
+      if (editando) {
+        toast(d.replaced ? L(`Perfil actualizado: ${d.full}`, `Profile updated: ${d.full}`)
+                         : L(`Perfil creado: ${d.full}`, `Profile created: ${d.full}`), "ok");
+        if (state.preset === antes) state.preset = d.full;
+        state.presetAsk = d.samples > 0 ? { full: d.full, samples: d.samples } : null;
+      } else {
+        toast(L(`Perfil creado: ${d.full}`, `Profile created: ${d.full}`), "ok");
+      }
       await loadPresets();
       await renderPresetsList();
       fillPendingPresets();
+      if (state.view === "pending") loadPending();
+      if (state.view === "settings") renderSettings();
     } finally {
       pc.disabled = false;
     }
@@ -3500,6 +3845,17 @@ $("#presetslist").addEventListener("click", async (e) => {
   if (ed) {
     state.presetEdit = state.presetEdit === ed.dataset.edit ? null : ed.dataset.edit;
     renderPresetsList();
+    return;
+  }
+  const ep = e.target.closest("[data-editprofile]");
+  if (ep) {
+    state.presetCreate = { base: ep.dataset.editprofile, name: "", mode: "edit" };
+    state.presetEdit = null;
+    await renderPresetsList();
+    const lista = $("#presetslist");
+    if (lista) lista.scrollTop = 0;
+    const form = $("#presetslist .pcreate");
+    if (form && form.scrollIntoView) form.scrollIntoView({ block: "start" });
     return;
   }
   if (e.target.closest("[data-cancel]")) {
@@ -3650,7 +4006,10 @@ $("#presetsclear").addEventListener("click", async () => {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { toast(d.detail || L("No se pudieron quitar", "Could not remove them"), "bad", 10000); return; }
   await loadPresets();
+  fillPendingPresets();
   await renderPresetsList();
+  if (state.view === "pending") loadPending();
+  if (state.view === "settings") renderSettings();
   toast(L("Perfiles importados eliminados", "Imported profiles removed"), "ok");
 });
 
@@ -3674,6 +4033,7 @@ $("#presetsclear").addEventListener("click", async () => {
   pollScan();
   pollJobs();
   if (p.get("v") === "queue") setView("queue");
+  else if (p.get("v") === "tests") setView("tests");
   else if (p.get("v") === "pending") setView("pending");
 })();
 
@@ -3688,6 +4048,16 @@ function fmtNum(n) {
 }
 
 document.addEventListener("change", (e) => {
+  const el0 = e.target;
+  if (el0 && (el0.id === "setssimauto" || el0.id === "setautoreplace")) {
+    const ssim = $("#setssimauto"), ar = $("#setautoreplace"), val = $("#setautoreplacessim");
+    if (ssim && ar) {
+      if (!ssim.checked) ar.checked = false;
+      ar.disabled = !ssim.checked;
+      if (val) val.disabled = !ssim.checked || !ar.checked;
+    }
+    return;
+  }
   const el = e.target;
   if (!(el instanceof HTMLInputElement) || el.type !== "number" || el.disabled) return;
   const soloAvisar = !!el.closest("#presetsmodal");

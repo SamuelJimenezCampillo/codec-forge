@@ -34,6 +34,8 @@ SKIP_DIRS = {
     "~snapshot",              # NetApp y otros por SMB
     "@__thumb",               # miniaturas de QNAP
     ORIGINALS_NAME.lower(),
+    "handbrake",              # salida de Codec Forge (HandBrake/Convertidos) dentro
+    "convertidos",            # de la biblioteca: no es biblioteca, es ruido
 }
 
 # codec_name de ffprobe -> etiqueta normalizada
@@ -259,10 +261,13 @@ def _cached(conn, size, mtime, path):
 
 
 def scan(force=False):
-    if state["running"]:
-        return False
-    _set(running=True, total=0, done=0, skipped=0, errors=0, started=time.time(),
-         finished=None, error=None, current="", active=0)
+    # reservar el escaneo es atómico: dos peticiones a la vez no pueden lanzar
+    # dos hilos que comparten contadores y limpieza de caché
+    with _lock:
+        if state["running"]:
+            return False
+        state.update(running=True, total=0, done=0, skipped=0, errors=0,
+                     started=time.time(), finished=None, error=None, current="", active=0)
 
     def run():
         conn = db.connect()

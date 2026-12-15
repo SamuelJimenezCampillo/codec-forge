@@ -1,5 +1,49 @@
 # Cambios
 
+## 1.5.0 — 2026-12-15
+
+Probar antes de convertir (trozo de 30 s con reproductor), autosustitución
+condicionada a verificación y SSIM, colores y animaciones de interfaz, y una
+revisión completa del código antes de publicar.
+
+- **Probar conversión**: botón amarillo junto a «Convertir» en Biblioteca.
+  Corta un trozo de 30 s de la mitad del vídeo y lo pasa por HandBrake con las
+  mismas comprobaciones y SSIM que una conversión real, sin tocar la biblioteca
+  ni contar en la cola. El resultado sale en la pestaña **Prueba** con
+  reproductor, en `Convertidos/pruebas/`. «Convertir completamente» encola la
+  conversión real y borra la prueba; «Borrar prueba» la elimina. En Ajustes →
+  Conversión: «Poder ejecutar pruebas mientras codificas» (una prueba extra por
+  máquina; agente v7 anuncia el hueco) y «Pausar la conversión actual mientras
+  se ejecuta una prueba» (no pisa pausas manuales ni de Jellyfin/Plex).
+- **Autosustituir tras convertir**: en Ajustes → Calidad, casilla y SSIM mínimo
+  (0,5–1; por defecto 0,98). Solo sustituye si pasan todas las comprobaciones y
+  el SSIM es igual o mayor; si no, la conversión se queda en la Cola. Exige
+  «Analizar SSIM tras cada conversión» activado: sin él los controles quedan
+  bloqueados y el servidor lo valida. Solo afecta a conversiones terminadas con
+  el ajuste activo; si hay otra sustitución en curso, reintenta.
+- **Biblioteca**: la carpeta `HandBrake`/`Convertidos` ya no se escanea ni sale
+  en Biblioteca; filtro para ocultar convertidos sin sustituir; «Editar perfil»
+  en el formulario de creación.
+- **Perfiles**: un solo botón de edición por fila (**Editar**), con Duplicar en
+  azul, Editar en verde y Borrar en rojo; «Editar perfil completo…» dentro del
+  editor CRF/velocidad; animaciones al aparecer los formularios de editar y
+  duplicar y al desaparecer una fila borrada, sin parpadeo ni salto de scroll al
+  repintar; ayuda y textos actualizados.
+- **Interfaz**: pestañas (Biblioteca, Pendientes, Cola, Prueba, Ajustes) a la
+  izquierda; Ajustes centrado y botón Guardar siempre visible a la derecha;
+  botones de Cola (tarjetas y acciones en lote) y de Prueba con color.
+- **Revisión completa**: las pruebas de conversión ya no pueden sustituir el
+  original ni caer al vídeo completo si falta el trozo; una prueba en cola no
+  bloquea la conversión completa del mismo fichero; reintentar/cancelar prueba
+  limpia su trozo; si una prueba no arranca se reanuda el encode pausado; los
+  endpoints de agente exigen que el trabajo sea de esa máquina; el agente valida
+  la ruta de salida y opciones con rutas; se guarda el SSIM solo en rango;
+  `prune_finished` conserva las conversiones no sustituidas; ajustes rechazan
+  NaN/inf y booleanos ambiguos; escaneo concurrente atómico; frontend: el
+  reproductor no se pausa en cada sondeo, Convertir/Probar no permiten doble
+  envío, cambiar perfil recalcula Pendientes, los nombres de máquina se escapan
+  y borrar perfiles refresca selectores; 426 pruebas.
+
 ## 1.4.2 — 2026-12-14
 
 Revisión a fondo de dgongut (PR #13: pérdida de datos, agentes, acciones en

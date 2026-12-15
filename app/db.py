@@ -125,6 +125,13 @@ MIGRATIONS = [
     ("jobs", "interrupted", "INTEGER"),
     ("jobs", "backup_path", "TEXT"),
     ("jobs", "finish_rc", "INTEGER"),
+    # prueba de conversión: trozo de 30 s que se codifica y de dónde se sacó
+    ("jobs", "test_src", "TEXT"),
+    ("jobs", "test_at", "REAL"),
+    # conversión pausada automáticamente mientras se ejecuta una prueba
+    ("jobs", "pause_test", "INTEGER DEFAULT 0"),
+    # autosustitución pendiente de conocer el SSIM de una conversión terminada
+    ("jobs", "auto_replace_pending", "INTEGER DEFAULT 0"),
 ]
 
 

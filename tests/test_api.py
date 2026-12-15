@@ -342,5 +342,176 @@ class TestAhorroParcial(Base):
         self.assertFalse(carpeta["partial"])
 
 
+
+class TestPruebasApi(Base):
+    """Endpoints de la prueba de conversión."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(main.app)
+
+    def test_crear_sin_ficheros_o_perfil_desconocido(self):
+        r = self.client.post("/api/tests", json={"paths": [], "preset": PRESET})
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/tests", json={"paths": ["/x.mkv"], "preset": "no existe"})
+        self.assertEqual(r.status_code, 400)
+
+    def test_listar_solo_pruebas(self):
+        self.add_job("normal.mkv")                       # trabajo de cola normal
+        out = self.write(os.path.join(OUT, "pruebas", "p - prueba.mkv"), b"T" * 7)
+        jid = self.add_job("p.mkv", status="done", kind="test", out_path=out,
+                           out_size=7, preset_full=PRESET, verify_ok=1)
+        r = self.client.get("/api/tests")
+        self.assertEqual(r.status_code, 200)
+        tests = r.json()["tests"]
+        self.assertEqual([t["id"] for t in tests], [jid])
+        self.assertTrue(tests[0]["video"])
+        # y no aparece en la cola
+        cola = self.client.get("/api/jobs").json()["jobs"]
+        self.assertEqual([j["name"] for j in cola], ["normal.mkv"])
+
+    def test_video_de_la_prueba_y_range(self):
+        datos = b"0123456789" * 1000
+        out = self.write(os.path.join(OUT, "pruebas", "p - prueba.mkv"), datos)
+        jid = self.add_job("p.mkv", status="done", kind="test", out_path=out,
+                           out_size=len(datos), preset_full=PRESET, verify_ok=1)
+        r = self.client.get(f"/api/tests/{jid}/video")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.content, datos)
+        self.assertEqual(r.headers["content-type"], "video/x-matroska")
+        r2 = self.client.get(f"/api/tests/{jid}/video", headers={"Range": "bytes=10-19"})
+        self.assertEqual(r2.status_code, 206)
+        self.assertEqual(r2.content, datos[10:20])
+
+    def test_video_de_un_trabajo_normal_no_existe(self):
+        jid = self.add_job("normal.mkv", status="done")
+        self.assertEqual(self.client.get(f"/api/tests/{jid}/video").status_code, 404)
+
+    def test_borrar_prueba(self):
+        out = self.write(os.path.join(OUT, "pruebas", "p - prueba.mkv"), b"T" * 7)
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("p.mkv", status="done", kind="test", out_path=out,
+                           out_size=7, test_src=clip, preset_full=PRESET, verify_ok=1)
+        r = self.client.delete(f"/api/tests/{jid}")
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(os.path.exists(out))
+        self.assertFalse(os.path.exists(clip))
+        self.assertIsNone(self.job(jid))
+
+    def test_convertir_completamente_por_api(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "Peli.mkv"), b"O" * 100)
+        out = self.write(os.path.join(OUT, "pruebas", "Peli - prueba.mkv"), b"T" * 7)
+        clip = self.write(os.path.join(OUT, "pruebas", ".fuente-x.mkv"), b"S" * 30)
+        jid = self.add_job("Peli.mkv", status="done", kind="test", out_path=out,
+                           out_size=7, test_src=clip, verify_ok=1,
+                           preset_full=PRESET, worker="otro")
+        r = self.client.post(f"/api/tests/{jid}/full")
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertTrue(d["test_deleted"])
+        nuevo = self.job(d["job_id"])
+        self.assertEqual(nuevo["path"], src)
+        self.assertIsNone(self.job(jid))
+        self.assertFalse(os.path.exists(out))
+
+    def test_la_interfaz_trae_la_pestana_y_el_boton(self):
+        html = self.client.get("/").text
+        self.assertIn('id="tab-tests"', html)
+        self.assertIn('id="testconv"', html)
+        self.assertIn('id="view-tests"', html)
+
+    def test_ajustes_de_prueba_mientras_convierte(self):
+        r = self.client.put("/api/settings", json={"values": {
+            "tests_while_encoding": True, "pause_encode_on_test": True}})
+        self.assertEqual(r.status_code, 200)
+        st = self.client.get("/api/settings").json()["settings"]
+        self.assertTrue(st["tests_while_encoding"])
+        self.assertTrue(st["pause_encode_on_test"])
+        defaults = self.client.get("/api/settings").json()["defaults"]
+        self.assertFalse(defaults["tests_while_encoding"])
+        self.assertFalse(defaults["pause_encode_on_test"])
+
+    def test_ajustes_de_autosustituir(self):
+        r = self.client.put("/api/settings", json={"values": {
+            "ssim_auto": True, "auto_replace": True, "auto_replace_ssim": "0,975"}})
+        self.assertEqual(r.status_code, 200)
+        st = self.client.get("/api/settings").json()["settings"]
+        self.assertTrue(st["auto_replace"])
+        self.assertAlmostEqual(st["auto_replace_ssim"], 0.975)
+        defaults = self.client.get("/api/settings").json()["defaults"]
+        self.assertFalse(defaults["auto_replace"])
+        self.assertAlmostEqual(defaults["auto_replace_ssim"], 0.98)
+        # fuera de rango se ajusta y avisa
+        r = self.client.put("/api/settings", json={"values": {"auto_replace_ssim": 5}})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["settings"]["auto_replace_ssim"], 1.0)
+        self.assertTrue(r.json()["notes"])
+
+    def test_no_deja_autosustituir_sin_analizar_ssim(self):
+        r = self.client.put("/api/settings", json={"values": {
+            "ssim_auto": True, "auto_replace": True}})
+        self.assertTrue(r.json()["settings"]["auto_replace"])
+        # apagar el SSIM apaga la autosustitución y lo dice
+        r = self.client.put("/api/settings", json={"values": {"ssim_auto": False}})
+        st = r.json()["settings"]
+        self.assertFalse(st["auto_replace"])
+        self.assertTrue(any(n["key"] == "auto_replace" for n in r.json()["notes"]))
+        # y no se puede activar con el SSIM apagado
+        r = self.client.put("/api/settings", json={"values": {
+            "ssim_auto": False, "auto_replace": True}})
+        self.assertFalse(r.json()["settings"]["auto_replace"])
+        self.assertTrue(r.json()["notes"])
+
+
+class TestFiltroConvertidos(Base):
+    """Ocultar ficheros con una conversión terminada y sin sustituir."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(main.app)
+        for n in ("a.mkv", "b.mkv"):
+            self.conn.execute(
+                "INSERT INTO files (path, name, dir, size, duration, vcodec, mtime, ctime)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (os.path.join(LIB, "Peliculas", n), n, os.path.join(LIB, "Peliculas"),
+                 100, 60.0, "h264", 1.0, 1.0))
+        self.conn.commit()
+        out = self.write(os.path.join(OUT, "Peliculas", "a.mkv"), b"x")
+        self.add_job("a.mkv", status="done", out_path=out, out_size=1, verify_ok=1,
+                     preset_full=PRESET)
+
+    def test_biblioteca_oculta_el_convertido_sin_sustituir(self):
+        r = self.client.get("/api/browse", params={"path": "Peliculas"}).json()
+        self.assertEqual([f["name"] for f in r["files"]], ["a.mkv", "b.mkv"])
+        self.assertEqual(r["hidden_converted"], 0)
+        r = self.client.get("/api/browse", params={"path": "Peliculas",
+                                                   "hide_converted": True}).json()
+        self.assertEqual([f["name"] for f in r["files"]], ["b.mkv"])
+        self.assertEqual(r["total"], 1)
+        self.assertEqual(r["total_count"], 1)
+        self.assertEqual(r["hidden_converted"], 1)
+        r = self.client.get("/api/browse", params={"path": "Peliculas", "q": "a",
+                                                   "hide_converted": True}).json()
+        self.assertEqual(r["files"], [])
+        r = self.client.get("/api/browse/paths", params={"path": "Peliculas",
+                                                         "hide_converted": True}).json()
+        self.assertEqual([os.path.basename(f["path"]) for f in r["files"]], ["b.mkv"])
+
+    def test_si_se_sustituye_vuelve_a_salir(self):
+        self.conn.execute("UPDATE jobs SET replaced = 1 WHERE name = 'a.mkv'")
+        self.conn.commit()
+        r = self.client.get("/api/browse", params={"path": "Peliculas",
+                                                   "hide_converted": True}).json()
+        self.assertEqual([f["name"] for f in r["files"]], ["a.mkv", "b.mkv"])
+
+    def test_pendientes_puede_mostrarlos(self):
+        base = {"path": "Peliculas", "scope": "all", "target": "av1"}
+        oculto = self.client.get("/api/pending", params=base).json()
+        self.assertEqual(oculto["total"]["count"], 1)
+        self.assertEqual(oculto["converted"], 1)
+        visible = self.client.get("/api/pending", params={**base, "show_converted": True}).json()
+        self.assertEqual(visible["total"]["count"], 2)
+        self.assertEqual(visible["converted"], 1)
+
 if __name__ == "__main__":
     unittest.main()

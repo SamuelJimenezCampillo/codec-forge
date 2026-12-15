@@ -208,7 +208,13 @@ async def _idioma_peticion(request, call_next):
     return await call_next(request)
 
 
-def _files_where(base, sel, q, recursive):
+# ficheros con una conversión terminada cuyo original no se ha sustituido
+DONE_UNREPLACED = ("path IN (SELECT path FROM jobs WHERE status = 'done'"
+                   " AND COALESCE(replaced, 0) = 0"
+                   " AND COALESCE(kind, '') NOT IN ('bench', 'test'))")
+
+
+def _files_where(base, sel, q, recursive, hide_converted=False):
     """Filtro de la lista de ficheros: solo este nivel, o todo el subárbol si
     recursive=1, más los códecs marcados y la búsqueda."""
     if recursive:
@@ -224,6 +230,8 @@ def _files_where(base, sel, q, recursive):
     if q:
         where.append("name LIKE ? ESCAPE '\\'")
         params.append("%" + _esc(q) + "%")
+    if hide_converted:
+        where.append("NOT (" + DONE_UNREPLACED + ")")
     return " AND ".join(where), params
 
 
@@ -237,6 +245,7 @@ def browse(
     offset: int = 0,
     limit: int = 300,
     recursive: bool = False,
+    hide_converted: bool = False,
 ):
     rel = _rel_path(path)
     base = _abs(rel)
@@ -255,6 +264,12 @@ def browse(
         ).fetchall()
 
         # estadísticas del subárbol + agregado por subcarpeta
+        ocultos = set()
+        if hide_converted:
+            ocultos = {r["path"] for r in conn.execute(
+                "SELECT DISTINCT path FROM jobs WHERE status = 'done'"
+                " AND COALESCE(replaced, 0) = 0"
+                " AND COALESCE(kind, '') NOT IN ('bench', 'test')")}
         stats = {}
         dirs_map = {}
         total_count = 0
@@ -262,6 +277,8 @@ def browse(
         sel_count = 0
         sel_size = 0
         for r in rows:
+            if hide_converted and r["path"] in ocultos:
+                continue
             codec = r["vcodec"] or "desconocido"
             total_count += 1
             total_size += r["size"] or 0
@@ -280,9 +297,13 @@ def browse(
                 d["size"] += r["size"] or 0
                 d["codecs"][codec] = d["codecs"].get(codec, 0) + 1
 
-        wsql, params = _files_where(base, sel, q, recursive)
-
+        wsql, params = _files_where(base, sel, q, recursive, hide_converted)
         count = conn.execute(f"SELECT COUNT(*) c FROM files WHERE {wsql}", params).fetchone()["c"]
+        hidden = 0
+        if hide_converted:
+            wsql_all, params_all = _files_where(base, sel, q, recursive)
+            hidden = conn.execute(f"SELECT COUNT(*) c FROM files WHERE {wsql_all}",
+                                  params_all).fetchone()["c"] - count
         frows = conn.execute(
             f"SELECT * FROM files WHERE {wsql} ORDER BY {sort_col} {direction}, name ASC "
             f"LIMIT ? OFFSET ?",
@@ -319,6 +340,7 @@ def browse(
         "offset": offset,
         "limit": limit,
         "recursive": recursive,
+        "hidden_converted": hidden,
         "stats": sorted(stats.values(), key=lambda s: -s["size"]),
         "total_count": total_count,
         "total_size": total_size,
@@ -331,12 +353,13 @@ def browse(
     }
 
 @app.get("/api/browse/paths")
-def browse_paths(path: str = "", codecs: str = "", q: str = "", recursive: bool = False):
+def browse_paths(path: str = "", codecs: str = "", q: str = "", recursive: bool = False,
+                 hide_converted: bool = False):
     """Todos los ficheros de la vista actual (mismos filtros que /api/browse,
     sin paginar), para que «seleccionar todo» no se quede en los cargados."""
     base = _abs(_rel_path(path))
     sel = [c for c in (codecs or "").split(",") if c]
-    wsql, params = _files_where(base, sel, q, recursive)
+    wsql, params = _files_where(base, sel, q, recursive, hide_converted)
     conn = db.connect()
     try:
         rows = conn.execute(f"SELECT path, size FROM files WHERE {wsql}", params).fetchall()
@@ -363,6 +386,7 @@ class WorkerReq(BaseModel):
     job_id: int | None = None
     job_ids: list[int] | None = None      # agentes 4+: todos los que convierte ahora
     encoders: list[str] | None = None     # agentes nuevos: codificadores de su HandBrake
+    extra: bool = False                   # agente lleno: pide hueco extra (pruebas)
 
 
 class WorkerProgress(BaseModel):
@@ -389,18 +413,29 @@ def worker_heartbeat(req: WorkerReq):
     # solo los agentes nuevos informan de su trabajo en curso
     jobs.touch_worker(req.worker, req.host, req.version, req.job_id, reports_jobs=v >= 2,
                       encoders=req.encoders, job_ids=req.job_ids if v >= 4 else None)
-    return {"ok": True, "local": jobs.LOCAL_WORKER, "slots": jobs.worker_slots(req.worker)}
+    return {"ok": True, "local": jobs.LOCAL_WORKER, "slots": jobs.worker_slots(req.worker),
+            "test_slot": jobs.tests_while_encoding()}
 
 
 @app.post("/api/worker/claim")
 def worker_claim(req: WorkerReq):
     jobs.touch_worker(req.worker, req.host, req.version, encoders=req.encoders)
     # `slots`: cuántos puede llevar a la vez (los agentes 4+ piden hasta llenarlos)
-    return {"job": jobs.claim(req.worker), "slots": jobs.worker_slots(req.worker)}
+    # `test_slot`: puede pedir una prueba extra estando lleno (agentes 7+)
+    return {"job": jobs.claim(req.worker, extra=req.extra),
+            "slots": jobs.worker_slots(req.worker),
+            "test_slot": jobs.tests_while_encoding()}
 
 
 @app.post("/api/worker/{job_id}/progress")
 def worker_progress(job_id: int, req: WorkerProgress):
+    if not req.worker:
+        raise HTTPException(400, "falta el nombre de la máquina")
+    dueno = jobs.worker_owns(job_id, req.worker)
+    if dueno is None:
+        raise HTTPException(404, "no existe ese trabajo")
+    if not dueno:
+        raise HTTPException(403, "ese trabajo no es de esa máquina")
     jobs.touch_worker(req.worker)
     return jobs.worker_progress(job_id, req.pct, req.fps, req.eta, req.message)
 
@@ -419,12 +454,26 @@ class SsimIn(BaseModel):
 
 @app.post("/api/worker/{job_id}/ssim")
 def worker_ssim(job_id: int, body: SsimIn):
+    if not body.worker:
+        raise HTTPException(400, "falta el nombre de la máquina")
+    dueno = jobs.worker_owns(job_id, body.worker)
+    if dueno is None:
+        raise HTTPException(404, "no existe ese trabajo")
+    if not dueno:
+        raise HTTPException(403, "ese trabajo no es de esa máquina")
     jobs.save_ssim(job_id, body.ssim, (body.error or None))
     return {"ok": True}
 
 
 @app.post("/api/worker/{job_id}/finish")
 def worker_finish(job_id: int, req: WorkerFinish):
+    if not req.worker:
+        raise HTTPException(400, "falta el nombre de la máquina")
+    dueno = jobs.worker_owns(job_id, req.worker)
+    if dueno is None:
+        raise HTTPException(404, "no existe ese trabajo")
+    if not dueno:
+        raise HTTPException(403, "ese trabajo no es de esa máquina")
     jobs.touch_worker(req.worker)
     ok, err = jobs.worker_finish(job_id, req.rc, req.log, requeue=req.requeue)
     if not ok:
@@ -608,6 +657,21 @@ def presets_create(body: PresetCreate):
     return res
 
 
+class PresetUpdate(BaseModel):
+    full: str = ""
+    fields: dict = {}
+
+
+@app.post("/api/presets/update")
+def presets_update(body: PresetUpdate):
+    """Guarda el formulario de creación sobre un perfil (importado) o crea una
+    copia en «Importados» si el perfil es de HandBrake (solo lectura)."""
+    res, err = jobs.replace_preset(body.full, body.fields)
+    if err:
+        raise HTTPException(400, err)
+    return res
+
+
 @app.post("/api/presets/test")
 def presets_test(body: PresetCreate):
     """Convierte 5 s de un vídeo sintético con el perfil, sin guardarlo."""
@@ -647,6 +711,65 @@ def job_create(req: JobRequest):
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"created": len(ids), "ids": ids, "skipped": skipped}
+
+
+class TestRequest(BaseModel):
+    paths: list[str]
+    preset: str
+    worker: str = jobs.LOCAL_WORKER
+
+
+@app.post("/api/tests")
+def test_create(req: TestRequest):
+    """Pruebas de conversión: un trozo de 30 s de la mitad de cada vídeo."""
+    if not req.paths:
+        raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
+    try:
+        ids, skipped = jobs.start_test(req.paths, req.preset, req.worker)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"created": len(ids), "ids": ids, "skipped": skipped}
+
+
+@app.get("/api/tests")
+def test_list(limit: int = 50):
+    return {"tests": jobs.list_tests(limit)}
+
+
+@app.delete("/api/tests/{test_id}")
+def test_delete(test_id: int):
+    ok, removed, err = jobs.delete_test(test_id)
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": ok, "removed": removed}
+
+
+@app.post("/api/tests/{test_id}/full")
+def test_full(test_id: int):
+    """Encola la conversión completa y borra la prueba."""
+    try:
+        return jobs.full_test(test_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+_VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska",
+                ".mov": "video/quicktime"}
+
+
+@app.get("/api/tests/{test_id}/video")
+def test_video(test_id: int):
+    """Vídeo de una prueba, para el reproductor de la web (admite Range)."""
+    job = jobs.get_job(test_id)
+    if not job or (job.get("kind") or "") != "test":
+        raise HTTPException(404, jobs._T("no existe esa prueba", "no such test"))
+    f = jobs.output_file(job)
+    if not f:
+        raise HTTPException(404, jobs._T("el vídeo de la prueba ya no está",
+                                         "the test video is gone"))
+    ext = os.path.splitext(f)[1].lower()
+    return FileResponse(f, media_type=_VIDEO_TYPES.get(ext, "video/x-matroska"),
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/jobs/preview")
@@ -839,7 +962,7 @@ def job_bulk_delete(body: BulkIds):
 @app.get("/api/pending")
 def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending",
             include_done: bool = False, target: str = "av1", preset: str = "",
-            worker: str = "", folders: int = 60):
+            worker: str = "", folders: int = 60, show_converted: bool = False):
     rel = _rel_path(path)
     base = _abs(rel)
     sel = [c for c in (codecs or "").split(",") if c]
@@ -869,14 +992,17 @@ def pending(path: str = "", codecs: str = "", q: str = "", scope: str = "pending
         # los totales no bajaban hasta sustituir
         en_cola, convertidos = set(), set()
         for j in conn.execute(
-                "SELECT path, status FROM jobs WHERE COALESCE(kind, '') != 'bench'"
+                "SELECT path, status FROM jobs WHERE COALESCE(kind, '') NOT IN ('bench', 'test')"
                 " AND (status IN ('queued', 'running')"
                 "      OR (status = 'done' AND COALESCE(replaced, 0) = 0))"):
             (en_cola if j["status"] != "done" else convertidos).add(j["path"])
         convertidos -= en_cola
         n_cola = sum(1 for r in rows if r["path"] in en_cola)
         n_conv = sum(1 for r in rows if r["path"] in convertidos)
-        rows = [r for r in rows if r["path"] not in en_cola and r["path"] not in convertidos]
+        if not show_converted:
+            rows = [r for r in rows if r["path"] not in en_cola and r["path"] not in convertidos]
+        else:
+            rows = [r for r in rows if r["path"] not in en_cola]
         est = jobs.estimates(conn, target, preset, worker or None)
         thr_cache = {}
 
@@ -1105,14 +1231,15 @@ def scan(force: bool = False):
 
 
 @app.get("/api/export")
-def export(path: str = "", codecs: str = "", q: str = "", recursive: bool = True):
+def export(path: str = "", codecs: str = "", q: str = "", recursive: bool = True,
+           hide_converted: bool = False):
     """CSV de lo que enseña la tabla: con «Ficheros de subcarpetas» desmarcado,
     solo esta carpeta (antes exportaba siempre el subárbol entero). Sin el
     parámetro, como siempre."""
     rel = _rel_path(path)
     base = _abs(rel)
     sel = [c for c in (codecs or "").split(",") if c]
-    wsql, params = _files_where(base, sel, q, recursive)
+    wsql, params = _files_where(base, sel, q, recursive, hide_converted)
 
     conn = db.connect()
     rows = conn.execute(

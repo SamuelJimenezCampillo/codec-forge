@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 from . import db, scanner, settings as cfg
 
@@ -32,6 +33,10 @@ ORIGINALS_NAME = os.environ.get("ORIGINALS_DIR", "_Originales")
 # 0 = el original se BORRA definitivamente al sustituir (no ocupa espacio).
 # compatibilidad: valor inicial; el que manda es el ajuste "keep_originals"
 KEEP_ORIGINALS = os.environ.get("KEEP_ORIGINALS", "1") == "1"
+# pruebas de conversión: trozo de la mitad del vídeo que se guarda en
+# OUTPUT_ROOT/pruebas (no entra en la cola ni toca la biblioteca)
+PRUEBAS_DIR = "pruebas"
+TEST_SECONDS = 30
 
 
 def jf_url():
@@ -141,6 +146,39 @@ def worker_slots(worker, raw=None):
             except ValueError:
                 return 1
     return 1
+
+
+def tests_while_encoding():
+    """¿Se pueden lanzar pruebas de conversión mientras la máquina convierte?"""
+    try:
+        return bool(cfg.get("tests_while_encoding"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def pause_encode_on_test():
+    """¿Se pausa la conversión en marcha mientras dura una prueba?"""
+    try:
+        return bool(cfg.get("pause_encode_on_test"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def auto_replace_on():
+    """¿Sustituir el original automáticamente al terminar una conversión?"""
+    try:
+        return bool(cfg.get("auto_replace"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def auto_replace_ssim_min():
+    """SSIM mínimo para que la autosustitución sustituya (si es menor, no)."""
+    try:
+        v = float(cfg.get("auto_replace_ssim") if cfg.get("auto_replace_ssim") is not None else 0.98)
+    except Exception:  # noqa: BLE001
+        v = 0.98
+    return max(0.0, min(1.0, v))
 
 
 def worker_cap(version):
@@ -1479,6 +1517,70 @@ def create_preset(base_full, fields):
     return {"full": f"Importados/{nombre}", "name": nombre}, None
 
 
+def _guardar_importados(importados):
+    out = {"VersionMajor": 1, "VersionMinor": 0, "VersionMicro": 0,
+           "PresetList": list(importados.values())}
+    tmp = IMPORT_FILE + ".tmp"
+    os.makedirs(os.path.dirname(IMPORT_FILE) or ".", exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    os.replace(tmp, IMPORT_FILE)
+    _merge_cache["key"] = None
+    _presets_cache["mtime"] = None
+
+
+def replace_preset(full, fields):
+    """Guarda los cambios del formulario de creación sobre un perfil.
+
+    Un perfil de «Importados» se sustituye en su sitio (se puede renombrar,
+    como en `edit_preset`); uno de la GUI es de solo lectura, así que se crea
+    una copia en «Importados». Devuelve ({full, name, samples, replaced}, None)
+    o (None, error).
+    """
+    full = (full or "").strip().strip("/")
+    if not full:
+        return None, _T("sin perfil", "no profile")
+    if not full.startswith("Importados/"):
+        f = dict(fields or {})
+        if not str(f.get("name") or "").strip():
+            f["name"] = f"{full.split('/')[-1]} (editado)"
+        res, err = create_preset(full, f)
+        if err:
+            return None, err
+        return {"full": res["full"], "name": res["name"],
+                "samples": count_preset_stats(res["full"]), "replaced": False}, None
+    importados = {p.get("PresetName"): p for p in imported_nodes()}
+    viejo = full[len("Importados/"):]
+    if viejo not in importados:
+        return None, _T("no existe ese perfil", "no such profile")
+    nodo, err = build_preset(full, fields)
+    if err:
+        return None, err
+    nombre = str(nodo.get("PresetName") or "").strip()
+    gui_names = {p["name"] for p in load_presets() if not p["imported"]}
+    if nombre in gui_names:
+        return None, _T("ya hay un perfil de HandBrake con ese nombre",
+                        "a HandBrake profile already has that name")
+    if nombre != viejo and nombre in importados:
+        return None, _T("ya hay un perfil importado con ese nombre",
+                        "an imported profile already has that name")
+    importados.pop(viejo, None)
+    importados[nombre] = nodo
+    _guardar_importados(importados)
+    full_nuevo = f"Importados/{nombre}"
+    if nombre != viejo:
+        conn = db.connect()
+        try:
+            conn.execute("UPDATE jobs SET preset = ?, preset_full = ?"
+                         " WHERE status = 'queued' AND preset_full = ?",
+                         (nombre, full_nuevo, full))
+            conn.commit()
+        finally:
+            conn.close()
+    return {"full": full_nuevo, "name": nombre,
+            "samples": count_preset_stats(full_nuevo), "replaced": True}, None
+
+
 def test_preset(base_full, fields, seconds=5):
     """Convierte unos segundos de un vídeo sintético con el perfil SIN guardarlo.
 
@@ -1955,7 +2057,7 @@ def _queue_run_note(job_id):
         try:
             fila = conn.execute("SELECT status, verify_ok, size, out_size, kind FROM jobs"
                                 " WHERE id = ?", (job_id,)).fetchone()
-            if not fila or (fila["kind"] or "") == "bench" or \
+            if not fila or (fila["kind"] or "") in ("bench", "test") or \
                     fila["status"] not in ("done", "error"):
                 return
             try:
@@ -1973,7 +2075,7 @@ def _queue_run_note(job_id):
                     run["out"] = run.get("out", 0) + fila["out_size"]
             quedan = conn.execute(
                 "SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running')"
-                " AND COALESCE(kind, '') != 'bench'").fetchone()[0]
+                " AND COALESCE(kind, '') NOT IN ('bench', 'test')").fetchone()[0]
             total = run.get("ok", 0) + run.get("review", 0) + run.get("error", 0)
             if quedan:
                 db.set_meta(conn, RUN_KEY, json.dumps(run))
@@ -2030,12 +2132,15 @@ def _update_if(conn, job_id, _was, **fields):
 LOCAL_WORKER = "local"
 
 
-def _first_doable(conn, worker):
+def _first_doable(conn, worker, only_tests=False, skip_tests=False):
     """Primer trabajo en cola de esa máquina que su HandBrake puede hacer.
 
     Los que necesitan un codificador que la máquina no tiene (un perfil QSV en
     un equipo sin QSV) se saltan y se quedan en cola con el motivo, en vez de
     entregarse y fallar al instante con un «error 3» que no explica nada.
+
+    `only_tests` / `skip_tests` sirven para el hueco extra de las pruebas:
+    las pruebas van de una en una aunque la máquina tenga varios huecos.
     """
     tiene = machine_encoders(worker)
     rows = conn.execute(
@@ -2043,6 +2148,11 @@ def _first_doable(conn, worker):
         " ORDER BY COALESCE(priority, id), id", (LOCAL_WORKER, worker)).fetchall()
     for row in rows:
         job = dict(row)
+        es_prueba = (job.get("kind") or "") == "test"
+        if only_tests and not es_prueba:
+            continue
+        if skip_tests and es_prueba:
+            continue
         enc = preset_encoder(job.get("preset_full") or "")
         if tiene is None or not enc or enc in tiene:
             return job
@@ -2276,6 +2386,30 @@ def _spawn_watch(job, pid, out_path, note=""):
     threading.Thread(target=run, daemon=True, name="job-%s" % job["id"]).start()
 
 
+def _local_pick(conn):
+    """Siguiente trabajo para este servidor, mirando huecos y la prueba extra.
+
+    - Un trabajo normal solo si hay hueco normal (los encodes en pausa ocupan
+      hueco igual: siguen siendo un trabajo en marcha).
+    - Una prueba de conversión si queda hueco normal; y, con el ajuste
+      «Poder ejecutar pruebas mientras codificas» activo, una extra cuando la
+      máquina está llena. Las pruebas van de una en una por máquina.
+    """
+    running = [dict(r) for r in conn.execute(
+        "SELECT COALESCE(kind, '') AS kind FROM jobs WHERE status = 'running'"
+        " AND COALESCE(worker, ?) = ? AND finish_rc IS NULL",
+        (LOCAL_WORKER, LOCAL_WORKER))]
+    normales = sum(1 for r in running if r["kind"] != "test")
+    en_prueba = any(r["kind"] == "test" for r in running)
+    if normales < worker_slots(LOCAL_WORKER):
+        job = _first_doable(conn, LOCAL_WORKER, skip_tests=en_prueba)
+        if job:
+            return job
+    if tests_while_encoding() and not en_prueba:
+        return _first_doable(conn, LOCAL_WORKER, only_tests=True)
+    return None
+
+
 def _loop(orphans=()):
     """Reparte la cola de este servidor: lanza trabajos mientras queden huecos
     (Ajustes → Conversiones a la vez) y cada uno se vigila en su hilo."""
@@ -2292,16 +2426,12 @@ def _loop(orphans=()):
                 _set(paused=_T("cola en pausa", "queue paused"))
                 time.sleep(2)
                 continue
-            if len(local_running()) >= worker_slots(LOCAL_WORKER):
-                _set(paused=None)
-                time.sleep(1)
-                continue
             conn = db.connect()
-            job = _next_queued(conn)
+            job = _local_pick(conn)
             conn.close()
             if not job:
                 _set(paused=None)
-                time.sleep(2)
+                time.sleep(1)
                 continue
             if jf_pause() and pause_hits(LOCAL_WORKER):
                 busy, why, _m = jellyfin_transcode_state()
@@ -2310,7 +2440,18 @@ def _loop(orphans=()):
                     time.sleep(15)
                     continue
             _set(paused=None)
-            _run(job)             # prepara y lanza; el seguimiento va en su hilo
+            es_prueba = (job.get("kind") or "") == "test"
+            iniciado = False
+            try:
+                if es_prueba:
+                    _pause_for_test(LOCAL_WORKER)
+                iniciado = _run(job)   # prepara y lanza; el seguimiento va en su hilo
+            finally:
+                # si la prueba no llegó a arrancar (falla la preparación,
+                # HandBrake ausente, cancelada antes), no dejamos congelado
+                # el encode en marcha que se pausó para ella
+                if es_prueba and not iniciado:
+                    _resume_test_pause(LOCAL_WORKER)
         except Exception as e:  # noqa: BLE001
             time.sleep(3)
             if not job:
@@ -3005,20 +3146,93 @@ def _ssim_available(job):
     return True, None
 
 
+def _aviso_auto_replace(job_id, err):
+    try:
+        conn = db.connect()
+        try:
+            _update(conn, job_id,
+                    message=f"completado y verificado · no se pudo autosustituir: {err}"[:250])
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _auto_replace_retry(job_id, intentos=120):
+    """Reintenta la autosustitución mientras haya otra sustitución en curso."""
+    for _ in range(max(1, intentos)):
+        time.sleep(5)
+        ok, err = replace_original(job_id)
+        if ok:
+            return True
+        if err and ("sustitución en curso" in err or "replacement is already running" in err):
+            continue
+        if err and ("ya está sustituido" in err or "already replaced" in err):
+            return False
+        _aviso_auto_replace(job_id, err or _T("error desconocido", "unknown error"))
+        return False
+    _aviso_auto_replace(job_id, _T("sigue habiendo una sustitución en curso",
+                                   "a replacement is still running"))
+    return False
+
+
+def _lanzar_auto_replace(job_id):
+    ok, err = replace_original(job_id)
+    if ok:
+        return True
+    if err and ("sustitución en curso" in err or "replacement is already running" in err):
+        threading.Thread(target=_auto_replace_retry, args=(job_id,), daemon=True,
+                         name="auto-replace").start()
+        return False
+    _aviso_auto_replace(job_id, err or _T("error desconocido", "unknown error"))
+    return False
+
+
+def _auto_replace_after_ssim(job_id, value, job):
+    """¿Toca sustituir ese trabajo tras conocer su SSIM? (solo los que se
+    terminaron con la autosustitución activada, con todos los checks bien)."""
+    if not auto_replace_on() or value is None:
+        return False
+    if (job.get("kind") or "") in ("bench", "test"):
+        return False
+    if job.get("status") != "done" or not job.get("verify_ok") or job.get("replaced"):
+        return False
+    try:
+        if float(value) < auto_replace_ssim_min():
+            return False
+    except (TypeError, ValueError):
+        return False
+    return _lanzar_auto_replace(job_id)
+
+
 def save_ssim(job_id, value, error=None):
     """Guarda el resultado (lo use este servidor o un agente) y avisa si es bajo."""
     conn = db.connect()
     fila = None
     try:
         fila = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not fila:
+            return
         name = fila["name"] if fila else f"job {job_id}"
+        if not error:
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                error = _T("valor de SSIM no válido", "invalid SSIM value")
+            else:
+                if not (0.0 <= value <= 1.0) or value != value:
+                    error = _T("valor de SSIM fuera de rango", "SSIM value out of range")
         if error:
-            _update(conn, job_id, message=f"SSIM: {error}"[:200], ssim_requested=0)
+            _update(conn, job_id, message=f"SSIM: {error}"[:200], ssim_requested=0,
+                    auto_replace_pending=0)
         else:
-            _update(conn, job_id, ssim=value, ssim_at=time.time(), ssim_requested=0)
+            _update(conn, job_id, ssim=value, ssim_at=time.time(), ssim_requested=0,
+                    auto_replace_pending=0)
         conn.commit()
     finally:
         conn.close()
+    if fila and (fila["kind"] or "") == "test":
+        _rm_file(fila["test_src"])     # el trozo solo hacía falta para medir el SSIM
     # el aviso de fin ya enviado: se edita para que lleve la calidad al final
     if value is not None and not error and fila and fila["tg_msg_id"]:
         try:
@@ -3028,7 +3242,8 @@ def save_ssim(job_id, value, error=None):
     if value is None or error:
         return
     try:
-        umbral = float(cfg.get("ssim_min") or 0.95)
+        raw_min = cfg.get("ssim_min")
+        umbral = 0.95 if raw_min is None else float(raw_min)
         if value < umbral:
             notify_event("quality", _T(f"⚠ <b>Calidad baja</b>\n<i>{_tg(name[:80])}</i>\n"
                                        f"SSIM {value:.4f} (umbral {umbral:.2f})",
@@ -3037,11 +3252,19 @@ def save_ssim(job_id, value, error=None):
                          {"name": f"{name[:60]} (SSIM {value:.3f})"})
     except Exception:  # noqa: BLE001
         pass
+    # autosustitución: solo si esta conversión quedó pendiente de SSIM y lo pasó
+    try:
+        if value is not None and not error and fila and fila["auto_replace_pending"]:
+            _auto_replace_after_ssim(job_id, value, dict(fila))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _ssim_job(job):
     """Analiza en este servidor y guarda el resultado."""
     try:
+        if (job.get("kind") or "") in ("bench", "test"):
+            raise ValueError("test job")
         val = compute_ssim(job["path"], job["out_path"])
         save_ssim(job["id"], val)
     except Exception as e:  # noqa: BLE001
@@ -3073,6 +3296,9 @@ def request_ssim(job_id):
     if not row:
         return False, _T("no existe ese trabajo", "no such job")
     job = dict(row)
+    if (job.get("kind") or "") in ("bench", "test"):
+        return False, _T("las pruebas no necesitan análisis de calidad aparte",
+                        "tests do not need a separate quality check")
     ok, err = _ssim_available(job)
     if not ok:
         return False, err
@@ -3104,6 +3330,7 @@ def pending_ssim(worker, limit=3):
         rows = conn.execute(
             "SELECT id, path, out_path, name FROM jobs"
             " WHERE ssim_requested = 1 AND status = 'done'"
+            " AND COALESCE(kind, '') NOT IN ('bench', 'test')"
             " AND COALESCE(worker, ?) = ? AND out_path IS NOT NULL"
             " ORDER BY id LIMIT ?", (LOCAL_WORKER, worker, limit)).fetchall()
     finally:
@@ -3186,6 +3413,62 @@ def _pid_suspended(pid):
         return False
 
 
+def _pause_for_test(worker):
+    """Pausa los encodes en marcha de esa máquina mientras dura una prueba.
+
+    Solo si el ajuste «Pausar la conversión actual mientras se ejecuta una
+    prueba» está activo; una pausa manual o de Jellyfin/Plex manda y no se toca.
+    En local, `_pause_monitor` congela el proceso al ver `pause_test`; en un
+    agente, se pide con `pause_requested` y se reanuda al quitar la bandera.
+    """
+    if not pause_encode_on_test():
+        return
+    worker = worker or LOCAL_WORKER
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            "SELECT id FROM jobs WHERE status = 'running' AND COALESCE(worker, ?) = ?"
+            " AND COALESCE(kind, '') != 'test'"
+            " AND COALESCE(pause_manual, 0) = 0 AND COALESCE(pause_auto, 0) = 0"
+            " AND COALESCE(pause_test, 0) = 0", (LOCAL_WORKER, worker)).fetchall()
+        for r in rows:
+            campos = dict(pause_test=1, pause_since=time.time(),
+                          message="⏸ pausado mientras se hace una prueba")
+            if worker != LOCAL_WORKER:
+                campos["pause_requested"] = 1
+            _update(conn, r["id"], **campos)
+    finally:
+        conn.close()
+
+
+def _resume_test_pause(worker):
+    """Quita la pausa puesta para una prueba, sin pisar una pausa manual."""
+    worker = worker or LOCAL_WORKER
+    conn = db.connect()
+    try:
+        now = time.time()
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, pause_manual, pause_auto, pause_since, paused_sec FROM jobs"
+            " WHERE COALESCE(pause_test, 0) = 1 AND COALESCE(worker, ?) = ?",
+            (LOCAL_WORKER, worker))]
+        for r in rows:
+            if r.get("pause_manual") or r.get("pause_auto"):
+                # sigue pausada a mano o por Jellyfin: solo se quita la bandera
+                _update(conn, r["id"], pause_test=0)
+                continue
+            if worker == LOCAL_WORKER:
+                # el monitor local acumula la pausa en memoria y reanuda el
+                # proceso al ver pause_test=0
+                _update(conn, r["id"], pause_test=0, pause_since=None)
+                continue
+            extra = max(0.0, now - float(r["pause_since"])) if r.get("pause_since") else 0.0
+            _update(conn, r["id"], pause_test=0, pause_requested=0,
+                    paused_sec=float(r.get("paused_sec") or 0.0) + extra,
+                    pause_since=None, message="▶ reanudado")
+    finally:
+        conn.close()
+
+
 def _pause_monitor(pid, job_id):
     """Congela/reanuda HandBrakeCLI por pausa manual o por transcodificación de Jellyfin.
 
@@ -3201,7 +3484,13 @@ def _pause_monitor(pid, job_id):
             if jf_pause() and jf_action() == "suspend" and pause_hits(LOCAL_WORKER):
                 cache = jellyfin_state(6)
                 auto, why = cache["busy"], cache["why"]
-            want = manual or auto
+            try:
+                fila = conn.execute("SELECT COALESCE(pause_test, 0) AS pt FROM jobs"
+                                    " WHERE id = ?", (job_id,)).fetchone()
+                test_pause = bool(fila and fila["pt"])
+            except Exception:  # noqa: BLE001
+                test_pause = False
+            want = manual or auto or test_pause
             suspended = bool(_lget(job_id, "suspended"))
 
             if want and not suspended:
@@ -3214,13 +3503,21 @@ def _pause_monitor(pid, job_id):
                 elif manual:
                     motivo = "⏸ pausado por ti"
                     banner = "pausa manual"
+                elif test_pause and not auto:
+                    motivo = "⏸ pausado mientras se hace una prueba"
+                    banner = "pausa por prueba"
                 else:
                     motivo = f"⏸ pausado: {media_names()} transcodificando — {why}"
                     banner = f"{media_names()} transcodificando — {why}"
                 _lset(job_id, suspended=True, paused=banner)
                 # también en la fila: el filtro «Pausados» de la cola la cuenta
-                _update(conn, job_id, message=motivo[:250], pause_auto=0 if manual else 1)
-                if not manual:
+                _update(conn, job_id, message=motivo[:250],
+                        pause_auto=1 if (auto and not manual) else 0)
+                if test_pause and not manual and not auto:
+                    notify_event("pause", _T(
+                        "⏸ <b>Conversión pausada</b>\nSe está haciendo una prueba de conversión; se reanuda sola al terminar.",
+                        "⏸ <b>Conversion paused</b>\nA conversion test is running; it resumes by itself when done."))
+                elif not manual:
                     notify_event("pause", _T(
                         f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.",
                         f"⏸ <b>Conversion paused</b>\n{why}\nIt resumes by itself when done."))
@@ -3300,7 +3597,7 @@ def resume(job_id):
                     conn.close()
                     return False, _T(f'no se puede reanudar: {cache["why"]}', f'cannot resume: {cache["why"]}')
             _update(conn, job_id, pause_requested=0, pause_manual=0, pause_auto=0,
-                    paused_sec=_sum_paused(job), pause_since=None,
+                    pause_test=0, paused_sec=_sum_paused(job), pause_since=None,
                     message="▶ reanudando en %s" % job["worker"])
             conn.close()
             return True, None
@@ -3326,7 +3623,7 @@ def resume(job_id):
     _mark_resumed(job_id)
     conn = db.connect()
     _update(conn, job_id, message="▶ reanudado", pause_manual=0, pause_auto=0,
-            paused_sec=_sum_paused(job) if row else 0.0, pause_since=None)
+            pause_test=0, paused_sec=_sum_paused(job) if row else 0.0, pause_since=None)
     conn.close()
     return True, None
 
@@ -3413,19 +3710,31 @@ def _jellyfin_auto_loop(interval=15):
 
 
 def _build_cmd(job):
-    """(argv, ruta_salida, nota) de un trabajo: preset + plan de audio resueltos."""
+    """(argv, ruta_salida, nota) de un trabajo: preset + plan de audio resueltos.
+
+    Una prueba de conversión (kind='test') codifica el trozo ya cortado
+    (test_src) y guarda el resultado en OUTPUT_ROOT/pruebas.
+    """
     ext = _preset_ext(job["preset_full"] or "")
-    out_base = _unique_output(job["rel"], ext)
-    os.makedirs(os.path.dirname(out_base) or OUTPUT_ROOT, exist_ok=True)
+    es_prueba = (job.get("kind") or "") == "test"
+    if es_prueba and not job.get("test_src"):
+        raise ValueError(_T("la prueba no tiene su trozo de vídeo", "the test has no video clip"))
+    origen = job["test_src"] if es_prueba else job["path"]
+    if es_prueba:
+        out_base = _test_output_base(job["rel"], ext)
+        os.makedirs(_pruebas_root(), exist_ok=True)
+    else:
+        out_base = _unique_output(job["rel"], ext)
+        os.makedirs(os.path.dirname(out_base) or OUTPUT_ROOT, exist_ok=True)
     cmd = [
         HANDBRAKE,
-        "-i", job["path"],
+        "-i", origen,
         "-o", out_base + ext,
         "--preset-import-file", presets_path(),
         "--preset", job["preset"],
         "--no-markers",
     ]
-    audio_args, note = _audio_plan(job["path"], job["preset_full"] or "")
+    audio_args, note = _audio_plan(origen, job["preset_full"] or "")
     cmd += audio_args
     cmd += _sub_args(job["preset_full"] or "")
     return cmd, out_base + ext, note
@@ -3457,7 +3766,7 @@ def _run(job):
                       progress=0.0, out_path=out_path, pid=None, fps=None, eta=None,
                       message="arrancando HandBrakeCLI", cancel_requested=0):
         conn.close()
-        return
+        return False
     try:
         logf = open(log_path, "wb")
         proc = subprocess.Popen(
@@ -3465,16 +3774,21 @@ def _run(job):
             stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True,
         )
     except OSError as e:
+        try:
+            logf.close()
+        except Exception:  # noqa: BLE001
+            pass
         _update(conn, job_id, status="error", finished=time.time(),
                 message=f"no se pudo arrancar HandBrakeCLI: {type(e).__name__}: {e}"[:200])
         conn.close()
-        return
+        return False
 
     _update(conn, job_id, pid=proc.pid)
     conn.close()
     # el trabajo queda apuntado antes de volver (así el reparto cuenta bien los
     # huecos) y se vigila en su propio hilo
     _spawn_watch(job, proc.pid, out_path, note)
+    return True
 
 
 def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
@@ -3588,12 +3902,18 @@ def _requeue_interrupted(conn, job, why, count=False):
                 out_path=None, interrupted=veces,
                 message=_T(f"se interrumpió {veces} veces seguidas ({why}): revísalo",
                            f"interrupted {veces} times in a row ({why}): check it"))
+        if (job.get("kind") or "") == "test":
+            _rm_file(job.get("test_src"))
+            _resume_test_pause(job.get("worker") or LOCAL_WORKER)
         return False
     _update(conn, job["id"], status="queued", progress=0.0, fps=None, eta=None,
             started=None, claimed_at=None, out_path=None, pid=None,
             cancel_requested=0, requeue_after_jf=0, pause_requested=0,
-            pause_auto=0, pause_manual=0, pause_since=None, paused_sec=0, finish_rc=None,
-            interrupted=veces, message=_T(f"reencolado: {why}", f"re-queued: {why}"))
+            pause_auto=0, pause_manual=0, pause_test=0, pause_since=None, paused_sec=0,
+            finish_rc=None, interrupted=veces,
+            message=_T(f"reencolado: {why}", f"re-queued: {why}"))
+    if (job.get("kind") or "") == "test":
+        _resume_test_pause(job.get("worker") or LOCAL_WORKER)
     return True
 
 
@@ -3671,6 +3991,71 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
     """
     fin = finished or time.time()
     out_base = os.path.splitext(out_path or "")[0]
+    if rc == 0 and not canceled and (job.get("kind") or "") == "test":
+        # prueba de conversión: mismas comprobaciones que una conversión real,
+        # pero sobre el trozo de 30 s; sin avisos, sin muestras y sin escanear
+        final = out_path if out_path and os.path.exists(out_path) else None
+        src = job.get("test_src")
+        if not src:
+            # sin trozo no se toca nada de la biblioteca: se cierra como error
+            _update(conn, job["id"], status="error", finished=fin, progress=100.0,
+                    eta=0, paused_sec=pausado, out_path=out_path or out_base,
+                    message=(_T("prueba sin trozo de vídeo: no se ha tocado la biblioteca",
+                                "test has no video clip: the library was left untouched"))[:250],
+                    log="\n".join(log_lines[-25:]))
+            try:
+                os.remove(_cancel_flag(job["id"]))
+            except OSError:
+                pass
+            conn.close()
+            _resume_test_pause(job.get("worker") or LOCAL_WORKER)
+            return
+        size = None
+        if final:
+            try:
+                size = os.path.getsize(final)
+            except OSError:
+                size = None
+            _fix_owner(final)
+            try:
+                checks = verify_output(src, final, job.get("preset_full") or "")
+            except Exception as e:  # noqa: BLE001
+                checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
+            ok = bool(checks) and all(c["ok"] for c in checks)
+            ssim = None
+            try:
+                # el SSIM de la prueba se mide aquí, sea local o remota: es un
+                # trozo de 30 s (segundos) y así sale al momento sin esperar a
+                # que el agente quede libre de la conversión en marcha
+                ssim = compute_ssim(src, final)
+            except Exception as e:  # noqa: BLE001
+                log_lines.append(f"SSIM: {type(e).__name__}: {e}"[:200])
+            _rm_file(src)                    # el trozo ya no hace falta
+            _update(conn, job["id"], status="done", progress=100.0, finished=fin,
+                    out_path=final, out_size=size, eta=0, paused_sec=pausado,
+                    verify=json.dumps(checks, ensure_ascii=False),
+                    verify_ok=1 if ok else 0,
+                    ssim=ssim, ssim_at=time.time() if ssim is not None else None,
+                    message=((("completado y verificado" if ok else "completado, revisar")
+                              + note + _T(" (prueba)", " (test)"))[:250]),
+                    log="\n".join(log_lines[-25:]))
+        else:
+            _update(conn, job["id"], status="done", progress=100.0, finished=fin,
+                    out_path=out_path or out_base, out_size=None, eta=0,
+                    paused_sec=pausado, verify_ok=0,
+                    verify=json.dumps([{"label": "Fichero generado", "ok": False,
+                                        "detail": "no existe la salida", "key": "file"}],
+                                      ensure_ascii=False),
+                    message=(_T("prueba sin salida", "test produced no output") + note)[:250],
+                    log="\n".join(log_lines[-25:]))
+            _rm_file(src)
+        try:
+            os.remove(_cancel_flag(job["id"]))
+        except OSError:
+            pass
+        conn.close()
+        _resume_test_pause(job.get("worker") or LOCAL_WORKER)
+        return
     if rc == 0 and not canceled and job.get("kind") == "bench":
         # prueba de velocidad: solo interesa la muestra (velocidad y ratio),
         # sin verificación, sin avisos y sin dejar basura en Convertidos
@@ -3712,9 +4097,13 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         except Exception as e:  # noqa: BLE001
             checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
         ok = bool(checks) and all(c["ok"] for c in checks)
+        # autosustitución: queda pendiente hasta conocer el SSIM (y solo si los
+        # checks pasaron; si alguno falla no se sustituye nunca)
+        auto_pend = 1 if (ok and final and auto_replace_on()) else 0
         _update(conn, job["id"], status="done", progress=100.0, finished=fin,
                 out_path=final or out_base, out_size=size, eta=0, paused_sec=pausado,
                 verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
+                auto_replace_pending=auto_pend,
                 message=("completado y verificado" if ok else "completado, revisar") + note,
                 log="\n".join(log_lines[-25:]))
         # muestra para las estimaciones (no depende de que el historial se borre)
@@ -3733,7 +4122,9 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             except Exception:  # noqa: BLE001
                 pass
         try:
-            if cfg.get("ssim_auto") and final:
+            # con autosustitución el SSIM es imprescindible aunque esté
+            # apagado «Analizar SSIM tras cada conversión»
+            if (cfg.get("ssim_auto") or (auto_replace_on() and ok)) and final:
                 request_ssim(job["id"])
         except Exception:  # noqa: BLE001
             pass
@@ -3766,12 +4157,17 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
                 message=(f"HandBrake salió con código {rc}: {motivo}" if motivo
                          else f"HandBrake salió con código {rc}")[:250],
                 log="\n".join(log_lines[-25:]))
-        notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
-                                 f"código {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}",
-                                 f"❌ <b>Conversion failed</b>\n<i>{_tg(job['name'][:80])}</i>\n"
-                                 f"code {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}"),
-                     {"name": job.get("name"),
-                      "why": (motivo or _T(f"código {rc}", f"code {rc}"))})
+        if (job.get("kind") or "") != "test":
+            notify_event("error", _T(f"❌ <b>Error al convertir</b>\n<i>{_tg(job['name'][:80])}</i>\n"
+                                     f"código {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}",
+                                     f"❌ <b>Conversion failed</b>\n<i>{_tg(job['name'][:80])}</i>\n"
+                                     f"code {rc}: {_tg((log_lines[-1] if log_lines else '')[:150])}"),
+                         {"name": job.get("name"),
+                          "why": (motivo or _T(f"código {rc}", f"code {rc}"))})
+    if (job.get("kind") or "") == "test":
+        _resume_test_pause(job.get("worker") or LOCAL_WORKER)
+        if not (canceled and jf_interrupt):
+            _rm_file(job.get("test_src"))  # una prueba que falla o se cancela no deja el trozo
     try:
         os.remove(_cancel_flag(job["id"]))
     except OSError:
@@ -3848,7 +4244,8 @@ def _elapsed(job):
 def _linea_ssim(valor):
     """Línea de calidad para el aviso, con aviso si baja del umbral."""
     try:
-        umbral = float(cfg.get("ssim_min") or 0.95)
+        raw_min = cfg.get("ssim_min")
+        umbral = 0.95 if raw_min is None else float(raw_min)
     except Exception:  # noqa: BLE001
         umbral = 0.95
     try:
@@ -3930,6 +4327,253 @@ def _done_message(job, size, ok, checks):
     return "\n".join(lines)
 
 
+
+# ------------------------------------------------------------ pruebas de conversión
+def _pruebas_root():
+    return os.path.join(OUTPUT_ROOT, PRUEBAS_DIR)
+
+
+def _rm_file(path):
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _test_output_base(rel, ext):
+    """Ruta (sin extensión) del vídeo de una prueba: OUTPUT_ROOT/pruebas."""
+    root = _pruebas_root()
+    stem = os.path.splitext(os.path.basename(rel or ""))[0] or "prueba"
+    base = os.path.join(root, f"{stem} - prueba")
+    if not _inside(OUTPUT_ROOT, base):
+        raise ValueError(_T("ruta de salida fuera de la carpeta de convertidos",
+                            "output path outside the output folder"))
+    n = 1
+    target = base
+    while os.path.exists(target + ext):
+        target = f"{base} ({n})"
+        n += 1
+    return target
+
+
+def _cut_test_clip(src, at, seconds, ext):
+    """Corta un trozo del original (sin recodificar) y devuelve su ruta."""
+    os.makedirs(_pruebas_root(), exist_ok=True)
+    clip = os.path.join(_pruebas_root(), f".fuente-{uuid.uuid4().hex[:10]}{ext}")
+    cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y",
+           "-ss", f"{at:.3f}", "-i", src, "-t", f"{seconds:.3f}",
+           "-map", "0:v:0?", "-map", "0:a?", "-c", "copy", "-map_metadata", "0",
+           "-avoid_negative_ts", "make_zero", clip]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except FileNotFoundError as e:
+        raise ValueError(_T("falta ffmpeg para cortar el trozo de prueba",
+                            "ffmpeg is needed to cut the test clip")) from e
+    except subprocess.TimeoutExpired as e:
+        _rm_file(clip)
+        raise ValueError(_T("ffmpeg tardó demasiado en cortar el trozo",
+                            "ffmpeg took too long to cut the clip")) from e
+    if r.returncode != 0 or not os.path.isfile(clip) or os.path.getsize(clip) == 0:
+        _rm_file(clip)
+        lineas = [ln.strip() for ln in (r.stderr or "").splitlines() if ln.strip()]
+        detalle = lineas[-1][:160] if lineas else f"código {r.returncode}"
+        raise ValueError(_T("no se pudo cortar el trozo de prueba: ",
+                            "could not cut the test clip: ") + detalle)
+    return clip
+
+
+def start_test(paths, preset, worker=LOCAL_WORKER):
+    """Encola pruebas de conversión: un trozo de 30 s de la mitad de cada vídeo.
+
+    El trozo se corta ya (sin recodificar) en OUTPUT_ROOT/pruebas; el trabajo
+    que se encola es un HandBrake normal sobre ese trozo, con las mismas
+    comprobaciones que una conversión de verdad. No entra en la cola visible.
+    """
+    presets = {p["full"]: p for p in load_presets()}
+    if preset not in presets:
+        raise ValueError(_T("perfil desconocido", "unknown profile"))
+    leaf = presets[preset]["name"]
+    problema = encoder_problem(worker or LOCAL_WORKER, preset)
+    if problema:
+        raise ValueError(problema)
+    os.makedirs(_pruebas_root(), exist_ok=True)
+    created, skipped = [], []
+    ahora = time.time()
+    for raw in paths:
+        p = library_path(raw)
+        if not p:
+            skipped.append({"path": str(raw), "name": os.path.basename(str(raw)),
+                            "reason": "outside"})
+            continue
+        if not os.path.isfile(p):
+            skipped.append({"path": p, "name": os.path.basename(p), "reason": "missing"})
+            continue
+        conn = db.connect()
+        try:
+            dup = conn.execute(
+                "SELECT status FROM jobs WHERE path = ? AND kind = 'test'"
+                " AND status IN ('queued', 'running') AND preset_full = ?",
+                (p, preset)).fetchone()
+            fila = conn.execute("SELECT name, size, duration FROM files WHERE path = ?",
+                                (p,)).fetchone()
+        finally:
+            conn.close()
+        if dup:
+            skipped.append({"path": p, "name": os.path.basename(p), "reason": "queued"})
+            continue
+        dur = _probe_duration(p)
+        if not dur or dur <= 0:
+            dur = fila["duration"] if fila else None
+        if not dur or dur <= 0:
+            skipped.append({"path": p, "name": os.path.basename(p), "reason": "probe"})
+            continue
+        trozo = min(float(TEST_SECONDS), float(dur))
+        at = max(0.0, (float(dur) - trozo) / 2.0)
+        src_ext = os.path.splitext(p)[1].lower()
+        if src_ext not in (".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".webm"):
+            src_ext = ".mkv"
+        try:
+            clip = _cut_test_clip(p, at, trozo, src_ext)
+        except ValueError as e:
+            skipped.append({"path": p, "name": os.path.basename(p), "reason": "cut",
+                            "detail": str(e)})
+            continue
+        clip_dur = _probe_duration(clip) or trozo
+        try:
+            clip_size = os.path.getsize(clip)
+        except OSError:
+            clip_size = 0
+        conn = db.connect()
+        try:
+            prio = conn.execute(
+                "SELECT MIN(COALESCE(priority, id)) FROM jobs WHERE status = 'queued'"
+                " AND COALESCE(kind, '') != 'bench'").fetchone()[0]
+            prio = (prio if prio is not None else 0) - 10   # la prueba pasa delante
+            cur = conn.execute(
+                "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
+                " status, created, worker, priority, kind, test_src, test_at)"
+                " VALUES (?,?,?,?,?,?,?,'queued',?,?,?,'test',?,?)",
+                (p, p[len(LIBRARY_ROOT) + 1:],
+                 fila["name"] if fila else os.path.basename(p),
+                 clip_size, clip_dur, leaf, preset, ahora, worker or LOCAL_WORKER,
+                 prio, clip, at))
+            created.append(cur.lastrowid)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            _rm_file(clip)
+            raise
+        finally:
+            conn.close()
+    if created and (worker or LOCAL_WORKER) == LOCAL_WORKER:
+        start_worker()
+    return created, skipped
+
+
+_TEST_FIELDS = ("id, path, rel, name, preset, preset_full, status, progress, fps, eta,"
+                " message, out_path, out_size, created, started, finished, verify,"
+                " verify_ok, ssim, ssim_requested, worker, test_at, duration,"
+                " cancel_requested")
+
+
+def list_tests(limit=50):
+    """Pruebas de conversión para la pestaña Prueba (lo más nuevo arriba)."""
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            f"SELECT {_TEST_FIELDS} FROM jobs WHERE kind = 'test'"
+            " ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 200)),)).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["video"] = bool(output_file(d))
+        out.append(d)
+    return out
+
+
+def delete_test(job_id):
+    """Borra una prueba terminada: su vídeo, el trozo y la fila.
+
+    Devuelve (ok, rutas_borradas, error).
+    """
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ? AND kind = 'test'",
+                           (job_id,)).fetchone()
+        if not row:
+            return False, [], _T("no existe esa prueba", "no such test")
+        job = dict(row)
+        if job["status"] in ("queued", "running"):
+            return False, [], _T("la prueba está en marcha", "the test is still running")
+        borrados = []
+        f, ferr = _remove_output(job)
+        if ferr:
+            return False, [], ferr
+        if f:
+            borrados.append(f)
+        clip = job.get("test_src")
+        if clip and os.path.exists(clip):
+            try:
+                os.remove(clip)
+                borrados.append(clip)
+            except OSError as e:
+                return False, borrados, f"{os.path.basename(clip)}: {e.strerror or e}"
+        conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        conn.commit()
+        try:
+            os.rmdir(_pruebas_root())          # si ya no queda ninguna prueba
+        except OSError:
+            pass
+        return True, borrados, None
+    finally:
+        conn.close()
+
+
+def full_test(job_id):
+    """Encola la conversión completa del original y borra la prueba.
+
+    Devuelve {"ok": True, "job_id": new_id, "test_deleted": bool, "warning": ...};
+    si no se puede encolar (ya convertido, perfil desconocido, en marcha) lanza
+    ValueError y la prueba se queda como estaba.
+    """
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ? AND kind = 'test'",
+                           (job_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        raise ValueError(_T("no existe esa prueba", "no such test"))
+    job = dict(row)
+    if job["status"] in ("queued", "running"):
+        raise ValueError(_T("la prueba está en marcha: espera a que termine",
+                            "the test is still running: wait for it to finish"))
+    try:
+        ids, skipped = enqueue([job["path"]], job.get("preset_full") or "",
+                               job.get("worker") or LOCAL_WORKER)
+    except ValueError as e:
+        raise ValueError(str(e)) from e
+    if not ids:
+        motivo = (skipped[0].get("reason") if skipped else "") or ""
+        if motivo == "done":
+            txt = _T("ya está convertido con este perfil y sin sustituir",
+                     "it is already converted with this profile and not replaced")
+        elif motivo == "queued":
+            txt = _T("ya está en cola o convirtiendo", "it is already queued or converting")
+        elif motivo == "outside":
+            txt = _T("el original está fuera de la biblioteca",
+                     "the original is outside the library")
+        else:
+            txt = _T("no se pudo encolar la conversión", "could not queue the conversion")
+        raise ValueError(txt)
+    ok, _borrados, err = delete_test(job_id)
+    return {"ok": True, "job_id": ids[0], "test_deleted": bool(ok),
+            "warning": err if not ok else None}
+
+
 # ---------------------------------------------------------------- api helpers
 def enqueue(paths, preset, worker=LOCAL_WORKER):
     presets = {p["full"]: p for p in load_presets()}
@@ -3959,9 +4603,10 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
             skipped.append({"path": str(raw), "name": os.path.basename(str(raw)), "reason": "outside"})
             continue                       # fuera de la biblioteca (o con «..»)
         dup = conn.execute(
-            "SELECT status FROM jobs WHERE path = ? AND (status IN ('queued','running')"
+            "SELECT status FROM jobs WHERE path = ? AND ((status IN ('queued','running')"
+            "     AND COALESCE(kind, '') NOT IN ('bench', 'test'))"
             " OR (status = 'done' AND COALESCE(replaced, 0) = 0 AND preset_full = ?"
-            "     AND COALESCE(kind, '') != 'bench'))"
+            "     AND COALESCE(kind, '') NOT IN ('bench', 'test')))"
             " ORDER BY CASE status WHEN 'done' THEN 1 ELSE 0 END LIMIT 1", (p, preset)
         ).fetchone()
         if dup:
@@ -4004,7 +4649,8 @@ JOB_FILTERS = {
     # pausados: a mano (pause_manual) o la pausa pedida a un agente; en este
     # servidor, la pausa a mano también queda en la fila
     "paused": "status = 'running' AND (COALESCE(pause_requested, 0) = 1"
-              " OR COALESCE(pause_manual, 0) = 1 OR COALESCE(pause_auto, 0) = 1)",
+              " OR COALESCE(pause_manual, 0) = 1 OR COALESCE(pause_auto, 0) = 1"
+              " OR COALESCE(pause_test, 0) = 1)",
     "queued": "status = 'queued'",
     "done": "status = 'done'",
     "review": "status = 'done' AND COALESCE(verify_ok, 0) != 1",
@@ -4020,7 +4666,7 @@ def job_counts():
     try:
         sel = ", ".join(f"SUM(CASE WHEN {cond} THEN 1 ELSE 0 END) AS \"{k or 'all'}\""
                         for k, cond in JOB_FILTERS.items())
-        row = conn.execute(f"SELECT {sel} FROM jobs WHERE COALESCE(kind,'') != 'bench'").fetchone()
+        row = conn.execute(f"SELECT {sel} FROM jobs WHERE COALESCE(kind,'') NOT IN ('bench', 'test')").fetchone()
         return {k: int(row[k or "all"] or 0) for k in JOB_FILTERS}
     finally:
         conn.close()
@@ -4043,7 +4689,7 @@ def job_briefs(filt=None, ids=None):
         rows = conn.execute(
             "SELECT id, name, status, worker, verify_ok, replaced, out_path, ssim,"
             " ssim_requested, pause_requested, backup_path, message FROM jobs"
-            f" WHERE COALESCE(kind,'') != 'bench' AND ({cond}) ORDER BY id", params).fetchall()
+            f" WHERE COALESCE(kind,'') NOT IN ('bench', 'test') AND ({cond}) ORDER BY id", params).fetchall()
     finally:
         conn.close()
     with _lock:
@@ -4139,7 +4785,7 @@ def list_jobs(limit=200, filt="", logs=None):
     conn = db.connect()
     cond = JOB_FILTERS.get(filt or "", "1")
     rows = [dict(r) for r in conn.execute(
-        f"SELECT * FROM jobs WHERE COALESCE(kind,'') != 'bench' AND ({cond})"
+        f"SELECT * FROM jobs WHERE COALESCE(kind,'') NOT IN ('bench', 'test') AND ({cond})"
         " ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1"
         " ELSE 2 END,"
         # los encolados, en el orden en que van a salir (el mismo que usa el
@@ -4627,9 +5273,13 @@ def cancel(job_id, _again=False):
     if row and row["status"] == "queued":
         hecho = _update_if(conn, job_id, "queued", status="canceled", finished=time.time(),
                            message="cancelado antes de empezar")
-        conn.close()
         if hecho:
+            clip = conn.execute("SELECT test_src FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            conn.close()
+            if clip and clip["test_src"]:
+                _rm_file(clip["test_src"])
             return True
+        conn.close()
         # justo acaba de arrancar (aquí o en un agente): se cancela como tal
         return False if _again else cancel(job_id, _again=True)
     conn.close()
@@ -4639,6 +5289,8 @@ def cancel(job_id, _again=False):
 def can_retry(job):
     """Fallido, cancelado o terminado «a revisar» (la verificación no salió
     bien: duración cortada, sin audio…) y sin sustituir."""
+    if (job.get("kind") or "") in ("bench", "test"):
+        return False                    # las pruebas se lanzan de nuevo, no se reintentan
     st = job.get("status")
     if st in ("error", "canceled"):
         return True
@@ -4769,6 +5421,13 @@ def delete(job_id, keep_output=False):
         f, ferr = (None, None) if keep_output else _remove_output(job)
         if ferr:
             return False, None, ferr
+        if (job.get("kind") or "") == "test":
+            clip = job.get("test_src")
+            if clip and os.path.exists(clip):
+                try:
+                    os.remove(clip)
+                except OSError as e:
+                    return False, f, f"{os.path.basename(clip)}: {e.strerror or e}"
         conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
         conn.commit()
         return True, f, None
@@ -4794,6 +5453,15 @@ def delete_many(ids, keep_output=False):
             if ferr:
                 skipped.append({"id": jid, "name": job["name"], "error": ferr})
                 continue
+            if (job.get("kind") or "") == "test":
+                clip = job.get("test_src")
+                if clip and os.path.exists(clip):
+                    try:
+                        os.remove(clip)
+                    except OSError as e:
+                        skipped.append({"id": jid, "name": job["name"],
+                                        "error": f"{os.path.basename(clip)}: {e.strerror or e}"})
+                        continue
             conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
             deleted.append(jid)
             if f:
@@ -4818,7 +5486,7 @@ def prune_finished():
         # solo los que sustituyeron el original: el resto (errores, cancelados y
         # conversiones sin sustituir) se conservan siempre
         cur = conn.execute(
-            "DELETE FROM jobs WHERE replaced IS NOT NULL AND replaced != ''"
+            "DELETE FROM jobs WHERE COALESCE(replaced, 0) = 1"
             " AND COALESCE(replaced_at, finished, created, 0) < ?", (cut,))
         conn.commit()
         return cur.rowcount
@@ -5055,6 +5723,7 @@ def backfill_stats(conn=None):
         rows = conn.execute(
             "SELECT id, path, preset_full, size, out_size, duration, started, finished, worker FROM jobs"
             " WHERE status = 'done' AND out_size IS NOT NULL"
+            " AND COALESCE(kind, '') NOT IN ('bench', 'test')"
             " AND id NOT IN (SELECT job_id FROM stats)").fetchall()
         for r in rows:
             _record_stat(conn, r)
@@ -5301,6 +5970,9 @@ def _prepare_replace(job_id):
     job = dict(row)
     if job["status"] != "done":
         return None, _T("el trabajo no está terminado", "the job is not finished")
+    if (job.get("kind") or "") in ("bench", "test"):
+        return None, _T("las pruebas no se sustituyen: sustituye la conversión completa",
+                        "tests are never replaced: replace the full conversion")
     if not job.get("verify_ok"):
         return None, _T("la verificación no pasó: revísalo antes de sustituir",
                         "verification did not pass: check it before replacing")
@@ -5919,8 +6591,15 @@ def workers_status():
 _claim_lock = threading.Lock()
 
 
-def claim(worker_name):
-    """Entrega a una máquina el siguiente trabajo suyo (atómico)."""
+def claim(worker_name, extra=False):
+    """Entrega a una máquina el siguiente trabajo suyo (atómico).
+
+    Con varias conversiones a la vez, como mucho las que tenga en Ajustes.
+    `extra=True` lo manda un agente ya lleno cuando el ajuste «Poder ejecutar
+    pruebas mientras codificas» está activo: si le queda un hueco normal, se le
+    da trabajo normal (saltando pruebas si ya hay una); si no, se le da una
+    prueba extra, y solo una a la vez por máquina.
+    """
     if queue_hold():                    # «Pausar cola»: nada nuevo en ninguna
         return None
     # con Jellyfin transcodificando no se arranca nada nuevo en ninguna máquina:
@@ -5931,23 +6610,33 @@ def claim(worker_name):
             return None
     conn = db.connect()
     try:
-        # con varias a la vez, como mucho las que tenga en Ajustes. Con una
-        # (lo normal) no se mira: el agente solo pide con el hueco libre, y uno
-        # que se reinicia a mitad puede seguir sin esperar a que el trabajo
-        # perdido se dé por muerto (como siempre)
-        huecos = worker_slots(worker_name)
-        if huecos > 1:
-            ocupados = conn.execute(
-                "SELECT COUNT(*) FROM jobs WHERE status='running' AND worker = ?",
-                (worker_name,)).fetchone()[0]
-            if ocupados >= huecos:
-                return None
         # las entregas van de una en una (como antes), pero con un candado
         # propio: preparar el comando lee las pistas con ffprobe (segundos por
         # NFS) y hacerlo con la base bloqueada para escritura dejaba en cola
         # los reportes de progreso de todas las demás conversiones
         with _claim_lock:
-            job = _first_doable(conn, worker_name)   # puede escribir motivos
+            running = [dict(r) for r in conn.execute(
+                "SELECT COALESCE(kind, '') AS kind FROM jobs"
+                " WHERE status = 'running' AND COALESCE(worker, ?) = ?"
+                " AND finish_rc IS NULL", (LOCAL_WORKER, worker_name))]
+            huecos = worker_slots(worker_name)
+            en_prueba = any(r["kind"] == "test" for r in running)
+            normales = sum(1 for r in running if r["kind"] != "test")
+            if extra:
+                if normales < huecos:
+                    job = _first_doable(conn, worker_name, skip_tests=en_prueba)
+                elif tests_while_encoding() and not en_prueba:
+                    job = _first_doable(conn, worker_name, only_tests=True)
+                else:
+                    return None
+            else:
+                # con varias a la vez, como mucho las que tenga en Ajustes. Con
+                # una (lo normal) no se mira: el agente solo pide con el hueco
+                # libre, y uno que se reinicia a mitad puede seguir sin esperar
+                # a que el trabajo perdido se dé por muerto (como siempre)
+                if huecos > 1 and normales >= huecos:
+                    return None
+                job = _first_doable(conn, worker_name, skip_tests=en_prueba)
             if not job:
                 return None
             try:
@@ -5968,6 +6657,8 @@ def claim(worker_name):
                               finish_rc=None,
                               message=f"en marcha en {worker_name}"):
                 return None
+        if (job.get("kind") or "") == "test":
+            _pause_for_test(worker_name)        # si toca, pausa los encodes en marcha
         return {"job_id": job["id"], "name": job["name"], "cmd": cmd,
                 "out_path": out_path, "note": note or "", "preset": job["preset"]}
     finally:
@@ -5995,7 +6686,7 @@ def move_job(job_id, direction):
             " ORDER BY COALESCE(priority, id), id")]
         # las pruebas de velocidad están en la cola pero no se ven: el vecino
         # es el siguiente que SÍ se ve
-        visibles = [r["id"] for r in rows if r["kind"] != "bench"]
+        visibles = [r["id"] for r in rows if r["kind"] not in ("bench", "test")]
         i = visibles.index(job_id)
         j = i - 1 if direction == "up" else i + 1
         if j < 0 or j >= len(visibles):
@@ -6097,6 +6788,19 @@ def performance():
         })
     return sorted(out, key=lambda x: (x["worker"] != "local", x["worker"],
                                       x["preset_full"], x["height"], x.get("src") or ""))
+
+
+def worker_owns(job_id, worker):
+    """True/False si el trabajo es de esa máquina; None si no existe el trabajo."""
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT COALESCE(worker, ?) AS w FROM jobs WHERE id = ?",
+                           (LOCAL_WORKER, job_id)).fetchone()
+        if not row:
+            return None
+        return row["w"] == worker
+    finally:
+        conn.close()
 
 
 def worker_progress(job_id, pct=None, fps=None, eta=None, message=None):
