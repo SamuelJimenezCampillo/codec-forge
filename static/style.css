@@ -502,3 +502,26 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
   .plitem .plactions .btn, #presetsmodal:not([hidden]) .modalbox,
   .pledit, .pcreate, .plitem.removing{animation:none;transition:none}
 }
+
+/* ---------- botones de la Cola con color: que se vean pulsables ---------- */
+#view-queue .job .btn[data-act],
+#view-queue .job .qmove .btn{color:#071018 !important;border:0;font-weight:600}
+#view-queue .job .btn[data-act="cancel"],
+#view-queue .job .btn[data-act="del"]{background:#f87171}
+#view-queue .job .btn[data-act="pause"]{background:#eab308}
+#view-queue .job .btn[data-act="resume"],
+#view-queue .job .btn[data-act="replace"]{background:#34d399}
+#view-queue .job .btn[data-act="retry"],
+#view-queue .job .btn[data-act="jup"],
+#view-queue .job .btn[data-act="jdown"]{background:#60a5fa}
+#view-queue .job .btn[data-act="undo"]{background:#fb923c}
+#view-queue .job .btn[data-act="ssim"]{background:#2dd4bf}
+#view-queue .job .btn[data-act="log"],
+#view-queue .job .btn[data-act="dequeue"]{background:#94a3b8}
+#holdbtn.ghost{background:#eab308 !important;color:#1b1404 !important;border:0;font-weight:600}
+#bulkreplace,#bulkresume{background:#34d399 !important;color:#071018 !important;border:0;font-weight:600}
+#bulkpause{background:#eab308 !important;color:#1b1404 !important;border:0;font-weight:600}
+#bulkretry,#bulktop,#bulkbottom,#bulkworkergo{background:#60a5fa !important;color:#071018 !important;border:0;font-weight:600}
+#bulkssim{background:#2dd4bf !important;color:#071018 !important;border:0;font-weight:600}
+#bulkundo{background:#fb923c !important;color:#071018 !important;border:0;font-weight:600}
+#bulkcancel,#bulkdel{background:#f87171 !important;color:#071018 !important;border:0;font-weight:600}
