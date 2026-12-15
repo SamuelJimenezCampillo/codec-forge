@@ -624,6 +624,16 @@ def presets_edit(body: PresetEdit):
     return res
 
 
+class PresetOrder(BaseModel):
+    order: list[str] = []
+
+
+@app.post("/api/presets/order")
+def presets_order(body: PresetOrder):
+    """Guarda el orden de la lista de perfiles elegido en la web."""
+    return {"order": jobs.set_preset_order(body.order)}
+
+
 class PresetDelete(BaseModel):
     full: str = ""
 

@@ -115,6 +115,9 @@ th.sortable{cursor:pointer}
 th.sortable:hover{color:var(--txt)}
 th.num{text-align:right}
 th.sorted{color:var(--accent)}
+th.sorted::after{content:" ▲";font-size:.8em;opacity:.9}
+th.sorted.desc::after{content:" ▼"}
+th.sorted.desc{color:var(--accent)}
 tbody tr{border-bottom:1px solid #182230;cursor:pointer}
 tbody tr:hover{background:var(--panel)}
 td{padding:8px 10px;vertical-align:middle}
@@ -233,6 +236,12 @@ tbody tr.sel{background:#12283f}
 .chkrow.bad .cico{color:var(--other)}
 .chkrow .clabel{min-width:150px;font-weight:600}
 .chkrow small{color:var(--dim)}
+.chkrow small .cktrks{display:block;margin-top:3px}
+.chkrow small .ckt{display:block;padding:1px 0;white-space:normal}
+.chkrow small .ckts{padding:0 5px;border-radius:8px;font-size:11px;border:1px solid var(--line);white-space:nowrap}
+.chkrow small .ckts.orig{color:var(--h265);border-color:color-mix(in srgb,var(--h265) 45%,transparent)}
+.chkrow small .ckts.conv{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+.chkrow small .ckts.burn{color:var(--other);border-color:color-mix(in srgb,var(--other) 45%,transparent)}
 
 /* ---------- pendientes / pausa ---------- */
 .pausebar{background:#2e2410;border:1px solid #5c481a;color:#fcd34d;border-radius:10px;
@@ -335,6 +344,10 @@ body.browsing #folders .folder{cursor:progress}
 .plitem .btn{margin-left:auto}
 /* Duplicar / Editar / Borrar juntos y pegados a la derecha, alineados entre filas */
 .plitem > span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plitem .pldrag{flex:none;color:var(--dim);cursor:grab;user-select:none}
+.plitem.dragging{opacity:.45}
+.plitem.dropzone{border-top:2px solid var(--accent)}
+.plitem .plname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .plitem .plactions{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;
   flex:none;margin-left:auto}
 .plitem .plactions .btn{margin-left:0;white-space:nowrap}

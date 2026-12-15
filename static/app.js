@@ -93,7 +93,7 @@ const I18N = {
     "presets.dropHint": "o pulsa \"Importar presets.json…\". También vale soltarlo en cualquier sitio de la app.",
     "close": "Cerrar",
     "chk.file": "Fichero generado", "chk.probe": "ffprobe", "chk.vstream": "Pista de vídeo",
-    "chk.codec": "Codec esperado", "chk.duration": "Duración", "chk.audio": "Audio", "chk.audio_expected": "Pistas de audio previstas",
+    "chk.codec": "Codec esperado", "chk.duration": "Duración", "chk.audio": "Audio", "chk.audio_expected": "Pistas de audio previstas", "chk.subs": "Subtítulos",
     "chk.decode": "Decodifica sin errores", "chk.timestamps": "Marcas de tiempo", "chk.size": "Ahorro de espacio",
   },
   en: {
@@ -132,7 +132,7 @@ const I18N = {
     "presets.dropHint": "or press \"Import presets.json…\". You can also drop it anywhere in the app.",
     "close": "Close",
     "chk.file": "Output file", "chk.probe": "ffprobe", "chk.vstream": "Video track",
-    "chk.codec": "Expected codec", "chk.duration": "Duration", "chk.audio": "Audio", "chk.audio_expected": "Expected audio tracks",
+    "chk.codec": "Expected codec", "chk.duration": "Duration", "chk.audio": "Audio", "chk.audio_expected": "Expected audio tracks", "chk.subs": "Subtitles",
     "chk.decode": "Decodes cleanly", "chk.timestamps": "Timestamps", "chk.size": "Space saved",
   },
 };
@@ -457,7 +457,14 @@ function renderFooter(d) {
     ? L("Último escaneo: ", "Last scan: ") + fmtDate(d.last_scan)
     : L("Sin escaneo todavía", "Not scanned yet");
   $("#export").href = "/api/export?" + params({ offset: 0, limit: 0 });
-  $$("#table thead th").forEach((th) => th.classList.toggle("sorted", th.dataset.sort === state.sort));
+  $$("#table thead th").forEach((th) => {
+    const on = th.dataset.sort === state.sort;
+    th.classList.toggle("sorted", on);
+    th.classList.toggle("asc", on && state.order !== "desc");
+    th.classList.toggle("desc", on && state.order === "desc");
+    if (on) th.setAttribute("aria-sort", state.order === "desc" ? "descending" : "ascending");
+    else th.removeAttribute("aria-sort");
+  });
 }
 
 function syncUrl() {
@@ -835,7 +842,7 @@ function testChecksHtml(prueba) {
   const rows = checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
       <span class="cico">${c.ok ? "✓" : "✗"}</span>
       <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
-      <small>${esc(tdetail(c.detail || ""))}</small></div>`).join("");
+      <small>${esc(tdetail(c.detail || ""))}${chkTracksHtml(c)}</small></div>`).join("");
   return `<div class="verify ${okAll ? "ok" : "warn"}">
       <span class="vbtn" style="cursor:default">${okAll ? L("✓ verificado", "✓ verified") : L("⚠ revisar", "⚠ check")} ${checks.length ? `(${passed}/${checks.length})` : ""}</span>
       ${ssim}
@@ -1124,6 +1131,23 @@ const CHECK_DETAILS = [
   [/^(.+) → (.+) \((\d+)% menos\)$/i, (m, a, b, p) => `${a} → ${b} (${p}% smaller)`],
   [/^(.+) → (.+) \((\d+)% más\)$/i, (m, a, b, p) => `${a} → ${b} (${p}% larger)`],
 ];
+
+function chkTracksHtml(c) {
+  if (!c.tracks || !c.tracks.length) return "";
+  const canales = (n) => (n === 1 ? "mono" : n === 2 ? L("estéreo", "stereo") : n === 6 ? "5.1" : n === 8 ? "7.1"
+    : n ? L(`${n} canales`, `${n} channels`) : "");
+  const filas = c.tracks.map((t) => {
+    const q = [];
+    if (t.codec) q.push(String(t.codec).toUpperCase());
+    if (t.channels) q.push(canales(t.channels));
+    if (t.bitrate) q.push(`${Math.round(t.bitrate / 1000)} kbps`);
+    if (t.forced) q.push(L("forzada", "forced"));
+    const src = t.src === "burn" ? L("quemada en el vídeo", "burned into video")
+      : t.src === "conv" ? L("convertida", "converted") : L("original (copiada)", "original (copied)");
+    return `<span class="ckt"><b>${esc(t.lang || "und")}</b> · ${esc(q.join(" "))} <span class="ckts ${esc(t.src || "orig")}">${esc(src)}</span></span>`;
+  }).join("");
+  return `<span class="cktrks">${filas}</span>`;
+}
 
 function tdetail(text) {
   if (!text || LANG !== "en") return text || "";
@@ -1600,7 +1624,7 @@ function renderJobs() {
         ${checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
             <span class="cico">${c.ok ? "✓" : "✗"}</span>
             <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
-            <small>${esc(tdetail(c.detail || ""))}</small></div>`).join("")}
+            <small>${esc(tdetail(c.detail || ""))}${chkTracksHtml(c)}</small></div>`).join("")}
       </div>`;
     }
     const buttons = [
@@ -3623,14 +3647,17 @@ async function renderPresetsList() {
   box.innerHTML = creador + aviso + (Object.entries(groups).map(([g, items]) => `
     <div class="plgroup">
       <div class="plgt">${esc(g)} <span class="dim small">(${items.length})</span></div>
-      ${items.map((p) => {
+      ${items.map((p, idx) => {
         const abierto = state.presetEdit === p.full;
         const meta = [p.encoder, p.quality != null ? `q${p.quality}` : "",
                       p.speed ? `v${p.speed}` : ""].filter(Boolean).join(" · ");
-        return `<div class="plitem${abierto ? " editing" : ""}">
-          <span>${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
+        return `<div class="plitem${abierto ? " editing" : ""}" draggable="true" data-full="${esc(p.full)}" data-grp="${esc(g)}">
+          <span class="pldrag" title="${esc(L("Arrastra para reordenar", "Drag to reorder"))}">⠿</span>
+          <span class="plname">${esc(p.name)}${p.imported ? ` <small class="dim">${L("(importado)", "(imported)")}</small>` : ""}</span>
           <small class="dim">${esc(meta)}</small>
           <span class="plactions">
+            <button class="btn tiny ghost" data-pup="${esc(p.full)}"${idx === 0 ? " disabled" : ""} title="${esc(L("Subir en la lista", "Move up"))}">↑</button>
+            <button class="btn tiny ghost" data-pdown="${esc(p.full)}"${idx === items.length - 1 ? " disabled" : ""} title="${esc(L("Bajar en la lista", "Move down"))}">↓</button>
             <button class="btn tiny dup" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
             <button class="btn tiny edit" data-edit="${esc(p.full)}" title="${esc(L("Abre el editor del perfil: CRF y velocidad, y desde ahí «Editar perfil completo…» para cambiar cualquier opción", "Opens the profile editor: CRF and speed, and from there “Full profile edit…” to change any option"))}">${L("Editar", "Edit")}</button>
             ${p.imported ? `<button class="btn tiny del" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
@@ -3722,6 +3749,79 @@ $("#presetslist").addEventListener("change", (e) => {
   }
 });
 
+async function savePresetOrder(order) {
+  const r = await fetch("/api/presets/order", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ order }),
+  });
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    toast(d.detail || L("No se pudo guardar el orden de los perfiles", "Could not save the profile order"), "bad");
+    return false;
+  }
+  await loadPresets();
+  fillPendingPresets();
+  return true;
+}
+
+// Mueve un perfil una posición dentro de su grupo (los perfiles se pintan
+// agrupados: Mis perfiles / carpeta / Otros).
+async function movePreset(full, dir) {
+  const d = await (await fetch("/api/presets")).json();
+  const list = d.presets || [];
+  const cur = list.find((p) => p.full === full);
+  if (!cur) return;
+  const g = presetGroup(cur);
+  const same = list.filter((p) => presetGroup(p) === g);
+  const i = same.findIndex((p) => p.full === full);
+  const j = i + dir;
+  if (j < 0 || j >= same.length) return;
+  const flat = list.map((p) => p.full);
+  const a = flat.indexOf(same[i].full), b = flat.indexOf(same[j].full);
+  [flat[a], flat[b]] = [flat[b], flat[a]];
+  if (await savePresetOrder(flat)) await renderPresetsList();
+}
+
+// Arrastrar y soltar dentro del mismo grupo: el arrastrado se coloca en la
+// posición del destino y el orden entero se guarda en el servidor.
+let presetDrag = null;
+$("#presetslist").addEventListener("dragstart", (e) => {
+  const it = e.target.closest(".plitem[draggable]");
+  if (!it) return;
+  presetDrag = { full: it.dataset.full, grp: it.dataset.grp };
+  it.classList.add("dragging");
+  try { e.dataTransfer.setData("text/plain", it.dataset.full); } catch (err) { /* noop */ }
+  e.dataTransfer.effectAllowed = "move";
+});
+$("#presetslist").addEventListener("dragend", (e) => {
+  presetDrag = null;
+  $$("#presetslist .plitem.dragging").forEach((x) => x.classList.remove("dragging"));
+  $$("#presetslist .plitem.dropzone").forEach((x) => x.classList.remove("dropzone"));
+});
+$("#presetslist").addEventListener("dragover", (e) => {
+  const it = e.target.closest(".plitem[draggable]");
+  if (!it || !presetDrag || it.dataset.grp !== presetDrag.grp || it.dataset.full === presetDrag.full) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  $$("#presetslist .plitem.dropzone").forEach((x) => { if (x !== it) x.classList.remove("dropzone"); });
+  it.classList.add("dropzone");
+});
+$("#presetslist").addEventListener("drop", async (e) => {
+  const it = e.target.closest(".plitem[draggable]");
+  if (!it || !presetDrag || it.dataset.grp !== presetDrag.grp || it.dataset.full === presetDrag.full) return;
+  e.preventDefault();
+  const dragFull = presetDrag.full;
+  const target = it.dataset.full;
+  presetDrag = null;
+  const d = await (await fetch("/api/presets")).json();
+  const list = d.presets || [];
+  const flat = list.map((p) => p.full).filter((f) => f !== dragFull);
+  const at = flat.indexOf(target);
+  if (at < 0) return;
+  flat.splice(at, 0, dragFull);
+  if (await savePresetOrder(flat)) await renderPresetsList();
+});
+
 $("#presetsnew").addEventListener("click", async () => {
   state.presetCreate = { base: state.preset || "", name: "", mode: "new" };
   state.presetEdit = null;
@@ -3730,6 +3830,10 @@ $("#presetsnew").addEventListener("click", async () => {
 });
 
 $("#presetslist").addEventListener("click", async (e) => {
+  const pup = e.target.closest("[data-pup]");
+  if (pup) { await movePreset(pup.dataset.pup, -1); return; }
+  const pdown = e.target.closest("[data-pdown]");
+  if (pdown) { await movePreset(pdown.dataset.pdown, 1); return; }
   const dele = e.target.closest("[data-delpreset]");
   if (dele) {
     const full = dele.dataset.delpreset;

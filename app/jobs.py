@@ -1761,6 +1761,34 @@ def delete_preset(full):
     return True, None
 
 
+def _preset_order():
+    """Orden personalizado de perfiles (lista de rutas completas), si lo hay."""
+    try:
+        conn = db.connect()
+        try:
+            raw = db.get_meta(conn, "preset_order")
+        finally:
+            conn.close()
+        data = json.loads(raw) if raw else []
+        return [str(x) for x in data] if isinstance(data, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def set_preset_order(order):
+    """Guarda el orden elegido en la web; devuelve la lista guardada."""
+    orden = [str(x) for x in (order or [])]
+    conn = db.connect()
+    try:
+        db.set_meta(conn, "preset_order", json.dumps(orden, ensure_ascii=False))
+        conn.commit()
+    finally:
+        conn.close()
+    _presets_cache["mtime"] = None
+    _presets_cache["data"] = []
+    return orden
+
+
 def load_presets():
     try:
         key = (os.path.getmtime(PRESETS_FILE),
@@ -1840,6 +1868,12 @@ def load_presets():
         return 1 if p["imported"] else 2
 
     out.sort(key=lambda x: (rank(x), x["folder"], x["name"]))
+    # orden elegido a mano en la web: los que estén en la lista van en ese
+    # orden y los nuevos (sin posición guardada) detrás, en el orden de arriba
+    orden = _preset_order()
+    if orden:
+        pos = {full: i for i, full in enumerate(orden)}
+        out.sort(key=lambda x: pos.get(x["full"], len(pos)))
     _presets_cache.update(mtime=key, data=out)
     return out
 
@@ -3012,9 +3046,12 @@ def verify_output(src, out, preset_full):
     """Comprobaciones baratas tras convertir: estructura, duración, pistas y decodificación."""
     checks = []
 
-    def add(label, ok, detail="", key=None):
+    def add(label, ok, detail="", key=None, tracks=None):
         # "key" permite traducir la etiqueta en la web sin tocar lo ya guardado
-        checks.append({"key": key, "label": label, "ok": bool(ok), "detail": detail})
+        item = {"key": key, "label": label, "ok": bool(ok), "detail": detail}
+        if tracks is not None:
+            item["tracks"] = tracks
+        checks.append(item)
 
     if not out or not os.path.exists(out):
         add("Fichero generado", False, "no existe la salida", "file")
@@ -3050,21 +3087,67 @@ def verify_output(src, out, preset_full):
             f"{_fmt_dur(dur_src)} → {_fmt_dur(dur_out)} (dif. {diff:.1f}s)", "duration")
 
     a_src, a_out = _astreams(dsrc), _astreams(dout)
+    def _track(st, srcs, kind):
+        lang = ((st.get("tags") or {}).get("language") or "und").strip().lower() or "und"
+        codec = (st.get("codec_name") or "?").lower()
+        ch = st.get("channels") or 0
+        try:
+            br = int(st.get("bit_rate") or 0)
+        except (TypeError, ValueError):
+            br = 0
+        copiada = False
+        for s in srcs:
+            scodec = (s.get("codec_name") or "?").lower()
+            if scodec != codec or (s.get("channels") or 0) != ch:
+                continue
+            try:
+                sbr = int(s.get("bit_rate") or 0)
+            except (TypeError, ValueError):
+                sbr = 0
+            # copiar conserva el bitrate; recodificar a otro bitrate no
+            if not br or not sbr or abs(br - sbr) <= max(1024, sbr * 0.02):
+                copiada = True
+                break
+        item = {"lang": lang, "codec": codec, "src": "orig" if copiada else "conv"}
+        if kind == "audio":
+            item["channels"] = ch
+            item["bitrate"] = br
+        else:
+            item["forced"] = bool((st.get("disposition") or {}).get("forced"))
+        return item
+
+    audio_tracks = [_track(s, a_src, "audio") for s in a_out]
     if a_src:
-        add("Audio", len(a_out) > 0,
-            f'{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original', "audio")
+        det = f"{len(a_out)} pista(s) en la salida vs {len(a_src)} en el original"
+        add("Audio", len(a_out) > 0, det, "audio", tracks=audio_tracks)
     else:
-        add("Audio", True, "el original no tenía audio", "audio")
+        add("Audio", True, "el original no tenía audio", "audio", tracks=audio_tracks)
 
     # lo previsto con el perfil y los ajustes de audio (mismo cálculo que la
     # previsualización de antes de encolar): una pista de menos es un aviso
     try:
-        esperadas = len(preview_tracks(src, preset_full)["audio_out"]) if a_src else 0
+        prev = preview_tracks(src, preset_full)
     except Exception:  # noqa: BLE001
-        esperadas = None
+        prev = None
+    esperadas = len(prev["audio_out"]) if (prev and a_src) else 0
     if esperadas is not None and a_src:
         add("Pistas de audio previstas", len(a_out) >= esperadas,
             f"{len(a_out)} de {esperadas} previstas", "audio_expected")
+
+    s_src = [s for s in dsrc.get("streams", []) if s.get("codec_type") == "subtitle"]
+    s_out = [s for s in dout.get("streams", []) if s.get("codec_type") == "subtitle"]
+    subs_tracks = [_track(s, s_src, "sub") for s in s_out]
+    for t in ((prev or {}).get("subs_out") or []):
+        if t.get("how") == "quemado":
+            subs_tracks.append({"lang": (t.get("lang") or "und").lower(),
+                                "codec": (t.get("codec") or "?").lower(),
+                                "forced": False, "src": "burn"})
+    if s_src or subs_tracks:
+        add("Subtítulos", len(s_out) > 0 or any(t.get("src") == "burn" for t in subs_tracks),
+            f"{len(s_out)} pista(s) en la salida vs {len(s_src)} en el original",
+            "subs", tracks=subs_tracks)
+    else:
+        add("Subtítulos", True, "el original no tenía subtítulos", "subs", tracks=[])
 
     ok_dec, detail = _decodes_clean(out)
     add("Decodifica sin errores", ok_dec, detail or "15 s decodificados limpios", "decode")
