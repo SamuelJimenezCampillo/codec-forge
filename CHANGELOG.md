@@ -21,9 +21,10 @@
   caducadas y `stderr` de ffmpeg se lee en paralelo mientras se escucha el
   progreso, para que no pueda bloquearse si escribe mucho.
 
-- **CI**: el workflow de la imagen fija `runs-on: ubuntu-24.04` en vez de
-  `ubuntu-latest`; la imagen nueva del runner (Docker 29.4.2) no bajaba
-  `tonistiigi/binfmt` (`authentication required`) y el paso de QEMU fallaba.
+- **CI**: el workflow de la imagen fija `runs-on: ubuntu-24.04` y monta QEMU
+  con `qemu-user-static` de apt en vez de `docker/setup-qemu-action`: Docker
+  Hub responde 401 (`incorrect username or password`) al `pull` anónimo de
+  `tonistiigi/binfmt` desde los runners y el paso de QEMU fallaba.
 
 ## 1.5.5 — 2026-12-16
 
