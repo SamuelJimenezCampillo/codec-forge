@@ -404,10 +404,6 @@ function renderRows(d, append) {
     const res = f.width && f.height ? `${f.width}×${f.height}` : "—";
     const bits = f.bit_depth ? `${f.bit_depth}-bit` : "—";
     const hdr = f.hdr ? `<span class="tag ${f.hdr === "DV" ? "dv" : "hdr"}">${esc(f.hdr)}</span>` : "";
-    const audio = (f.audios && f.audios.length)
-      ? libTracksHtml(f.audios, "audio")
-      : (f.acodecs.length ? f.acodecs.map(a => `<span class="tag">${esc(a)}</span>`).join(" ") : "—");
-    const subs = libTracksHtml(f.subs, "sub");
     const on = state.selected.has(f.path) ? "checked" : "";
     return `<tr data-idx="${esc(f.path)}" class="${on ? "sel" : ""}">
       <td class="chk"><input type="checkbox" class="pick" data-path="${esc(f.path)}" ${on}></td>
@@ -417,8 +413,6 @@ function renderRows(d, append) {
       <td class="dim">${res}</td>
       <td class="dim">${bits}</td>
       <td>${hdr || '<span class="dim">SDR</span>'}</td>
-      <td>${audio}</td>
-      <td>${subs}</td>
       <td class="num">${fmtSize(f.size)}</td>
       <td class="dim">${fmtDate(f.mtime)}</td>
       <td class="dim">${fmtDate(f.ctime)}</td>
@@ -454,10 +448,16 @@ function renderRows(d, append) {
         (f.bitrate ? ` · ${Math.round(f.bitrate / 1000)} kb/s` : "") +
         (f.duration ? ` · ${Math.floor(f.duration / 60)} min` : "") +
         ` · audio x${f.acount}`;
+      const audio = (f.audios && f.audios.length)
+        ? libTracksHtml(f.audios, "audio")
+        : (f.acodecs.length ? f.acodecs.map(a => `<span class="tag">${esc(a)}</span>`).join(" ") : "—");
+      const subs = libTracksHtml(f.subs, "sub");
       tr.insertAdjacentHTML("afterend",
-        `<tr class="detail"><td colspan="11">
+        `<tr class="detail"><td colspan="9">
           <div><code>${esc(f.rel)}</code></div>
           <div style="margin-top:4px">${extra}</div>
+          <div style="margin-top:5px"><span class="dim">${L("Audio", "Audio")}:</span> ${audio}</div>
+          <div style="margin-top:3px"><span class="dim">${L("Subtítulos", "Subtitles")}:</span> ${subs}</div>
         </td></tr>`);
     });
   });
