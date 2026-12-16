@@ -6085,6 +6085,26 @@ def list_tests(limit=50):
     return out
 
 
+def tests_counts():
+    """Cuántas pruebas de la pestaña Prueba se pueden borrar y cuántas están en
+    marcha (contando las de la escena muy movida), sin depender del límite de
+    la lista. Mismo criterio que delete_all_tests."""
+    conn = db.connect()
+    try:
+        fila = conn.execute(
+            "SELECT"
+            " SUM(CASE WHEN t.status IN ('queued','running') OR EXISTS ("
+            "   SELECT 1 FROM jobs h WHERE h.kind = 'test' AND h.parent_test = t.id"
+            "   AND h.status IN ('queued','running')) THEN 1 ELSE 0 END),"
+            " COUNT(*) FROM jobs t WHERE t.kind = 'test'"
+            " AND COALESCE(t.tune_id, 0) = 0 AND COALESCE(t.parent_test, 0) = 0").fetchone()
+    finally:
+        conn.close()
+    total = int(fila[1] or 0)
+    en_marcha = int(fila[0] or 0)
+    return {"clearable": total - en_marcha, "running": en_marcha}
+
+
 def delete_all_tests():
     """Borra todas las pruebas que no estén en marcha (las del afinado no son
     de la pestaña Prueba y no se tocan). Devuelve {deleted, running, errors}."""
@@ -8125,6 +8145,20 @@ def _compat_run(src, dst, dur):
                 dur = None
         proc = subprocess.Popen(compat_cmd(src, tmp, video_codec(src)),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # stderr se lee en paralelo: si ffmpeg escribiera más de un buffer de
+        # tubería mientras solo leemos stdout, se quedaría bloqueado.
+        err_parte = []
+
+        def _drenar():
+            if proc.stderr is None:
+                return
+            try:
+                err_parte.append(proc.stderr.read())
+            except (OSError, ValueError):
+                pass
+
+        hilo_err = threading.Thread(target=_drenar, args=(), daemon=True, name="compat-mp4-err")
+        hilo_err.start()
         for linea in proc.stdout:
             if linea.startswith("out_time_us=") and dur:
                 try:
@@ -8132,8 +8166,9 @@ def _compat_run(src, dst, dur):
                 except ValueError:
                     continue
                 _compat_set(dst, pct=round(max(0.0, min(99.0, hecho * 100 / dur)), 1))
-        err = proc.stderr.read()
         rc = proc.wait()
+        hilo_err.join(timeout=5)
+        err = err_parte[0] if err_parte else ""
         if rc != 0 or not os.path.exists(tmp):
             raise RuntimeError((err or f"ffmpeg rc={rc}").strip().splitlines()[-1][:200]
                                if (err or "").strip() else f"ffmpeg rc={rc}")
@@ -8169,10 +8204,20 @@ def _compat_cleanup(startup=False):
             continue
         if ahora - os.path.getmtime(ruta) > PREVIEW_TTL:
             _rm_quiet(ruta)
+            _compat_pop(ruta)
         else:
             vivos.append(ruta)
     for f in sorted(vivos, key=os.path.getmtime, reverse=True)[PREVIEW_KEEP:]:
         _rm_quiet(f)
+        _compat_pop(f)
+
+
+def _compat_pop(ruta):
+    """Olvida el estado de una copia que ya no está (si no está en marcha)."""
+    with _compat_lock:
+        st = _compat.get(ruta)
+        if st and st.get("state") != "running":
+            _compat.pop(ruta, None)
 
 
 def compat_forget(job_id):
@@ -8184,7 +8229,9 @@ def compat_forget(job_id):
     pref = f"{int(job_id)}-"
     for f in nombres:
         if f.startswith(pref) and f.endswith(".mp4"):
-            _rm_quiet(os.path.join(PREVIEW_DIR, f))
+            ruta = os.path.join(PREVIEW_DIR, f)
+            _rm_quiet(ruta)
+            _compat_pop(ruta)
 
 
 def _rm_quiet(ruta):

@@ -1,5 +1,26 @@
 # Cambios
 
+## 1.5.6 — 2026-12-16
+
+- **«Ver vídeo» en Safari** (PR #23 de dgongut): Safari no abre MKV, así que
+  cuando el navegador no puede con el fichero el servidor prepara una vez una
+  copia MP4 con el vídeo tal cual (HEVC con etiqueta `hvc1`) y el audio en AAC
+  estéreo, servida con Range y con porcentaje mientras se prepara. Se cambia de
+  pista con las pistas de audio del navegador. Si el AV1 no lo puede decodificar
+  el equipo, lo dice en vez de quedarse en negro. El aviso del reproductor
+  aclara que el audio de la vista previa no es el final. Las copias viven en
+  `/data/preview`, máximo 3, caducan a las 12 h y se borran al quitar, sustituir
+  o deshacer el trabajo y al arrancar.
+- **Borrar todas las pruebas**: botón en la pestaña Prueba, a la derecha del
+  título, con confirmación; borra de una vez las terminadas, con error o
+  canceladas (vídeos de `Convertidos/pruebas`, trozos y filas) sin tocar las que
+  están en marcha ni las del afinado. El recuento del botón y de la confirmación
+  viene del servidor (`GET /api/tests` añade `clearable` y `running`), no de la
+  lista (limitada a 50), así que no se queda corto con muchas pruebas.
+- **Arreglos de revisión**: se olvida el estado de las copias MP4 borradas o
+  caducadas y `stderr` de ffmpeg se lee en paralelo mientras se escucha el
+  progreso, para que no pueda bloquearse si escribe mucho.
+
 ## 1.5.5 — 2026-12-16
 
 - **Cola y elección de pistas**: al convertir se eligen las pistas de audio

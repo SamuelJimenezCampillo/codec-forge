@@ -827,7 +827,7 @@ def test_create(req: TestRequest):
 
 @app.get("/api/tests")
 def test_list(limit: int = 50):
-    return {"tests": jobs.list_tests(limit)}
+    return {"tests": jobs.list_tests(limit), **jobs.tests_counts()}
 
 
 @app.post("/api/tests/clear")

@@ -1818,8 +1818,9 @@ async function pollTests() {
     const d = await r.json();
     if (seq !== pollTests._seq) return;
     state.tests = d.tests || [];
+    state.testsClear = { clearable: d.clearable || 0, running: d.running || 0 };
     renderTests(state.tests);
-    $("#testsclear").hidden = !state.tests.some((t) => t.status !== "queued" && t.status !== "running");
+    $("#testsclear").hidden = !state.testsClear.clearable;
     activo = state.tests.some((t) => t.status === "queued" || t.status === "running"
       || (t.motion && (t.motion.status === "queued" || t.motion.status === "running")));
   } catch (e) {
@@ -1831,9 +1832,9 @@ async function pollTests() {
 }
 
 $("#testsclear").addEventListener("click", async () => {
-  const tests = state.tests || [];
-  const enMarcha = tests.filter((t) => t.status === "queued" || t.status === "running").length;
-  const n = tests.length - enMarcha;
+  const c = state.testsClear || {};
+  const enMarcha = c.running || 0;
+  const n = c.clearable || 0;
   if (!n) return;
   if (!await askConfirm({
     title: L("Borrar todas las pruebas", "Delete all tests"),

@@ -675,6 +675,23 @@ class TestCopiaParaSafari(Base):
         self.assertTrue(ok, err)
         self.assertFalse(os.path.exists(dst))
 
+    def test_al_borrar_o_caducar_la_copia_se_olvida_su_estado(self):
+        _src, dst = jobs.compat_file(self.job(self.jid))
+        with open(dst, "wb") as fh:
+            fh.write(b"x")
+        jobs._compat[dst] = {"state": "done", "pct": 100, "error": None}
+        jobs.compat_forget(self.jid)
+        self.assertNotIn(dst, jobs._compat)
+        viejo = os.path.join(self.dir, "5-1-1.mp4")
+        with open(viejo, "wb") as fh:
+            fh.write(b"x")
+        os.utime(viejo, (time.time() - jobs.PREVIEW_TTL - 60,) * 2)
+        jobs._compat[viejo] = {"state": "done", "pct": 100, "error": None}
+        jobs._compat["/p/e.mp4"] = {"state": "error", "pct": 0, "error": "boom"}
+        jobs._compat_cleanup()
+        self.assertNotIn(viejo, jobs._compat)
+        self.assertIn("/p/e.mp4", jobs._compat)          # el error se sigue viendo
+
 
 class TestBorrarTodasLasPruebas(Base):
     """«Borrar todas las pruebas»: las terminadas se van; las en marcha y las
@@ -696,3 +713,16 @@ class TestBorrarTodasLasPruebas(Base):
         self.assertFalse(os.path.exists(vid))
         self.assertNotIn(hecha, quedan)
         self.assertNotIn(error, quedan)
+
+    def test_el_recuento_no_depende_del_limite_de_la_lista(self):
+        for n in range(3):
+            self.add_job(f"T{n}.mkv", status="done", kind="test")
+        self.add_job("T9.mkv", status="running", kind="test")
+        padre = self.add_job("T8.mkv", status="done", kind="test")
+        self.add_job("T8-mov.mkv", status="running", kind="test", parent_test=padre)
+        self.add_job("Afinado.mkv", status="done", kind="test", tune_id=7)
+        self.add_job("Cola.mkv", status="done")
+        c = TestClient(main.app, base_url=URL)
+        d = c.get("/api/tests?limit=1").json()
+        self.assertEqual(len(d["tests"]), 1)
+        self.assertEqual((d["clearable"], d["running"]), (3, 2))
