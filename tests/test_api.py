@@ -1,5 +1,7 @@
 """Filtros de la API, alcances de pendientes y control de acceso."""
 import os
+import shutil
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -597,3 +599,130 @@ class TestTemas(Base):
         d = c.put("/api/settings", json={"values": {"theme": "rosa-chicle"}}).json()
         self.assertEqual(d["settings"]["theme"], "contraste")      # se queda el que había
         settings.update({"theme": "dark"})
+
+
+class TestCopiaParaSafari(Base):
+    """Safari no abre MKV: copia MP4 (vídeo tal cual, audio AAC) bajo demanda."""
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.write(os.path.join(OUT, "Peliculas", "Safari.mkv"), b"x" * 64)
+        self.addCleanup(lambda: os.path.exists(self.out) and os.unlink(self.out))
+        self.jid = self.add_job("Safari.mkv", status="done", out_path=self.out, duration=100)
+        self.dir = tempfile.mkdtemp()
+        p = mock.patch.object(jobs, "PREVIEW_DIR", self.dir)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        jobs._compat.clear()
+
+    def test_orden_de_ffmpeg(self):
+        cmd = jobs.compat_cmd("/o/x.mkv", "/p/x.mp4", "hevc")
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "copy")
+        self.assertIn("hvc1", cmd)                       # Safari: HEVC en MP4 con hvc1
+        self.assertEqual(cmd[cmd.index("-c:a") + 1], "aac")
+        self.assertIn("0:a?", cmd)                       # todas las pistas de audio
+        self.assertNotIn("hvc1", jobs.compat_cmd("/o/x.mkv", "/p/x.mp4", "av1"))
+
+    def test_estado_y_fichero(self):
+        c = TestClient(main.app, base_url=URL)
+        self.assertEqual(c.get(f"/api/jobs/{self.jid}/compat").json()["state"], "none")
+        self.assertEqual(c.get(f"/api/jobs/{self.jid}/compat.mp4").status_code, 404)
+        _src, dst = jobs.compat_file(self.job(self.jid))
+        with open(dst, "wb") as fh:
+            fh.write(b"mp4")
+        self.assertEqual(c.get(f"/api/jobs/{self.jid}/compat").json()["state"], "done")
+        r = c.get(f"/api/jobs/{self.jid}/compat.mp4")
+        self.assertEqual((r.status_code, r.headers["content-type"]), (200, "video/mp4"))
+
+    def test_progreso_y_error_de_ffmpeg(self):
+        class Proc:
+            def __init__(self, *a, **k):
+                self.stdout = iter(["out_time_us=50000000\n", "progress=end\n"])
+                self.stderr = mock.Mock(read=lambda: "Invalid data found\n")
+            def wait(self):
+                return 1
+        with mock.patch.object(jobs.subprocess, "Popen", Proc), \
+             mock.patch.object(jobs, "video_codec", return_value="av1"), \
+             mock.patch.object(jobs.threading, "Thread", lambda target, args, **k: mock.Mock(start=lambda: target(*args))):
+            st = jobs.compat_start(self.job(self.jid))
+        self.assertEqual(st["state"], "error")
+        self.assertIn("Invalid data", st["error"])
+        self.assertFalse([f for f in os.listdir(self.dir) if f.endswith(".part")])
+
+    def test_solo_se_guardan_las_ultimas(self):
+        for i in range(5):
+            f = os.path.join(self.dir, f"{i}-1-1.mp4")
+            with open(f, "wb") as fh:
+                fh.write(b"x")
+            os.utime(f, (time.time() - 100 + i,) * 2)
+        jobs._compat_cleanup()
+        self.assertEqual(sorted(os.listdir(self.dir)), ["2-1-1.mp4", "3-1-1.mp4", "4-1-1.mp4"])
+
+    def test_caducan_y_se_borran_al_quitar_el_trabajo(self):
+        viejo = os.path.join(self.dir, "77-1-1.mp4")
+        a_medias = os.path.join(self.dir, "78-1-1.mp4.part")
+        for f in (viejo, a_medias):
+            with open(f, "wb") as fh:
+                fh.write(b"x")
+        os.utime(viejo, (time.time() - jobs.PREVIEW_TTL - 60,) * 2)
+        jobs._compat_cleanup(startup=True)
+        self.assertEqual(os.listdir(self.dir), [])
+        _src, dst = jobs.compat_file(self.job(self.jid))
+        with open(dst, "wb") as fh:
+            fh.write(b"x")
+        ok, _f, err = jobs.delete(self.jid, keep_output=True)
+        self.assertTrue(ok, err)
+        self.assertFalse(os.path.exists(dst))
+
+    def test_al_borrar_o_caducar_la_copia_se_olvida_su_estado(self):
+        _src, dst = jobs.compat_file(self.job(self.jid))
+        with open(dst, "wb") as fh:
+            fh.write(b"x")
+        jobs._compat[dst] = {"state": "done", "pct": 100, "error": None}
+        jobs.compat_forget(self.jid)
+        self.assertNotIn(dst, jobs._compat)
+        viejo = os.path.join(self.dir, "5-1-1.mp4")
+        with open(viejo, "wb") as fh:
+            fh.write(b"x")
+        os.utime(viejo, (time.time() - jobs.PREVIEW_TTL - 60,) * 2)
+        jobs._compat[viejo] = {"state": "done", "pct": 100, "error": None}
+        jobs._compat["/p/e.mp4"] = {"state": "error", "pct": 0, "error": "boom"}
+        jobs._compat_cleanup()
+        self.assertNotIn(viejo, jobs._compat)
+        self.assertIn("/p/e.mp4", jobs._compat)          # el error se sigue viendo
+
+
+class TestBorrarTodasLasPruebas(Base):
+    """«Borrar todas las pruebas»: las terminadas se van; las en marcha y las
+    del afinado se quedan."""
+
+    def test_borra_las_terminadas_y_deja_las_demas(self):
+        vid = self.write(os.path.join(OUT, "pruebas", "p1.mkv"), b"x")
+        self.addCleanup(lambda: os.path.exists(vid) and os.unlink(vid))
+        hecha = self.add_job("P1.mkv", status="done", kind="test", out_path=vid)
+        error = self.add_job("P2.mkv", status="error", kind="test")
+        marcha = self.add_job("P3.mkv", status="running", kind="test")
+        afinado = self.add_job("P4.mkv", status="done", kind="test", tune_id=7)
+        conv = self.add_job("P5.mkv", status="done")
+        c = TestClient(main.app, base_url=URL)
+        d = c.post("/api/tests/clear").json()
+        self.assertEqual((d["deleted"], d["running"], d["errors"]), (2, 1, []))
+        quedan = {r[0] for r in self.conn.execute("SELECT id FROM jobs").fetchall()}
+        self.assertEqual(quedan, {marcha, afinado, conv})
+        self.assertFalse(os.path.exists(vid))
+        self.assertNotIn(hecha, quedan)
+        self.assertNotIn(error, quedan)
+
+    def test_el_recuento_no_depende_del_limite_de_la_lista(self):
+        for n in range(3):
+            self.add_job(f"T{n}.mkv", status="done", kind="test")
+        self.add_job("T9.mkv", status="running", kind="test")
+        padre = self.add_job("T8.mkv", status="done", kind="test")
+        self.add_job("T8-mov.mkv", status="running", kind="test", parent_test=padre)
+        self.add_job("Afinado.mkv", status="done", kind="test", tune_id=7)
+        self.add_job("Cola.mkv", status="done")
+        c = TestClient(main.app, base_url=URL)
+        d = c.get("/api/tests?limit=1").json()
+        self.assertEqual(len(d["tests"]), 1)
+        self.assertEqual((d["clearable"], d["running"]), (3, 2))

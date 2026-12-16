@@ -184,6 +184,7 @@ def _init():
         jobs.prune_finished()
     except Exception:  # noqa: BLE001
         pass
+    jobs._compat_cleanup(startup=True)     # copias MP4 caducadas o a medias
     jobs.start_worker()
     bot.start()                  # comandos del bot (/status)
     scanner.maybe_scan_on_start()
@@ -826,7 +827,13 @@ def test_create(req: TestRequest):
 
 @app.get("/api/tests")
 def test_list(limit: int = 50):
-    return {"tests": jobs.list_tests(limit)}
+    return {"tests": jobs.list_tests(limit), **jobs.tests_counts()}
+
+
+@app.post("/api/tests/clear")
+def test_clear():
+    """Borra todas las pruebas que no estén en marcha (vídeos, trozos y filas)."""
+    return jobs.delete_all_tests()
 
 
 @app.delete("/api/tests/{test_id}")
@@ -890,7 +897,35 @@ def job_audio_tracks(job_id: int):
     pistas = jobs.video_audio_tracks(job)
     if pistas is None:
         raise HTTPException(404, jobs._T("el vídeo convertido ya no está", "the converted video is gone"))
-    return {"tracks": pistas}
+    return {"tracks": pistas, "video_codec": jobs.video_codec(jobs.playable_file(job))}
+
+
+def _done_job(job_id):
+    job = jobs.get_job(job_id)
+    if not job or (job.get("kind") or "") == "test" or job.get("status") != "done":
+        raise HTTPException(404, jobs._T("no existe ese trabajo terminado", "no such finished job"))
+    return job
+
+
+@app.get("/api/jobs/{job_id}/compat")
+def job_compat_status(job_id: int):
+    """Estado de la copia MP4 para navegadores que no abren MKV (Safari)."""
+    return jobs.compat_status(_done_job(job_id))
+
+
+@app.post("/api/jobs/{job_id}/compat")
+def job_compat_start(job_id: int):
+    """Prepara (una vez) la copia MP4: vídeo tal cual y audio en AAC estéreo."""
+    return jobs.compat_start(_done_job(job_id))
+
+
+@app.get("/api/jobs/{job_id}/compat.mp4")
+def job_compat_file(job_id: int):
+    _src, dst = jobs.compat_file(_done_job(job_id))
+    if not dst or not os.path.exists(dst):
+        raise HTTPException(404, jobs._T("la copia para este navegador aún no está",
+                                        "the copy for this browser is not ready yet"))
+    return FileResponse(dst, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/jobs/{job_id}/audio")
