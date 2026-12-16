@@ -36,6 +36,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Docker Hub contesta 401 si el daemon del runner manda credenciales
+      # guardadas que no valen: sin config.json se usa el pull anónimo.
+      - name: Sin credenciales viejas de Docker
+        run: rm -f ~/.docker/config.json
+
       # QEMU por apt: docker/setup-qemu-action baja tonistiigi/binfmt de Docker
       # Hub y desde los runners responde 401 (unauthorized).
       - name: QEMU para arm64
@@ -94,6 +99,11 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+
+      # Docker Hub contesta 401 si el daemon del runner manda credenciales
+      # guardadas que no valen: sin config.json se usa el pull anónimo.
+      - name: Sin credenciales viejas de Docker
+        run: rm -f ~/.docker/config.json
 
       # QEMU por apt: docker/setup-qemu-action baja tonistiigi/binfmt de Docker
       # Hub y desde los runners responde 401 (unauthorized).
