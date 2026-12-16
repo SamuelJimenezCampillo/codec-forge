@@ -53,6 +53,12 @@ DEFAULTS = {
     # calidad
     "ssim_auto": True,                 # medir la calidad al terminar cada conversión
     "ssim_min": 0.95,
+    "ssim_midcheck": False,
+    "ssim_retry": False,                # reintentar una vez con RF/ICQ menor
+    "ssim_retry_step": 5,               # cuánto bajar el RF/ICQ al reintentar
+    "ssim_complete": False,             # seguir aunque el SSIM intermedio no llegue
+    "ssim_skip_start": 90,              # segundos de cabecera/créditos que no se miden
+    "ssim_skip_end": 90,                # segundos finales (créditos) que no se miden
     # sustituir el original solo al terminar, si pasan las comprobaciones y el SSIM
     "auto_replace": False,
     "auto_replace_ssim": 0.98,
@@ -126,6 +132,9 @@ INT_RANGE = {
     "scan_workers": (1, 16),
     "retention_days": (0, None),
     "notify_group_minutes": (0, 1440),
+    "ssim_skip_start": (0, 900),
+    "ssim_skip_end": (0, 900),
+    "ssim_retry_step": (1, 30),
 }
 SLOTS_MAX = 16
 WATTS_MAX = 5000

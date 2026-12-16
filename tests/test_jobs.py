@@ -436,7 +436,31 @@ class TestCalidad(Base):
         job = self.job(jid)
         self.assertAlmostEqual(job["ssim"], 0.9812)
         self.assertEqual(job["ssim_requested"], 0)
+        self.assertEqual(job["ssim_frags"], "")
         self.assertIsNotNone(job["ssim_at"])
+
+    def test_guardar_resultado_guarda_el_detalle_de_los_tramos(self):
+        jid = self.add_done("pcsamuel")
+        frags = [{"i": 1, "t": 357.0, "dur": 12.0, "ssim": 0.99},
+                 {"i": 2, "t": 1077.0, "dur": 12.0, "ssim": 0.98},
+                 {"i": 3, "t": 1797.0, "dur": 12.0, "ssim": 0.97}]
+        jobs.save_ssim(jid, 0.98, frags=frags)
+        job = self.job(jid)
+        self.assertEqual(json.loads(job["ssim_frags"]), frags)
+        # un error limpia el detalle anterior
+        jobs.save_ssim(jid, None, "falló")
+        self.assertEqual(self.job(jid)["ssim_frags"], "")
+
+    def test_sin_detalle_del_agente_se_mide_aqui(self):
+        jid = self.add_done("pcsamuel")
+        frags = [{"i": 1, "t": 357.0, "dur": 12.0, "ssim": 0.99},
+                 {"i": 2, "t": 1077.0, "dur": 12.0, "ssim": 0.98}]
+        with mock.patch.object(jobs.os.path, "isfile", return_value=True), \
+                mock.patch.object(jobs, "compute_ssim_detail",
+                                  return_value=(0.985, frags)) as cs:
+            jobs.save_ssim(jid, 0.985)
+        self.assertEqual(cs.call_count, 1)
+        self.assertEqual(json.loads(self.job(jid)["ssim_frags"]), frags)
 
     def test_guardar_error_lo_deja_escrito(self):
         jid = self.add_done("pcsamuel")
@@ -762,6 +786,50 @@ class TestPrevisualizarPistas(Base):
         r = self.prever(self.perfil(audio_langs=[], audio_behavior="all",
                                     audio_list=["copy", "av_aac"]))
         self.assertEqual(len(r["audio_out"]), 3)          # 1.ª pista x2 + la otra x1
+
+    def test_los_cuatro_modos_de_audio_eligen_la_pista_esperada(self):
+        tracks = [
+            {"n": 1, "lang": "eng", "channels": 6, "codec": "truehd", "br": 3000},
+            {"n": 2, "lang": "spa", "channels": 6, "codec": "ac3", "br": 640},
+            {"n": 3, "lang": "spa", "channels": 2, "codec": "aac", "br": 128},
+            {"n": 4, "lang": "eng", "channels": 2, "codec": "aac", "br": 128},
+        ]
+        settings.update({"audio_langs": "", "audio_prefer_lightest": True})
+
+        def plan(**extra):
+            perfil = self.perfil(audio_langs=["spa"], audio_tracks_explicit=True)
+            perfil.update(extra)
+            with mock.patch.object(jobs, "_preset_audio_cfg", return_value=perfil), \
+                 mock.patch.object(jobs, "_audio_tracks", return_value=tracks):
+                return jobs._audio_plan(os.path.join(LIB, "Peliculas", "a.mkv"), "X")
+
+        args, note = plan(audio_tracks="first")
+        self.assertEqual(args, ["--audio-lang-list", "spa"])
+        args, note = plan(audio_tracks="first_small")
+        self.assertEqual(args[:2], ["--audio", "3"])
+        self.assertIn("más ligero", note)
+        args, note = plan(audio_tracks="first_big")
+        self.assertEqual(args, ["--audio-lang-list", "spa"])
+        args, note = plan(audio_tracks="all")
+        self.assertEqual(args[:2], ["--audio", "2,3"])
+        self.assertIn("todas las pistas", note)
+
+    def test_perfil_antiguo_sigue_usando_el_ajuste_global(self):
+        tracks = [
+            {"n": 1, "lang": "spa", "channels": 2, "codec": "aac", "br": 640},
+            {"n": 2, "lang": "spa", "channels": 2, "codec": "aac", "br": 128},
+        ]
+        for prefiere, esperado in ((True, "2"), (False, None)):
+            settings.update({"audio_langs": "", "audio_prefer_lightest": prefiere})
+            perfil = self.perfil(audio_langs=["spa"], audio_behavior="first")
+            with self.subTest(prefiere=prefiere), \
+                 mock.patch.object(jobs, "_preset_audio_cfg", return_value=perfil), \
+                 mock.patch.object(jobs, "_audio_tracks", return_value=tracks):
+                args, _ = jobs._audio_plan(os.path.join(LIB, "Peliculas", "a.mkv"), "X")
+            if esperado:
+                self.assertEqual(args[:2], ["--audio", esperado])
+            else:
+                self.assertEqual(args, ["--audio-lang-list", "spa"])
 
     def test_sin_audio_en_el_original_no_avisa(self):
         r = self.prever(self.perfil(audio_list=[]), audio=[], subs=[])
@@ -1442,6 +1510,25 @@ class TestCrearPerfil(Base):
         self.assertIn("copy:truehd", p["AudioCopyMask"])
         self.assertEqual((p["SubtitleLanguageList"], p["SubtitleTrackSelectionBehavior"],
                           p["SubtitleBurnBehavior"]), (["spa"], "all", "foreign"))
+
+    def test_modos_de_audio_propios_del_perfil(self):
+        import json
+        for modo, behavior in (("first", "first"), ("first_small", "first"),
+                               ("first_big", "first"), ("all", "all")):
+            with self.subTest(modo=modo):
+                p, err = jobs.build_preset("AV1 Prueba", self.campos(audio_tracks=modo))
+                self.assertIsNone(err)
+                self.assertEqual(p["AudioTrackSelectionMode"], modo)
+                self.assertEqual(p["AudioTrackSelectionBehavior"], behavior)
+        res, err = jobs.create_preset("AV1 Prueba", self.campos(name="Audio Ligero", audio_tracks="first_small"))
+        self.assertIsNone(err)
+        guardado = next(x for x in jobs.load_presets() if x["full"] == res["full"])
+        self.assertEqual(guardado["audio_tracks"], "first_small")
+        self.assertTrue(guardado["audio_tracks_explicit"])
+        # HandBrake nunca ve la clave propia
+        with open(jobs.presets_path(), encoding="utf-8") as fh:
+            self.assertNotIn("AudioTrackSelectionMode", fh.read())
+        self.assertEqual(jobs._preset_node(res["full"])["AudioTrackSelectionMode"], "first_small")
 
     def test_hereda_lo_que_no_se_toca(self):
         p, err = jobs.build_preset("AV1 Prueba", {"name": "Solo nombre", "audio_encoder": "av_aac",
@@ -3513,8 +3600,12 @@ class TestPruebaConversion(Base):
                            out_path=out, out_size=7, duration=30.0, size=30,
                            preset_full="AV1 Prueba")
         checks = [{"label": "códec", "ok": True}]
+        frags = [{"i": 1, "t": 0.0, "dur": 20.0, "ssim": 0.99},
+                 {"i": 2, "t": 20.0, "dur": 20.0, "ssim": 0.985},
+                 {"i": 3, "t": 40.0, "dur": 20.0, "ssim": 0.9878}]
         with mock.patch.object(jobs, "verify_output", return_value=checks) as ver, \
-                mock.patch.object(jobs, "compute_ssim", return_value=0.9876) as cs, \
+                mock.patch.object(jobs, "compute_ssim_detail",
+                                  return_value=(0.9876, frags)) as cs, \
                 mock.patch.object(jobs, "notify_event") as ne, \
                 mock.patch.object(jobs, "_notify_done_msg") as nd, \
                 mock.patch.object(jobs, "_record_stat") as rs, \
@@ -3523,11 +3614,13 @@ class TestPruebaConversion(Base):
         self.assertEqual(ver.call_args.args[0], clip)     # compara con el trozo
         self.assertEqual(ver.call_args.args[1], out)
         self.assertEqual(cs.call_args.args, (clip, out))
+        self.assertEqual(cs.call_args.kwargs, {"partes": 3})
         job = self.job(jid)
         self.assertEqual(job["status"], "done")
         self.assertEqual(job["verify_ok"], 1)
         self.assertEqual(job["out_size"], 7)
         self.assertAlmostEqual(job["ssim"], 0.9876)
+        self.assertEqual(json.loads(job["ssim_frags"]), frags)
         self.assertIn("prueba", job["message"])
         self.assertTrue(os.path.exists(out))
         self.assertFalse(os.path.exists(clip))            # el trozo ya no hace falta
@@ -3542,13 +3635,18 @@ class TestPruebaConversion(Base):
         jid = self.add_job("Peli.mkv", status="running", kind="test", test_src=clip,
                            out_path=out, out_size=7, duration=30.0, size=30,
                            worker="pcsamuel", preset_full="AV1 Prueba")
+        frags = [{"i": 1, "t": 0.0, "dur": 20.0, "ssim": 0.975},
+                 {"i": 2, "t": 20.0, "dur": 20.0, "ssim": 0.976},
+                 {"i": 3, "t": 40.0, "dur": 20.0, "ssim": 0.974}]
         with mock.patch.object(jobs, "verify_output",
                                return_value=[{"label": "códec", "ok": True}]), \
-                mock.patch.object(jobs, "compute_ssim", return_value=0.975) as cs:
+                mock.patch.object(jobs, "compute_ssim_detail",
+                                  return_value=(0.975, frags)) as cs:
             self.close(jid)
         self.assertEqual(cs.call_args.args, (clip, out))
         job = self.job(jid)
         self.assertAlmostEqual(job["ssim"], 0.975)
+        self.assertEqual(json.loads(job["ssim_frags"]), frags)
         self.assertFalse(job["ssim_requested"])
         self.assertFalse(os.path.exists(clip))             # al medir se borra el trozo
 
@@ -4078,6 +4176,59 @@ class TestRevision150(Base):
         # los trozos se borran al terminar
         self.assertFalse(os.path.exists(os.path.join(jobs.OUTPUT_ROOT, "pruebas", "clip-190.0.mkv")))
 
+    def test_afinar_al_pasar_la_prueba_lanza_el_fragmento_movido(self):
+        from unittest.mock import patch
+        lib = jobs.LIBRARY_ROOT
+        video = self.write(os.path.join(lib, "Peliculas", "peli-movil.mkv"), b"V" * 10)
+
+        def fake_cut(src, at, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           f"clip-{at:.1f}-{seconds:.1f}{ext}"), b"C" * 10)
+
+        def fake_montage(path, inicios, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           ".fuente-montaje-movil.mkv"), b"M" * 10)
+
+        def fake_probe(path):
+            return 10.0 if path.endswith("clip-120.0-10.0.mkv") else 600.0
+
+        with patch.object(jobs, "_cut_test_clip", side_effect=fake_cut), \
+                patch.object(jobs, "_cut_test_montage", side_effect=fake_montage), \
+                patch.object(jobs, "_probe_duration", side_effect=fake_probe), \
+                patch.object(jobs, "start_worker", lambda: None):
+            t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005)
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.979 WHERE tune_id=? AND tune_iter=1",
+                         (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_advance(t["id"])
+            conn = jobs.db.connect()
+            ver = conn.execute("SELECT id FROM jobs WHERE verify_tune = ?",
+                               (t["id"],)).fetchone()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.978 WHERE id=?",
+                         (ver["id"],))
+            conn.commit()
+            conn.close()
+            with patch.object(jobs, "_pick_motion_start", return_value=120.0):
+                jobs._tune_verify_finish(ver["id"])
+            conn = jobs.db.connect()
+            m = conn.execute("SELECT * FROM jobs WHERE parent_test = ?",
+                             (ver["id"],)).fetchone()
+            tune = conn.execute("SELECT * FROM tunes WHERE id = ?",
+                                (t["id"],)).fetchone()
+            conn.close()
+        self.assertEqual(tune["status"], "done")
+        self.assertIsNotNone(m)
+        self.assertEqual(m["status"], "queued")
+        self.assertEqual(m["kind"], "test")
+        self.assertIsNone(m["verify_tune"])
+        self.assertIsNone(m["tune_id"])
+        self.assertAlmostEqual(float(m["duration"]), 10.0)
+        vis = [t for t in jobs.list_tests(limit=20) if t["id"] == ver["id"]]
+        self.assertEqual(len(vis), 1)
+        self.assertEqual(vis[0]["motion"]["id"], m["id"])
+
     def test_afinado_y_prueba_no_comparten_fragmentos(self):
         for dur in (600.0, 1421.9, 3600.0):
             t_largo, t_ini = jobs._test_fragments(dur)
@@ -4163,6 +4314,78 @@ class TestRevision150(Base):
         self.assertEqual(tune["iteration"], 3)
         self.assertEqual(float(tune["quality"]), 31.0)
         self.assertIsNone(tune["verify_job"])
+
+    def test_afinar_no_rebota_si_la_prueba_baja_y_el_afinado_sube(self):
+        from unittest.mock import patch
+        lib = jobs.LIBRARY_ROOT
+        video = self.write(os.path.join(lib, "Peliculas", "peli-rebote.mkv"), b"V" * 10)
+
+        def fake_cut(src, at, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           f"clip-{at:.1f}{ext}"), b"C" * 10)
+
+        def fake_montage(path, inicios, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           ".fuente-montaje.mkv"), b"M" * 10)
+
+        with patch.object(jobs, "_cut_test_clip", side_effect=fake_cut), \
+                patch.object(jobs, "_cut_test_montage", side_effect=fake_montage), \
+                patch.object(jobs, "_probe_duration", return_value=600.0), \
+                patch.object(jobs, "start_worker", lambda: None):
+            t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005)
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.99 WHERE tune_id=? AND tune_iter=1",
+                         (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_reconcile()          # 0.99 -> RF 32
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.979 WHERE tune_id=? AND tune_iter=2",
+                         (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_reconcile()          # dentro del margen -> prueba independiente
+            conn = jobs.db.connect()
+            ver = conn.execute(
+                "SELECT id FROM jobs WHERE verify_tune = ? ORDER BY id DESC", (t["id"],)).fetchone()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.968 WHERE id=?", (ver["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_verify_finish(ver["id"])   # prueba baja -> RF 31
+            conn = jobs.db.connect()
+            conn.execute("UPDATE jobs SET status='done', ssim=0.987 WHERE tune_id=? AND tune_iter=3",
+                         (t["id"],))
+            conn.commit()
+            conn.close()
+            jobs._tune_reconcile()          # afinado por encima del rango: debe validar el 31
+            conn = jobs.db.connect()
+            tune = dict(conn.execute("SELECT * FROM tunes WHERE id=?", (t["id"],)).fetchone())
+            ver2 = conn.execute(
+                "SELECT id FROM jobs WHERE verify_tune = ? ORDER BY id DESC", (t["id"],)).fetchone()
+            conn.close()
+        self.assertEqual(tune["status"], "running")
+        self.assertEqual(tune["iteration"], 3)
+        self.assertEqual(float(tune["quality"]), 31.0)
+        self.assertIsNotNone(tune["verify_job"])
+        self.assertEqual(ver2["id"], tune["verify_job"])
+
+    def test_afinar_decide_cuando_validar_tras_prueba_independiente(self):
+        # Normal: afinado dentro del margen.
+        self.assertTrue(jobs._tune_verify_needed(0.98, 0.98, 0.005, 31,
+                                                  [{"quality": 31, "ssim": 0.98}]))
+        # Afinado por encima del rango pero prueba previa baja en un RF mayor:
+        # hay que validar este RF, no volver a subir el RF.
+        hist = [{"quality": 30, "ssim": 0.99},
+                {"quality": 32, "ssim": 0.968, "verified": True, "tune_ssim": 0.979},
+                {"quality": 31, "ssim": 0.987}]
+        self.assertTrue(jobs._tune_verify_needed(0.987, 0.98, 0.005, 31, hist))
+        # Sin una prueba previa baja no se valida un afinado tan alto.
+        self.assertFalse(jobs._tune_verify_needed(0.987, 0.98, 0.005, 31, hist[:1] + hist[2:]))
+        # Caso simétrico: afinado bajo tras una prueba alta en un RF menor.
+        hist2 = [{"quality": 27, "ssim": 1.0, "verified": True},
+                 {"quality": 32, "ssim": 0.972}]
+        self.assertTrue(jobs._tune_verify_needed(0.972, 0.98, 0.005, 32, hist2))
+        self.assertFalse(jobs._tune_verify_needed(0.972, 0.98, 0.005, 32, hist2[1:]))
 
     def test_afinado_interrumpido_en_preparacion_no_queda_colgado(self):
         import threading
@@ -4287,6 +4510,8 @@ class TestRevision150(Base):
 
         chk = run(prev)
         self.assertFalse(chk["subs"]["ok"])       # anuncia 2 copias y el original solo tiene 1
+        self.assertEqual([(t["lang"], t["codec"]) for t in chk["audio"]["before"]], [("spa", "aac")])
+        self.assertEqual([(t["lang"], t["codec"]) for t in chk["subs"]["before"]], [("spa", "subrip")])
         prev_ok = dict(prev, subs_out=prev["subs_out"][:1])
         self.assertTrue(run(prev_ok)["subs"]["ok"])
 
@@ -4353,6 +4578,40 @@ class TestRevision150(Base):
             conn.close()
         self.assertEqual(est_size, 6000)
         self.assertAlmostEqual(est_seconds, 7200.0, places=1)
+
+class TestPistasBiblioteca(Base):
+    """La biblioteca guarda todas las pistas de audio y subtítulos con su codec."""
+
+    def test_probe_extrae_idioma_codec_canales_y_bitrate(self):
+        import json
+        datos = {
+            "format": {"format_name": "matroska,webm", "duration": "120.5", "bit_rate": "5000000"},
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080,
+                 "pix_fmt": "yuv420p"},
+                {"codec_type": "audio", "codec_name": "ac3", "channels": 6,
+                 "tags": {"language": "spa"}, "bit_rate": "640000"},
+                {"codec_type": "audio", "codec_name": "aac", "channels": 2,
+                 "tags": {"language": "eng", "BPS-eng": "128000"}},
+                {"codec_type": "subtitle", "codec_name": "subrip",
+                 "tags": {"language": "spa"}, "disposition": {"forced": 1}},
+                {"codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle",
+                 "tags": {"language": "eng"}, "disposition": {}},
+            ],
+        }
+        r = mock.Mock(returncode=0, stdout=json.dumps(datos), stderr="")
+        with mock.patch.object(scanner.subprocess, "run", return_value=r):
+            out = scanner._probe("/tmp/pelicula.mkv")
+        self.assertEqual(out["probe_ok"], 1)
+        self.assertEqual(json.loads(out["audios"]), [
+            {"lang": "spa", "codec": "ac3", "channels": 6, "bitrate": 640},
+            {"lang": "eng", "codec": "aac", "channels": 2, "bitrate": 128},
+        ])
+        self.assertEqual(json.loads(out["subs"]), [
+            {"lang": "spa", "codec": "subrip", "forced": True},
+            {"lang": "eng", "codec": "hdmv_pgs_subtitle", "forced": False},
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

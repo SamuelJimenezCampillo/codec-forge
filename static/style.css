@@ -242,6 +242,17 @@ tbody tr.sel{background:#12283f}
 .chkrow small .ckts.orig{color:var(--h265);border-color:color-mix(in srgb,var(--h265) 45%,transparent)}
 .chkrow small .ckts.conv{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
 .chkrow small .ckts.burn{color:var(--other);border-color:color-mix(in srgb,var(--other) 45%,transparent)}
+.tag.ltrack{display:block;white-space:nowrap;margin:2px 0;width:max-content}
+.ckcmpbox{display:grid;gap:8px;margin:2px 0 8px}
+.ckcmp{border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:color-mix(in srgb,var(--line) 12%,transparent)}
+.ckcmptitle{font-weight:700;font-size:12px;margin-bottom:3px}
+.ckcmprow{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;margin-top:2px}
+.ckcmplbl{min-width:96px;color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.03em}
+.ckcmp .ckt{display:inline-block;margin:1px 6px 1px 0;white-space:normal}
+.ckcmp .ckts{padding:0 5px;border-radius:8px;font-size:11px;border:1px solid var(--line);white-space:nowrap}
+.ckcmp .ckts.orig{color:var(--h265);border-color:color-mix(in srgb,var(--h265) 45%,transparent)}
+.ckcmp .ckts.conv{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+.ckcmp .ckts.burn{color:var(--other);border-color:color-mix(in srgb,var(--other) 45%,transparent)}
 
 /* ---------- pendientes / pausa ---------- */
 .pausebar{background:#2e2410;border:1px solid #5c481a;color:#fcd34d;border-radius:10px;

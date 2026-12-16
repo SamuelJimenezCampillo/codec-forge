@@ -171,7 +171,7 @@ class TestSsimAgente(unittest.TestCase):
              mock.patch.object(jobs.subprocess, "run",
                                side_effect=lambda c, **k: (cmds_srv.append(c),
                                                            mock.Mock(stderr="All:0.9812\n"))[1]):
-            v_srv = jobs.compute_ssim("orig.mkv", "out.mkv")
+            v_srv, f_srv = jobs.compute_ssim_detail("orig.mkv", "out.mkv")
 
         def falso_wk(c, **k):
             if c[0] == "ffprobe":
@@ -181,8 +181,12 @@ class TestSsimAgente(unittest.TestCase):
             return mock.Mock(stderr="All:0.9812\n")
 
         with mock.patch.object(worker.subprocess, "run", side_effect=falso_wk):
-            v_wk = worker.run_ssim({"path": "orig.mkv", "out_path": "out.mkv"})
+            v_wk, f_wk = worker.run_ssim_detail({"path": "orig.mkv", "out_path": "out.mkv"})
         self.assertEqual(v_srv, v_wk)
+        self.assertEqual(f_srv, f_wk)
+        self.assertEqual(len(f_srv), 5)
+        self.assertEqual(f_srv[0]["t"], 354.0)
+        self.assertEqual(f_srv[0]["dur"], 12.0)
         self.assertEqual(cmds_srv, cmds_wk)
         self.assertEqual(len(cmds_wk), 5)
         lavfi = cmds_wk[0][cmds_wk[0].index("-lavfi") + 1]
@@ -191,6 +195,108 @@ class TestSsimAgente(unittest.TestCase):
         self.assertEqual(cmds_wk[0][cmds_wk[0].index("-ss") + 1], "355.500")
         self.assertEqual(cmds_wk[0][cmds_wk[0].index("-ss", cmds_wk[0].index("-ss") + 1) + 1],
                          "356.000")
+
+
+class TestReintentoPerfil(unittest.TestCase):
+    """El reintento usa un perfil temporal con el RF/ICQ más bajo."""
+
+    def _presets(self, dirpath):
+        data = {"PresetList": [{
+            "PresetName": "Carpeta", "ChildrenArray": [{
+                "PresetName": "AV1 Pelis", "VideoQualitySlider": 30}]}]}
+        ruta = os.path.join(dirpath, "presets.json")
+        with open(ruta, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        return ruta
+
+    def test_baja_el_rf_y_borra_el_temporal(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            ruta = self._presets(d)
+            with mock.patch.object(worker, "PRESETS_LOCAL", ruta):
+                antes, despues, temporal = worker._lower_preset_file("AV1 Pelis", 5)
+                try:
+                    self.assertEqual((antes, despues), (30.0, 25.0))
+                    self.assertTrue(os.path.exists(temporal))
+                    with open(temporal, encoding="utf-8") as fh:
+                        fuera = json.load(fh)
+                    nodo = fuera["PresetList"][0]["ChildrenArray"][0]
+                    self.assertEqual(nodo["VideoQualitySlider"], 25)
+                finally:
+                    os.remove(temporal)
+                self.assertFalse(os.path.exists(temporal))
+
+    def test_no_baja_por_debajo_de_cero(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            ruta = os.path.join(d, "presets.json")
+            with open(ruta, "w", encoding="utf-8") as fh:
+                json.dump({"PresetList": [{"PresetName": "P", "VideoQualitySlider": 3}]}, fh)
+            with mock.patch.object(worker, "PRESETS_LOCAL", ruta):
+                antes, despues, temporal = worker._lower_preset_file("P", 5)
+                try:
+                    self.assertEqual((antes, despues), (3.0, 0.0))
+                finally:
+                    os.remove(temporal)
+
+    def test_sin_calidad_no_hay_reintento(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            ruta = os.path.join(d, "presets.json")
+            with open(ruta, "w", encoding="utf-8") as fh:
+                json.dump({"PresetList": [{"PresetName": "P", "VideoAvgBitrate": 2000}]}, fh)
+            with mock.patch.object(worker, "PRESETS_LOCAL", ruta):
+                self.assertIsNone(worker._lower_preset_file("P", 5))
+
+    def test_local_cmd_usa_el_temporal(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".json") as fh:
+            with mock.patch.object(worker, "fetch_presets", side_effect=AssertionError):
+                out = worker.local_cmd(list(CMD), local_file=fh.name)
+        self.assertEqual(out[out.index("--preset-import-file") + 1], fh.name)
+
+
+class TestReintentoRunJob(unittest.TestCase):
+    """run_job reintenta una sola vez con el perfil temporal y avisa del RF."""
+
+    def test_reintenta_una_vez_y_deja_la_nota(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp_preset = os.path.join(d, "retry.json")
+            with open(tmp_preset, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            entregas = []
+            job = {
+                "job_id": 999, "name": "peli", "out_path": "/tmp/peli.mkv",
+                "preset": "AV1 Pelis", "path": "/media/peli.mkv",
+                "cmd": ["HandBrakeCLI", "-i", "/media/peli.mkv", "-o", "/tmp/peli.mkv"],
+                "ssim_midcheck": True, "ssim_min": 0.95, "ssim_retry": True,
+                "ssim_retry_step": 5, "ssim_complete": False,
+                "ssim_skip_start": 0, "ssim_skip_end": 0,
+            }
+            with mock.patch.object(worker, "LOGS", d), \
+                 mock.patch.object(worker, "local_cmd", lambda cmd, local_file=None: list(cmd)), \
+                 mock.patch.object(worker, "check_cmd", lambda cmd: True), \
+                 mock.patch.object(worker, "check_out_path", lambda p: os.path.join(d, "out.mkv")), \
+                 mock.patch.object(worker, "_ssim_info", return_value={
+                     "w": 1920, "h": 1080, "dur": 3600.0, "diez": False}), \
+                 mock.patch.object(worker, "_midcheck_ssim", side_effect=[0.90, 0.99]), \
+                 mock.patch.object(worker, "_lower_preset_file",
+                                   return_value=(30.0, 25.0, tmp_preset)), \
+                 mock.patch.object(worker, "_remux_mkv", return_value=True), \
+                 mock.patch.object(worker, "post", return_value={"cancel": False, "pause": False}), \
+                 mock.patch.object(worker, "deliver",
+                                   side_effect=lambda jid, rc, tail: entregas.append((jid, rc, tail))), \
+                 mock.patch.object(worker, "nice", return_value=[
+                     "sh", "-c", "i=0; while [ $i -lt 5 ]; do "
+                     "echo 'Encoding: task 1 of 1, 30.00 % fps'; sleep 0.8; "
+                     "i=$((i+1)); done; exit 0"]):
+                worker.run_job(job)
+            self.assertEqual(len(entregas), 1)
+            self.assertEqual(entregas[0][0], 999)
+            self.assertEqual(entregas[0][1], 0)
+            self.assertIn("RF/ICQ bajado de 30 a 25", entregas[0][2])
+            self.assertFalse(os.path.exists(tmp_preset))
 
 
 class TestVariasALaVez(unittest.TestCase):

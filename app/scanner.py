@@ -183,6 +183,33 @@ def _probe(path):
     v = next((s for s in streams if s.get("codec_type") == "video"
               and not (s.get("disposition") or {}).get("attached_pic")), None)
     audios = [s for s in streams if s.get("codec_type") == "audio"]
+    subs = [s for s in streams if s.get("codec_type") == "subtitle"]
+
+    def _lang(st):
+        return ((st.get("tags") or {}).get("language") or "").strip().lower() or "und"
+
+    def _br(st):
+        tags = st.get("tags") or {}
+        for raw in (st.get("bit_rate"), tags.get("BPS"), tags.get("BPS-eng")):
+            try:
+                val = _num(raw)
+            except (TypeError, ValueError):
+                val = None
+            if val and val > 0:
+                return int(val / 1000)
+        return None
+
+    audio_tracks = [{
+        "lang": _lang(s),
+        "codec": (s.get("codec_name") or "").lower(),
+        "channels": _int(s.get("channels")) or 0,
+        "bitrate": _br(s),
+    } for s in audios]
+    sub_tracks = [{
+        "lang": _lang(s),
+        "codec": (s.get("codec_name") or "").lower(),
+        "forced": bool((s.get("disposition") or {}).get("forced")),
+    } for s in subs]
 
     out = {
         "probe_ok": 1,
@@ -192,6 +219,8 @@ def _probe(path):
         "bitrate": _int(fmt.get("bit_rate")),
         "acodecs": json.dumps(sorted({s.get("codec_name", "?") for s in audios})),
         "acount": len(audios),
+        "audios": json.dumps(audio_tracks, ensure_ascii=False),
+        "subs": json.dumps(sub_tracks, ensure_ascii=False),
     }
     if v:
         raw = v.get("codec_name")
@@ -255,9 +284,11 @@ def _row(path):
 
 def _cached(conn, size, mtime, path):
     row = conn.execute(
-        "SELECT size, mtime FROM files WHERE path = ? AND probe_ok = 1", (path,)
+        "SELECT size, mtime, audios FROM files WHERE path = ? AND probe_ok = 1", (path,)
     ).fetchone()
-    return bool(row) and row["size"] == size and abs((row["mtime"] or 0) - mtime) < 1
+    # audios NULL = fila antigua sin pistas detalladas: hay que volver a sondear
+    return (bool(row) and row["size"] == size
+            and abs((row["mtime"] or 0) - mtime) < 1 and row["audios"] is not None)
 
 
 def scan(force=False):
@@ -310,11 +341,11 @@ def scan(force=False):
                         """INSERT INTO files (path, dir, name, ext, size, mtime, ctime,
                                duration, bitrate, container, vcodec, vcodec_raw, vprofile,
                                pix_fmt, bit_depth, width, height, hdr, fps, acodecs, acount,
-                               probe_ok, probe_error, scanned_at)
+                               audios, subs, probe_ok, probe_error, scanned_at)
                            VALUES (:path, :dir, :name, :ext, :size, :mtime, :ctime,
                                :duration, :bitrate, :container, :vcodec, :vcodec_raw, :vprofile,
                                :pix_fmt, :bit_depth, :width, :height, :hdr, :fps, :acodecs, :acount,
-                               :probe_ok, :probe_error, :scanned_at)
+                               :audios, :subs, :probe_ok, :probe_error, :scanned_at)
                            ON CONFLICT(path) DO UPDATE SET
                                dir=excluded.dir, name=excluded.name, ext=excluded.ext,
                                size=excluded.size, mtime=excluded.mtime, ctime=excluded.ctime,
@@ -324,14 +355,15 @@ def scan(force=False):
                                pix_fmt=excluded.pix_fmt, bit_depth=excluded.bit_depth,
                                width=excluded.width, height=excluded.height, hdr=excluded.hdr,
                                fps=excluded.fps, acodecs=excluded.acodecs, acount=excluded.acount,
+                               audios=excluded.audios, subs=excluded.subs,
                                probe_ok=excluded.probe_ok, probe_error=excluded.probe_error,
                                scanned_at=excluded.scanned_at""",
                         {k: row.get(k) for k in (
                             "path", "dir", "name", "ext", "size", "mtime", "ctime",
                             "duration", "bitrate", "container", "vcodec", "vcodec_raw",
                             "vprofile", "pix_fmt", "bit_depth", "width", "height", "hdr",
-                            "fps", "acodecs", "acount", "probe_ok", "probe_error",
-                            "scanned_at")},
+                            "fps", "acodecs", "acount", "audios", "subs",
+                            "probe_ok", "probe_error", "scanned_at")},
                     )
                     if not row.get("probe_ok"):
                         _set(errors=state["errors"] + 1)
