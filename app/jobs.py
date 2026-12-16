@@ -1740,9 +1740,11 @@ def _clear_imported():
 
 
 def delete_preset(full):
-    """Borra UN perfil de «Importados». Devuelve (ok, error).
+    """Borra UN perfil. Devuelve (ok, error).
 
-    Los de `presets.json` (los de la GUI) son de solo lectura y no se tocan.
+    Los de «Importados» se borran del fichero. Los de `presets.json` (los de
+    fábrica y los de la GUI) no se pueden tocar en disco: se quitan de la
+    lista (se ocultan) y se pueden recuperar.
     Si hay trabajos en cola o en marcha con ese perfil no se borra: se
     quedarían sin perfil al arrancar. Se llevan también sus medidas (tabla
     `stats`), que con el perfil fuera ya no valen para nada.
@@ -1751,9 +1753,7 @@ def delete_preset(full):
     if not full:
         return False, _T("sin perfil", "no profile")
     if not full.startswith("Importados/"):
-        return False, _T(
-            "solo se pueden borrar los perfiles de «Importados» (los de presets.json son de solo lectura)",
-            "only profiles under «Importados» can be deleted (presets.json ones are read-only)")
+        return _hide_preset(full)
     nombre = full.split("/", 1)[1]
     importados = {p.get("PresetName"): p for p in imported_nodes()}
     if nombre not in importados:
@@ -1786,6 +1786,74 @@ def delete_preset(full):
     except Exception:  # noqa: BLE001
         pass
     return True, None
+
+
+def _jobs_using(full):
+    conn = db.connect()
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE preset_full = ? AND status IN ('queued','running')",
+            (full,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def hidden_presets():
+    """Perfiles de presets.json que el usuario ha quitado de la lista."""
+    try:
+        conn = db.connect()
+        try:
+            raw = db.get_meta(conn, "hidden_presets")
+        finally:
+            conn.close()
+        data = json.loads(raw) if raw else []
+        return [str(x) for x in data] if isinstance(data, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _set_hidden_presets(lista):
+    conn = db.connect()
+    try:
+        db.set_meta(conn, "hidden_presets", json.dumps(sorted(set(lista)), ensure_ascii=False))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def visible_presets():
+    """Los perfiles que se enseñan en la web (sin los quitados). HandBrake y
+    los trabajos ya hechos siguen viéndolos todos: el fichero no se toca."""
+    ocultos = set(hidden_presets())
+    return [p for p in load_presets() if p["full"] not in ocultos]
+
+
+def _hide_preset(full):
+    """Quita de la lista un perfil de presets.json (no se borra del fichero)."""
+    visibles = visible_presets()
+    if not any(p["full"] == full for p in visibles):
+        return False, _T("no existe ese perfil", "no such profile")
+    if len(visibles) <= 1:
+        return False, _T("es el único perfil que queda: no se puede quitar",
+                         "it is the only profile left: it cannot be removed")
+    n = _jobs_using(full)
+    if n:
+        return False, _T(
+            f"hay {n} trabajo{'s' if n != 1 else ''} en cola o en marcha con ese perfil: "
+            "espera a que termine o cámbialos de perfil antes de borrarlo",
+            f"{n} job{'s' if n != 1 else ''} queued or running use that profile: "
+            "wait for it to finish or switch them before deleting it")
+    _set_hidden_presets(hidden_presets() + [full])
+    if (cfg.get("default_preset") or "").strip() == full:
+        cfg.update({"default_preset": ""})
+    return True, None
+
+
+def restore_hidden_presets():
+    """Vuelve a enseñar todos los perfiles quitados. Devuelve cuántos eran."""
+    n = len(hidden_presets())
+    _set_hidden_presets([])
+    return n
 
 
 def _preset_order():

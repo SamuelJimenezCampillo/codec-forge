@@ -563,10 +563,11 @@ def settings_put(body: SettingsIn):
 
 @app.get("/api/presets")
 def presets():
-    data = jobs.load_presets()
+    data = jobs.visible_presets()
     elegido = (settings.get("default_preset") or "").strip()
     return {
         "presets": data,
+        "hidden": len(jobs.hidden_presets()),
         # el de Ajustes → Conversión si sigue existiendo; si no, el primero propio
         "default": next((p["full"] for p in data if p["full"] == elegido), None)
         or next((p["full"] for p in data if p["mine"]), None)
@@ -666,9 +667,15 @@ class PresetDelete(BaseModel):
     full: str = ""
 
 
+@app.post("/api/presets/restore")
+def presets_restore():
+    """Vuelve a enseñar los perfiles de fábrica que se quitaron."""
+    return {"restored": jobs.restore_hidden_presets()}
+
+
 @app.post("/api/presets/delete")
 def presets_delete(body: PresetDelete):
-    """Borra un perfil de «Importados» (los de presets.json son de solo lectura)."""
+    """Borra un perfil importado, o quita de la lista uno de presets.json."""
     ok, err = jobs.delete_preset(body.full)
     if err:
         raise HTTPException(400, err)

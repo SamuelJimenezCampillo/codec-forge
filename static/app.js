@@ -4234,11 +4234,17 @@ async function renderPresetsList() {
             <button class="btn tiny tune" data-tune="${esc(p.full)}" title="${esc(L("Busca el RF/ICQ que da el SSIM que le pidas, con 3 fragmentos de 10 s", "Finds the RF/ICQ that gives the SSIM you ask for, using 3 clips of 10 s"))}">${L("Afinar perfil", "Tune profile")}</button>
             <button class="btn tiny dup" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
             <button class="btn tiny edit" data-edit="${esc(p.full)}" title="${esc(L("Abre el editor del perfil: CRF y velocidad, y desde ahí «Editar perfil completo…» para cambiar cualquier opción", "Opens the profile editor: CRF and speed, and from there “Full profile edit…” to change any option"))}">${L("Editar", "Edit")}</button>
-            ${p.imported ? `<button class="btn tiny del" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
+            <button class="btn tiny del" data-delpreset="${esc(p.full)}" data-imported="${p.imported ? 1 : ""}" title="${esc(p.imported
+              ? L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)")
+              : L("Quita este perfil de la lista (se puede recuperar)", "Remove this profile from the list (can be restored)"))}">${L("Borrar", "Delete")}</button>
           </span>
         </div>${abierto ? presetEditor(p) : ""}${state.tuneForm === p.full ? tuneFormHtml(p) : ""}`;
       }).join("")}
-    </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
+    </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`)
+    + (d.hidden ? `<div class="plrestore dim small">${L(
+        `${d.hidden} perfil${d.hidden === 1 ? "" : "es"} de fábrica quitado${d.hidden === 1 ? "" : "s"} de la lista.`,
+        `${d.hidden} built-in profile${d.hidden === 1 ? "" : "s"} removed from the list.`)}
+        <button class="btn tiny ghost" data-restorepresets="1">${L("Recuperarlos", "Restore them")}</button></div>` : "");
   if (tenia) box.scrollTop = scroll;
   creatorRestore();
 }
@@ -4447,7 +4453,11 @@ $("#presetslist").addEventListener("click", async (e) => {
   if (dele) {
     const full = dele.dataset.delpreset;
     const nombre = full.split("/").pop();
-    if (!confirm(L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`, `Delete the profile “${nombre}”? This cannot be undone.`))) return;
+    const pregunta = dele.dataset.imported
+      ? L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`, `Delete the profile “${nombre}”? This cannot be undone.`)
+      : L(`¿Quitar el perfil «${nombre}» de la lista? Es de fábrica: no se borra del fichero y lo puedes recuperar al final de la lista.`,
+          `Remove the profile “${nombre}” from the list? It is built in: it is not deleted from the file and you can restore it at the end of the list.`);
+    if (!confirm(pregunta)) return;
     // la fila se va desvaneciendo y encogiendo antes de desaparecer
     const fila = dele.closest(".plitem");
     if (fila) {
@@ -4472,6 +4482,16 @@ $("#presetslist").addEventListener("click", async (e) => {
     if (state.view === "pending") loadPending();
     if (state.view === "settings") renderSettings();
     toast(L("Perfil borrado", "Profile deleted"), "ok");
+    return;
+  }
+  const restore = e.target.closest("[data-restorepresets]");
+  if (restore) {
+    const r = await fetch("/api/presets/restore", { method: "POST" });
+    if (!r.ok) { toast(L("No se pudieron recuperar", "Could not restore them"), "bad"); return; }
+    await loadPresets();
+    fillPendingPresets();
+    await renderPresetsList();
+    toast(L("Perfiles recuperados", "Profiles restored"), "ok");
     return;
   }
   const dup = e.target.closest("[data-dup]");

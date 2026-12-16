@@ -588,3 +588,4 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 /* reproductor de un trabajo terminado */
 .videobox{width:min(1000px,100%)}
 .jobvideo{display:block;width:100%;max-height:75vh;margin-top:8px;background:#000;border-radius:8px}
+.plrestore{display:flex;align-items:center;gap:8px;margin:10px 4px}

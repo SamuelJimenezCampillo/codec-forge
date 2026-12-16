@@ -2221,9 +2221,11 @@ class TestBorrarPerfil(Base):
     def setUp(self):
         super().setUp()
         jobs._clear_imported()
+        jobs.restore_hidden_presets()
 
     def tearDown(self):
         jobs._clear_imported()
+        jobs.restore_hidden_presets()
         super().tearDown()
 
     def nombres(self):
@@ -2246,11 +2248,38 @@ class TestBorrarPerfil(Base):
         self.assertNotIn("Importados/AV1 Prueba (editado)", quedan)
         self.assertIn("Importados/H265 Prueba (editado)", quedan)
 
-    def test_no_borra_los_de_la_gui(self):
+    def visibles(self):
+        return [p["full"] for p in jobs.visible_presets()]
+
+    def test_los_de_la_gui_se_quitan_de_la_lista_sin_tocar_el_fichero(self):
+        with open(jobs.PRESETS_FILE, "rb") as fh:
+            antes = fh.read()
+        ok, err = jobs.delete_preset("AV1 Prueba")
+        self.assertTrue(ok, err)
+        self.assertNotIn("AV1 Prueba", self.visibles())
+        self.assertIn("AV1 Prueba", self.nombres())         # HandBrake lo sigue viendo
+        with open(jobs.PRESETS_FILE, "rb") as fh:
+            self.assertEqual(fh.read(), antes)
+        self.assertEqual(jobs.restore_hidden_presets(), 1)
+        self.assertIn("AV1 Prueba", self.visibles())
+
+    def test_no_quita_el_ultimo_ni_uno_en_cola(self):
+        self.add_job("peli.mkv", status="queued", preset_full="H265 Prueba")
+        ok, err = jobs.delete_preset("H265 Prueba")
+        self.assertFalse(ok)
+        self.assertIn("en cola", err)
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        self.assertTrue(jobs.delete_preset("H265 Prueba")[0])
         ok, err = jobs.delete_preset("AV1 Prueba")
         self.assertFalse(ok)
-        self.assertIn("Importados", err)
-        self.assertIn("AV1 Prueba", self.nombres())
+        self.assertIn("único", err)
+        self.assertEqual(self.visibles(), ["AV1 Prueba"])
+
+    def test_quitar_el_perfil_por_defecto_lo_desmarca(self):
+        settings.update({"default_preset": "AV1 Prueba"})
+        self.assertTrue(jobs.delete_preset("AV1 Prueba")[0])
+        self.assertEqual(settings.get("default_preset"), "")
 
     def test_no_borra_si_esta_en_cola_o_en_marcha(self):
         jobs.edit_preset("AV1 Prueba", quality=28)
