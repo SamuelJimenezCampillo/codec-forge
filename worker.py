@@ -53,6 +53,15 @@ RE_FPS = re.compile(r"([\d.]+)\s*fps")
 RE_ETA = re.compile(r"ETA\s+(?:(\d+)h)?(?:(\d+)m)?(\d+)s")
 
 
+def ssim_pct(v):
+    """SSIM (0–1) como porcentaje, igual que en la web: 0.9832 → «98,32 %»."""
+    return f"{float(v) * 100:.2f}".replace(".", ",") + " %"
+
+
+def ssim_pct_g(v):
+    return f"{round(float(v) * 100, 3):g}".replace(".", ",") + " %"
+
+
 def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
@@ -643,16 +652,16 @@ def run_job(job):
                         except Exception as e:  # noqa: BLE001
                             log("no pude comprobar SSIM al %g%%: %s" % (pct_m, e))
                         if val is not None:
-                            log("SSIM al %g%%: %.4f (umbral %.2f)" % (pct_m, val, ssim_min))
+                            log("SSIM al %g%%: %s (umbral %s)" % (pct_m, ssim_pct(val), ssim_pct_g(ssim_min)))
                             try:
                                 post("/api/worker/%d/progress" % jid, {
                                     "worker": NAME, "pct": last_pct,
-                                    "message": "SSIM al %g%%: %.4f" % (pct_m, val)})
+                                    "message": "SSIM al %g%%: %s" % (pct_m, ssim_pct(val))})
                             except Exception:  # noqa: BLE001
                                 pass
                             if val < ssim_min:
-                                aviso = ("SSIM al %g%% %.4f por debajo del umbral %.2f"
-                                         % (pct_m, val, ssim_min))
+                                aviso = ("SSIM al %g%% %s por debajo del umbral %s"
+                                         % (pct_m, ssim_pct(val), ssim_pct_g(ssim_min)))
                                 if retry_enabled and not ya_reintentado:
                                     retry_requested = True
                                     log(aviso + "; reintentando con RF/ICQ menor")
@@ -981,7 +990,7 @@ def do_tasks():
             val, frags = run_ssim_detail(t)
             post("/api/worker/%d/ssim" % jid,
                  {"worker": NAME, "ssim": val, "frags": frags})
-            log("calidad del trabajo %d: SSIM %.4f" % (jid, val))
+            log("calidad del trabajo %d: SSIM %s" % (jid, ssim_pct(val)))
         except Exception as e:  # noqa: BLE001
             log("no pude analizar el trabajo %d: %s" % (jid, e))
             try:

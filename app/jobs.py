@@ -1954,6 +1954,14 @@ def set_request_lang(cabecera):
         pass
 
 
+def ssim_pct(v, dec=2):
+    """SSIM (0–1) como porcentaje legible: 0.9832 → «98,32 %» (en inglés
+    «98.32%»). Con dec=None, sin ceros de sobra (umbrales: 0.95 → «95 %»)."""
+    n = float(v) * 100
+    txt = f"{round(n, 3):g}" if dec is None else f"{n:.{dec}f}"
+    return _T(txt.replace(".", ",") + " %", txt + "%")
+
+
 def _T(es, en):
     """Texto en el idioma elegido en Ajustes; si está en automático, el del navegador."""
     try:
@@ -3801,10 +3809,10 @@ def save_ssim(job_id, value, error=None, frags=None):
         umbral = 0.95 if raw_min is None else float(raw_min)
         if value < umbral:
             notify_event("quality", _T(f"⚠ <b>Calidad baja</b>\n<i>{_tg(name[:80])}</i>\n"
-                                       f"SSIM {value:.4f} (umbral {umbral:.2f})",
+                                       f"SSIM {ssim_pct(value)} (umbral {ssim_pct(umbral, None)})",
                                        f"⚠ <b>Low quality</b>\n<i>{_tg(name[:80])}</i>\n"
-                                       f"SSIM {value:.4f} (threshold {umbral:.2f})"),
-                         {"name": f"{name[:60]} (SSIM {value:.3f})"})
+                                       f"SSIM {ssim_pct(value)} (threshold {ssim_pct(umbral, None)})"),
+                         {"name": f"{name[:60]} (SSIM {ssim_pct(value, 1)})"})
     except Exception:  # noqa: BLE001
         pass
     # autosustitución: solo si esta conversión quedó pendiente de SSIM y lo pasó
@@ -4542,13 +4550,13 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep, job=None):
             if val is None:
                 continue
             try:
-                _update(conn, job_id, message="SSIM al %g%%: %.4f" % (pct_m, val))
+                _update(conn, job_id, message="SSIM al %g%%: %s" % (pct_m, ssim_pct(val)))
             except Exception:  # noqa: BLE001
                 pass
-            keep("SSIM al %g%%: %.4f (umbral %.2f)" % (pct_m, val, mid["ssim_min"]))
+            keep("SSIM al %g%%: %s (umbral %s)" % (pct_m, ssim_pct(val), ssim_pct(mid["ssim_min"], None)))
             if val < mid["ssim_min"]:
-                aviso = ("SSIM al %g%% %.4f por debajo del umbral %.2f"
-                         % (pct_m, val, mid["ssim_min"]))
+                aviso = ("SSIM al %g%% %s por debajo del umbral %s"
+                         % (pct_m, ssim_pct(val), ssim_pct(mid["ssim_min"], None)))
                 if mid["retry"] and not mid["retried"]:
                     outcome = "retry"
                     mid["retry_requested"] = True
@@ -5159,9 +5167,9 @@ def _linea_ssim(valor):
     except (TypeError, ValueError):
         return ""
     if v < umbral:
-        return _T(f"\n⚠️ Calidad (SSIM) {v:.4f}, por debajo del umbral {umbral:.2f}",
-                  f"\n⚠️ Quality (SSIM) {v:.4f}, below the {umbral:.2f} threshold")
-    return _T(f"\n🎚️ Calidad (SSIM) {v:.4f}", f"\n🎚️ Quality (SSIM) {v:.4f}")
+        return _T(f"\n⚠️ Calidad (SSIM) {ssim_pct(v)}, por debajo del umbral {ssim_pct(umbral, None)}",
+                  f"\n⚠️ Quality (SSIM) {ssim_pct(v)}, below the {ssim_pct(umbral, None)} threshold")
+    return _T(f"\n🎚️ Calidad (SSIM) {ssim_pct(v)}", f"\n🎚️ Quality (SSIM) {ssim_pct(v)}")
 
 
 def _done_message_con_ssim(job, valor):
@@ -6366,15 +6374,15 @@ def _tune_verify_finish(job_id):
         if abs(s - objetivo) <= margen + 1e-9:
             tune_ssim = (entrada or {}).get("tune_ssim")
             if tune_ssim is None:
-                msg = _T(f"prueba independiente {s:.4f} dentro del objetivo "
-                         f"({objetivo:g} ± {margen:g})",
-                         f"independent test {s:.4f} within the target "
-                         f"({objetivo:g} ± {margen:g})")
+                msg = _T(f"prueba independiente {ssim_pct(s)} dentro del objetivo "
+                         f"({ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)})",
+                         f"independent test {ssim_pct(s)} within the target "
+                         f"({ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)})")
             else:
-                msg = _T(f"afinado {float(tune_ssim):.4f} (3×10 s); prueba independiente "
-                         f"{s:.4f} (3×20 s) dentro de {objetivo:g} ± {margen:g}",
-                         f"tuned {float(tune_ssim):.4f} (3×10 s); independent test "
-                         f"{s:.4f} (3×20 s) within {objetivo:g} ± {margen:g}")
+                msg = _T(f"afinado {ssim_pct(tune_ssim)} (3×10 s); prueba independiente "
+                         f"{ssim_pct(s)} (3×20 s) dentro de {ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)}",
+                         f"tuned {ssim_pct(tune_ssim)} (3×10 s); independent test "
+                         f"{ssim_pct(s)} (3×20 s) within {ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)}")
             conn = db.connect()
             try:
                 conn.execute("UPDATE tunes SET verify_job = NULL, history = ? WHERE id = ?",
@@ -6607,8 +6615,8 @@ def _tune_advance_locked(tune_id):
             conn.commit()
             conn.close()
             msg = _T(
-                f"no se llegó a {objetivo:g} ± {margen:g}; se guarda el RF más cercano ({best['ssim']:.4f})",
-                f"could not reach {objetivo:g} ± {margen:g}; saving the closest RF ({best['ssim']:.4f})")
+                f"no se llegó a {ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)}; se guarda el RF más cercano ({ssim_pct(best['ssim'])})",
+                f"could not reach {ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)}; saving the closest RF ({ssim_pct(best['ssim'])})")
             _tune_finish(tune_id, float(best["quality"]), float(best["ssim"]), history, "failed", msg)
             return
         tune["iteration"] = it + 1

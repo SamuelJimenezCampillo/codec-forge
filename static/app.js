@@ -884,11 +884,11 @@ function ssimFragsTip(x, tipo) {
   if (tipo === "queue") {
     return " " + L("Tramos:", "Windows:") + " " + fs.map((f, i) => {
       const pct = Math.round((Number(f.i || (i + 1)) - 0.5) / n * 100);
-      return `${pct}%: ${Number(f.ssim).toFixed(4)}`;
+      return `${pct}%: ${fmtSsim(f.ssim)}`;
     }).join(" · ");
   }
   return " " + L("Fragmentos:", "Fragments:") + " " + fs.map((f, i) =>
-    `${Number(f.i || (i + 1))}: ${Number(f.ssim).toFixed(4)}`).join(" · ");
+    `${Number(f.i || (i + 1))}: ${fmtSsim(f.ssim)}`).join(" · ");
 }
 
 function testSig(t) {
@@ -910,7 +910,7 @@ function testMotionHtml(m) {
   const ssim = m.ssim != null
     ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
         "SSIM de la escena muy movida: se mide aparte y no cuenta en la media de la prueba.",
-        "SSIM for the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))}">SSIM ${Number(m.ssim).toFixed(4)}</span>`
+        "SSIM for the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))}">SSIM ${fmtSsim(m.ssim)}</span>`
     : (m.ssim_requested ? `<span class="tag">${L("calidad: analizando…", "quality: analysing…")}</span>` : "");
   const video = (m.status === "done" && m.video && m.out_path)
     ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${m.id}/video"></video>` : "";
@@ -936,8 +936,8 @@ function testChecksHtml(prueba) {
   const passed = checks.filter((c) => c.ok).length;
   const ssim = prueba.ssim != null
     ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
-        "Similitud entre el trozo original y el convertido, de 0 a 1: no es un porcentaje. Por encima de 0,98 no se nota; entre 0,95 y 0,98 la pérdida es fina; por debajo de 0,95 conviene revisar el perfil.",
-        "Similarity between the original chunk and the converted one, 0 to 1: not a percentage. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile.") + ssimFragsTip(prueba.ssim_frags))}">SSIM ${Number(prueba.ssim).toFixed(4)}</span>`
+        "Similitud entre el trozo original y el convertido (100 % = idénticos). Por encima del 98 % no se nota; entre el 95 y el 98 % la pérdida es fina; por debajo del 95 % conviene revisar el perfil.",
+        "Similarity between the original chunk and the converted one (100% = identical). Above 98% you won't notice a thing; 95–98% is fine loss; below 95% it is worth reviewing the profile.") + ssimFragsTip(prueba.ssim_frags))}">SSIM ${fmtSsim(prueba.ssim)}</span>`
     : (prueba.ssim_requested ? `<span class="tag">${L("calidad: analizando…", "quality: analysing…")}</span>` : "");
   const rows = checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
       <span class="cico">${c.ok ? "✓" : "✗"}</span>
@@ -1879,8 +1879,8 @@ function renderJobs() {
         </button>
         ${j.ssim != null
           ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
-              "Similitud entre el original y la conversión, de 0 a 1: no es un porcentaje. Media de cinco tramos repartidos por la película. Por encima de 0,98 no se nota; entre 0,95 y 0,98 la pérdida es fina; por debajo de 0,95 conviene revisar el perfil.",
-              "Similarity between the original and the conversion, 0 to 1: it is not a percentage. Average of five windows spread across the film. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile.") + ssimFragsTip(j.ssim_frags, "queue"))}">SSIM ${Number(j.ssim).toFixed(4)}</span>`
+              "Similitud entre el original y la conversión (100 % = idénticos). Media de cinco tramos repartidos por la película. Por encima del 98 % no se nota; entre el 95 y el 98 % la pérdida es fina; por debajo del 95 % conviene revisar el perfil.",
+              "Similarity between the original and the conversion (100% = identical). Average of five windows spread across the film. Above 98% you won't notice a thing; 95–98% is fine loss; below 95% it is worth reviewing the profile.") + ssimFragsTip(j.ssim_frags, "queue"))}">SSIM ${fmtSsim(j.ssim)}</span>`
           : (j.ssim_requested
             ? `<span class="tag tipper tip-up" data-tip="${esc(L(
                 "El análisis de calidad está pedido: lo hace la máquina que convirtió el fichero en cuanto puede.",
@@ -3264,7 +3264,7 @@ function renderSettings() {
         "If SSIM drops below the threshold below at 25% or 50%, the conversion is stopped, the partial file is deleted and the job is marked as an error. The retry option makes a second pass with a temporary lower-RF/ICQ preset; the complete option lets it finish even if the intermediate SSIM is low (it does nothing without retry or the 25%/50% check). The agent writes to a temporary MKV first and remuxes to the final format when done; it only applies to machines with the updated agent.")}</div>
       <div class="setrow">
         <label for="setssimmin">${L("Avisar si el SSIM baja de", "Warn if SSIM drops below")}</label>
-        <div><input id="setssimmin" type="number" min="0.5" max="1" step="0.01" value="${Number(st.ssim_min ?? 0.95)}"></div>
+        <div><input id="setssimmin" type="number" min="0" max="100" step="0.1" value="${ssimToPct(st.ssim_min ?? 0.95)}"> %</div>
       </div>
       <div class="setrow">
         <label for="setssimskipstart">${L("No medir los primeros segundos (cabecera/créditos)", "Skip the first seconds (opening/credits)")}</label>
@@ -3283,20 +3283,20 @@ function renderSettings() {
       </div>
       <div class="setrow">
         <label for="setautoreplacessim">${L("SSIM mínimo para sustituir", "Minimum SSIM to replace")}</label>
-        <div><input id="setautoreplacessim" type="number" min="0.5" max="1" step="0.01" value="${Number(st.auto_replace_ssim ?? 0.98)}"${st.ssim_auto && st.auto_replace ? "" : " disabled"}>
+        <div><input id="setautoreplacessim" type="number" min="50" max="100" step="0.1" value="${ssimToPct(st.auto_replace_ssim ?? 0.98)}"${st.ssim_auto && st.auto_replace ? "" : " disabled"}> %
           <div class="dim small">${L("Solo sustituye si pasan todas las comprobaciones (las 10) y el SSIM es igual o mayor que este valor. Si alguna falla o el SSIM es menor, la conversión se queda en la Cola sin sustituir.", "Only replaces when every check passes (all 10) and SSIM is equal to or above this value. If any check fails or SSIM is lower, the conversion stays in the Queue unreplaced.")}</div>
         </div>
       </div>
       <div class="setrow">
         <label for="settunetarget">${L("SSIM objetivo del afinado", "Tuning target SSIM")}</label>
-        <div><input id="settunetarget" type="number" min="0.5" max="1" step="0.001" value="${Number(st.tune_target ?? 0.98)}">
+        <div><input id="settunetarget" type="number" min="50" max="99.9" step="0.1" value="${ssimToPct(st.tune_target ?? 0.98)}"> %
           <div class="dim small">${L("Valor inicial al abrir el afinado; se puede cambiar antes de empezar.", "Initial value when opening tuning; it can still be changed before starting.")}</div>
         </div>
       </div>
       <div class="setrow">
         <label for="settunemargin">${L("Margen del afinado", "Tuning margin")}</label>
-        <div><input id="settunemargin" type="number" min="0.001" max="0.05" step="0.001" value="${Number(st.tune_margin ?? 0.005)}">
-          <div class="dim small">${L("Margen ± alrededor del objetivo (0,001 a 0,05).", "Margin ± around the target (0.001 to 0.05).")}</div>
+        <div><input id="settunemargin" type="number" min="0.1" max="5" step="0.1" value="${ssimToPct(st.tune_margin ?? 0.005)}"> %
+          <div class="dim small">${L("Margen ± alrededor del objetivo, en puntos (0,1 a 5 %).", "Margin ± around the target, in points (0.1 to 5%).")}</div>
         </div>
       </div>
     </div>
@@ -3700,7 +3700,7 @@ $("#settingssave").addEventListener("click", async () => {
     ssim_retry: $("#setssimmid").checked && $("#setssimretry").checked,
     ssim_retry_step: Number($("#setssimretrystep").value || 5),
     ssim_complete: $("#setssimmid").checked && $("#setssimcomplete").checked,
-    ssim_min: Number($("#setssimmin").value || 0.95),
+    ssim_min: pctToSsim($("#setssimmin"), 0.95),
     ssim_skip_start: Number($("#setssimskipstart").value || 0),
     ssim_skip_end: Number($("#setssimskipend").value || 0),
     jellyfin_url: $("#setjfurl").value,
@@ -3734,9 +3734,9 @@ $("#settingssave").addEventListener("click", async () => {
     tests_while_encoding: $("#settestswhile").checked,
     pause_encode_on_test: $("#settestpause").checked,
     auto_replace: $("#setautoreplace").checked,
-    auto_replace_ssim: Number($("#setautoreplacessim").value || 0.98),
-    tune_target: Number($("#settunetarget").value || 0.98),
-    tune_margin: Number($("#settunemargin").value || 0.005),
+    auto_replace_ssim: pctToSsim($("#setautoreplacessim"), 0.98),
+    tune_target: pctToSsim($("#settunetarget"), 0.98),
+    tune_margin: pctToSsim($("#settunemargin"), 0.005),
   };
   const wattsOff = [];
   document.querySelectorAll("#setwatts [data-watts]").forEach((el) => {
@@ -3981,8 +3981,8 @@ function tuneFormHtml(p) {
   return `<div class="pltune" data-tuneform="${esc(p.full)}">
     <div class="pltunehead">${L("Afinar perfil", "Tune profile")} · ${esc(p.name)} <span class="dim small">(${L("RF actual", "current RF")}: ${esc(String(p.quality ?? "?"))})</span></div>
     <div class="pltunerow">
-      <label>${L("SSIM objetivo", "Target SSIM")} <input id="tune-target" type="number" min="0.5" max="1" step="0.001" value="${Number((state.settings && state.settings.tune_target) ?? 0.98)}"></label>
-      <label>${L("Margen", "Margin")} ± <input id="tune-margin" type="number" min="0.001" max="0.05" step="0.001" value="${Number((state.settings && state.settings.tune_margin) ?? 0.005)}"></label>
+      <label>${L("SSIM objetivo", "Target SSIM")} <input id="tune-target" type="number" min="50" max="99.9" step="0.1" value="${ssimToPct((state.settings && state.settings.tune_target) ?? 0.98)}"> %</label>
+      <label>${L("Margen", "Margin")} ± <input id="tune-margin" type="number" min="0.1" max="5" step="0.1" value="${ssimToPct((state.settings && state.settings.tune_margin) ?? 0.005)}"> %</label>
     </div>
     <div class="pltunerow">
       <label class="grow">${L("Vídeo de la biblioteca", "Library video")}
@@ -4023,18 +4023,18 @@ function renderTuneStarting() {
   const s = state.tuneStarting;
   if (!box || !s) return;
   box.innerHTML = `<div class="tunebox"><div class="tunehead"><b>${esc(s.preset)}</b> · ${esc(s.name)} · ${L("Preparando…", "Preparing…")}</div>`
-    + `<div class="dim small">${esc(s.worker === "local" ? localName("esta máquina", "this machine") : s.worker)} · SSIM ${esc(String(s.target))} ± ${esc(String(s.margin))}</div>`
+    + `<div class="dim small">${esc(s.worker === "local" ? localName("esta máquina", "this machine") : s.worker)} · SSIM ${esc(fmtSsim(s.target, null))} ± ${esc(fmtSsim(s.margin, null))}</div>`
     + `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:0%"></div></div>`
     + `<div class="dim small">${L("Cortando los fragmentos del afinado…", "Cutting the tuning clips…")}</div></div></div>`;
 }
 
 async function tuneStart(full) {
-  const target = Number($("#tune-target").value);
-  const margin = Number($("#tune-margin").value);
+  const target = pctToSsim($("#tune-target"), NaN);
+  const margin = pctToSsim($("#tune-margin"), NaN);
   const worker = $("#tune-worker").value || "local";
   if (!state.tuneVideo) { toast(L("Elige un vídeo de la biblioteca", "Choose a library video"), "bad"); return; }
-  if (!Number.isFinite(target) || target <= 0 || target >= 1) { toast(L("SSIM objetivo entre 0 y 1", "Target SSIM between 0 and 1"), "bad"); return; }
-  if (!Number.isFinite(margin) || margin <= 0 || margin > 0.05) { toast(L("Margen entre 0,001 y 0,05", "Margin between 0.001 and 0.05"), "bad"); return; }
+  if (!Number.isFinite(target) || target <= 0 || target >= 1) { toast(L("SSIM objetivo entre 0 y 100 %", "Target SSIM between 0 and 100%"), "bad"); return; }
+  if (!Number.isFinite(margin) || margin <= 0 || margin > 0.05) { toast(L("Margen entre 0,1 y 5 %", "Margin between 0.1 and 5%"), "bad"); return; }
   // La ventana aparece antes de esperar al servidor: si no, el botón parece
   // roto mientras se cortan los fragmentos.
   const btn = $("#tune-go");
@@ -4090,19 +4090,19 @@ async function renderTuneBox() {
   const head = `<div class="tunehead"><b>${esc(t.preset_name || t.preset_full)}</b> · ${esc(t.name || "")} · ${tuneStatusText(t)}`
     + (t.status === "running" ? ` <button class="btn tiny ghost" data-tunecancel="${t.id}">${L("Cancelar", "Cancel")}</button>` : ` <button class="btn tiny ghost" data-tunehide="${t.id}">${L("Ocultar", "Hide")}</button>`)
     + `</div>`;
-  let body = `<div class="dim small">${esc(t.name || "")} · ${esc(t.worker === "local" ? localName("esta máquina", "this machine") : t.worker)} · SSIM ${esc(String(t.target))} ± ${esc(String(t.margin))}</div>`;
+  let body = `<div class="dim small">${esc(t.name || "")} · ${esc(t.worker === "local" ? localName("esta máquina", "this machine") : t.worker)} · SSIM ${esc(fmtSsim(t.target, null))} ± ${esc(fmtSsim(t.margin, null))}</div>`;
   const hist = (t.history || []).map((h) => {
-    const det = (h.parts || []).map((v, i) => L(`Trozo ${i + 1}: ${Number(v).toFixed(4)}`, `Clip ${i + 1}: ${Number(v).toFixed(4)}`)).join(" · ");
+    const det = (h.parts || []).map((v, i) => L(`Trozo ${i + 1}: ${fmtSsim(v)}`, `Clip ${i + 1}: ${fmtSsim(v)}`)).join(" · ");
     const tipParts = [];
     if (det) tipParts.push(`${L("SSIM de cada trozo", "SSIM of each clip")} — ${det}`);
     if (h.tune_ssim != null) {
       const noPasa = Math.abs(h.ssim - t.target) > t.margin;
-      tipParts.push(L(`Prueba independiente (3×20 s): ${Number(h.ssim).toFixed(4)} · afinado (3×10 s): ${Number(h.tune_ssim).toFixed(4)}`,
-        `Independent test (3×20 s): ${Number(h.ssim).toFixed(4)} · tuned (3×10 s): ${Number(h.tune_ssim).toFixed(4)}`)
+      tipParts.push(L(`Prueba independiente (3×20 s): ${fmtSsim(h.ssim)} · afinado (3×10 s): ${fmtSsim(h.tune_ssim)}`,
+        `Independent test (3×20 s): ${fmtSsim(h.ssim)} · tuned (3×10 s): ${fmtSsim(h.tune_ssim)}`)
         + (noPasa ? L(" · no llega al objetivo; se siguió afinando", " · misses the target; tuning continued") : ""));
     }
     const tip = tipParts.join(" — ");
-    return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(Number(h.ssim).toFixed(4))}</span>`;
+    return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(fmtSsim(h.ssim))}</span>`;
   }).join(" ");
   if (t.status === "running" && !(t.parts || []).length) {
     body += `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:0%"></div></div>`
@@ -4111,7 +4111,7 @@ async function renderTuneBox() {
   if (t.status === "running" && (t.parts || []).length) {
     const parts = (t.parts || []).map((p) => {
       const lbl = L(`Trozo ${p.tune_part + 1}`, `Clip ${p.tune_part + 1}`);
-      if (p.status === "done" && p.ssim != null) return `<span class="tunepart ok">${lbl}: SSIM ${Number(p.ssim).toFixed(4)}</span>`;
+      if (p.status === "done" && p.ssim != null) return `<span class="tunepart ok">${lbl}: SSIM ${fmtSsim(p.ssim)}</span>`;
       if (p.status === "queued") return `<span class="tunepart">${lbl}: ${L("en cola", "queued")}</span>`;
       if (p.status === "running") {
         const pct = Math.max(0, Math.min(100, Number(p.progress) || 0));
@@ -4150,7 +4150,7 @@ async function renderTuneBox() {
   if (hist) body += `<div class="tunehistory">${hist}</div>`;
   if (t.status !== "running") {
     const saved = t.result_quality != null
-      ? `<div class="tunesaved">${L("RF guardado", "Saved RF")}: <b>${esc(String(t.result_quality))}</b>${t.result_name ? ` → ${esc(t.result_full || t.result_name)}` : ""} · SSIM ${t.ssim != null ? esc(Number(t.ssim).toFixed(4)) : "—"}</div>`
+      ? `<div class="tunesaved">${L("RF guardado", "Saved RF")}: <b>${esc(String(t.result_quality))}</b>${t.result_name ? ` → ${esc(t.result_full || t.result_name)}` : ""} · SSIM ${t.ssim != null ? esc(fmtSsim(t.ssim)) : "—"}</div>`
       : `<div class="dim small">${L("No se guardó ningún RF.", "No RF was saved.")}</div>`;
     body += saved + (t.message ? `<div class="dim small">${esc(t.message)}</div>` : "");
   }
@@ -4755,6 +4755,27 @@ $("#presetsclear").addEventListener("click", async () => {
 // de perfil NO se toca el valor: solo se marca, y Guardar lo rechaza con su
 // rango; recortar ahí convertía un 220 tecleado por error en un CRF 63
 // guardado sin que nadie lo pidiera.
+// SSIM (0–1) siempre como porcentaje: 0.9832 → «98,32 %». Con dec = null,
+// sin ceros de sobra (umbrales y márgenes: 0.95 → «95 %», 0.005 → «0,5 %»).
+function fmtSsim(v, dec = 2) {
+  const n = Number(v);
+  if (v == null || !Number.isFinite(n)) return "—";
+  const txt = dec == null ? String(Math.round(n * 100 * 1000) / 1000) : (n * 100).toFixed(dec);
+  return LANG === "en" ? `${txt}%` : `${txt.replace(".", ",")} %`;
+}
+
+// para los campos: se escribe en % y se guarda de 0 a 1
+function ssimToPct(v) {
+  return Math.round(Number(v) * 100 * 1000) / 1000;
+}
+
+function pctToSsim(el, def) {
+  const raw = el && String(el.value).trim().replace(",", ".");
+  if (!raw) return def;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.round(n * 1000) / 100000 : def;
+}
+
 function fmtNum(n) {
   return String(n).replace(".", LANG === "en" ? "." : ",");
 }
