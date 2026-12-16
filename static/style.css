@@ -308,7 +308,9 @@ tbody tr.sel{background:#12283f}
 .jobname.renamable{cursor:text;-webkit-user-select:none;user-select:none;touch-action:manipulation}
 .jobname.renaming{display:flex;align-items:center;gap:2px;overflow:visible}
 .jobname .jrename{flex:1;min-width:0;font:inherit;font-weight:600;padding:2px 6px}
-.jrenamed{color:var(--accent,inherit);margin:2px 0}
+.jobname.renamed{display:flex;align-items:baseline;gap:10px;min-width:0}
+.jobname .jnew{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.jobname .jold{color:var(--dim);font-weight:400;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;max-width:45%}
 .job.replacing{border-left-color:#2f8f6a}
 /* barra de selección + progreso, fijas justo debajo de la cabecera */
 .queuebars{position:sticky;top:var(--top-h,64px);z-index:9;display:flex;flex-direction:column;gap:8px;

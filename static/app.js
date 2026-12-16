@@ -2438,7 +2438,9 @@ function renderJobs() {
     return `<div class="job ${j.status}${isReplacing ? " replacing" : ""}">
       <div class="jobtop">
         <label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" class="jpickbox" data-id="${j.id}"${state.jobSel.has(j.id) ? " checked" : ""}></label>
-        <div class="jobname${canRenameJob(j) ? " renamable" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc(canRenameJob(j) ? j.name + "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : j.name)}">${esc(j.name)}</div>
+        <div class="jobname${canRenameJob(j) ? " renamable" : ""}${j.out_name ? " renamed" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc((j.out_name ? `${j.out_name}${jobOutExt(j)}\n${L("antes", "was")}: ${j.name}` : j.name) + (canRenameJob(j) ? "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : ""))}">${j.out_name
+          ? `<span class="jnew">${esc(j.out_name + jobOutExt(j))}</span><s class="jold">${esc(j.name)}</s>`
+          : esc(j.name)}</div>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
       <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")}${j.track_sel ? ` <span class="tagsel" title="${esc(L("Pistas elegidas a mano al encolar: mandan sobre el perfil", "Tracks picked by hand when queuing: they override the profile"))}">🎚 ${L("pistas a mano", "custom tracks")}</span>` : ""} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : esc(localName("este servidor", "this server"))}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
@@ -2460,7 +2462,6 @@ function renderJobs() {
           (rep.speed ? ` · ${fmtSize(rep.speed)}/s` : "") +
           (rep.eta ? L(` · quedan ${fmtDur(rep.eta)}`, ` · ${fmtDur(rep.eta)} left`) : "")
         : (inBatch ? L("sustitución en espera…", "replacement waiting…") : "")}</div>
-      ${j.out_name && !j.replaced ? `<div class="small jrenamed">✎ ${L("al sustituir se llamará", "on replace it will be named")} <b>${esc(j.out_name + jobOutExt(j))}</b></div>` : ""}
       ${msg}${tiempo}${out}
       ${verifyHtml}
       <div class="jobactions">${buttons}</div>
