@@ -649,9 +649,9 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 .qbadge{display:inline-flex;align-items:baseline;gap:6px;padding:4px 10px;border-radius:8px;font-size:14px;line-height:1.2;border:1px solid}
 .qbadge b{font-size:17px;font-weight:700;letter-spacing:.2px}
 .qbadge .qlabel{font-size:12px;font-weight:600;opacity:.85}
-.qbadge.ok{color:#22c55e;background:rgba(34,197,94,.12);border-color:rgba(34,197,94,.45)}
-.qbadge.mid{color:#f59e0b;background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.45)}
-.qbadge.bad{color:#ef4444;background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.45)}
+.qbadge.ok{color:var(--h265);background:color-mix(in srgb,var(--h265) 13%,transparent);border-color:color-mix(in srgb,var(--h265) 45%,transparent)}
+.qbadge.mid{color:var(--h264);background:color-mix(in srgb,var(--h264) 13%,transparent);border-color:color-mix(in srgb,var(--h264) 45%,transparent)}
+.qbadge.bad{color:var(--other);background:color-mix(in srgb,var(--other) 13%,transparent);border-color:color-mix(in srgb,var(--other) 45%,transparent)}
 
 /* ---------- selector de pistas al convertir ---------- */
 .tracksbox{width:min(980px,100%)}
@@ -704,3 +704,184 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 .themecard .tsw{display:flex;height:22px;border-radius:6px;overflow:hidden;border:1px solid rgba(127,127,127,.35)}
 .themecard .tsw span{flex:1}
 .themecard small{color:var(--dim)}
+
+/* =====================================================================
+   Lavado de cara (2026-12): capa final que solo cambia el aspecto. Todo
+   sale de las variables del tema, así que vale para los once temas.
+   ===================================================================== */
+:root{
+  --radius:12px; --radius-sm:8px;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.18),0 1px 1px rgba(0,0,0,.10);
+  --shadow:0 6px 20px rgba(0,0,0,.22),0 2px 6px rgba(0,0,0,.14);
+  --shadow-lg:0 24px 60px rgba(0,0,0,.45),0 8px 20px rgba(0,0,0,.25);
+  --on-accent:#06121f;
+  --ring:0 0 0 3px color-mix(in srgb,var(--accent) 30%,transparent);
+  --ease:cubic-bezier(.2,.8,.25,1);
+}
+[data-tone="light"]{
+  --on-accent:#ffffff;
+  --shadow-sm:0 1px 2px rgba(16,24,40,.06),0 1px 1px rgba(16,24,40,.04);
+  --shadow:0 6px 18px rgba(16,24,40,.08),0 2px 6px rgba(16,24,40,.05);
+  --shadow-lg:0 24px 60px rgba(16,24,40,.18),0 8px 20px rgba(16,24,40,.08);
+}
+body{
+  font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Ubuntu,sans-serif;
+  -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
+  background:radial-gradient(1200px 500px at 85% -10%,color-mix(in srgb,var(--accent) 7%,transparent),transparent 60%),var(--bg);
+  background-attachment:fixed;
+}
+::selection{background:color-mix(in srgb,var(--accent) 35%,transparent)}
+*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--dim) 45%,transparent) transparent}
+*::-webkit-scrollbar{width:10px;height:10px}
+*::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--dim) 40%,transparent);border-radius:99px;border:2px solid transparent;background-clip:padding-box}
+:focus-visible{outline:none;box-shadow:var(--ring);border-radius:var(--radius-sm)}
+
+/* ---- cabecera translúcida ---- */
+.top{
+  background:color-mix(in srgb,var(--panel) 78%,transparent);
+  backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);
+  border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent);
+  padding:11px 22px;
+}
+.logo{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;font-size:18px;
+  color:var(--on-accent);background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 55%,var(--av1)));
+  box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 35%,transparent)}
+h1{font-size:15.5px;font-weight:700;letter-spacing:-.1px}
+.tabs{background:color-mix(in srgb,var(--panel2) 80%,transparent);border-color:color-mix(in srgb,var(--line) 70%,transparent);
+  border-radius:11px;padding:3px;gap:2px}
+.tab{border-radius:8px;padding:6px 13px;transition:background .18s var(--ease),color .18s var(--ease)}
+.tab:hover{color:var(--txt);background:color-mix(in srgb,var(--txt) 5%,transparent)}
+.tab.on{background:var(--panel);color:var(--txt);box-shadow:var(--shadow-sm)}
+.tab .pill{background:color-mix(in srgb,var(--txt) 9%,transparent)}
+.pill.hot{background:var(--accent);color:var(--on-accent)}
+input[type=search]{border-radius:10px;padding:8px 12px 8px 34px;
+  background:var(--panel2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23889' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='5'/%3E%3Cpath d='m11 11 3 3'/%3E%3C/svg%3E") no-repeat 11px 50%;
+  transition:border-color .15s,box-shadow .15s}
+input[type=search]:focus{box-shadow:var(--ring)}
+
+/* ---- botones ---- */
+.btn{color:var(--on-accent);border-radius:9px;padding:8px 15px;letter-spacing:.1px;
+  box-shadow:0 1px 0 rgba(255,255,255,.08) inset,var(--shadow-sm);
+  transition:transform .14s var(--ease),filter .14s,background .16s,border-color .16s,color .16s,box-shadow .16s}
+.btn:hover{filter:brightness(1.06);transform:translateY(-1px)}
+.btn:active{transform:translateY(0) scale(.98)}
+.btn[disabled]{transform:none;filter:none}
+.btn.ghost{background:color-mix(in srgb,var(--panel2) 60%,transparent);box-shadow:none}
+.btn.ghost:hover{background:var(--panel2);border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
+.btn.tiny{border-radius:8px;padding:4px 10px}
+
+/* botones de color de la cola, pruebas y lote: tonos suaves en vez de bloques
+   chillones; el color sigue diciendo qué hace cada uno */
+#view-queue .job .btn[data-act],#view-queue .job .qmove .btn,
+#view-tests .testcard .btn[data-tact],
+#bulkreplace,#bulkresume,#bulkpause,#bulkretry,#bulktop,#bulkbottom,#bulkworkergo,
+#bulkssim,#bulkundo,#bulkcancel,#bulkdel,#bulkdelout,#bulkclear,#replacestop,#holdbtn.ghost{
+  --c:var(--accent);
+  background:color-mix(in srgb,var(--c) 14%,transparent) !important;
+  color:color-mix(in srgb,var(--c) 85%,var(--txt)) !important;
+  border:1px solid color-mix(in srgb,var(--c) 35%,transparent) !important;
+  box-shadow:none !important;font-weight:600}
+#view-queue .job .btn[data-act]:hover,#view-tests .testcard .btn[data-tact]:hover,
+.jobselbar .btn:hover{background:color-mix(in srgb,var(--c) 24%,transparent) !important;filter:none}
+#view-queue .job .btn[data-act="cancel"],#view-queue .job .btn[data-act="del"],
+#bulkcancel,#bulkdel,#bulkdelout,#replacestop,#view-tests .testcard .btn[data-tact="del"]{--c:var(--other)}
+#view-queue .job .btn[data-act="pause"],#bulkpause,#holdbtn.ghost,
+#view-tests .testcard .btn[data-tact="cancel"]{--c:var(--h264)}
+#view-queue .job .btn[data-act="resume"],#bulkresume,#bulkreplace{--c:var(--h265)}
+#view-queue .job .btn[data-act="undo"],#bulkundo{--c:#f97316}
+#view-queue .job .btn[data-act="ssim"],#bulkssim{--c:var(--av1)}
+#view-queue .job .btn[data-act="log"],#view-queue .job .btn[data-act="dequeue"],#bulkclear{--c:var(--dim)}
+/* la acción principal de una conversión terminada, sólida */
+#view-queue .job .btn[data-act="replace"],#view-tests .testcard .btn[data-tact="full"]{
+  --c:var(--h265);background:var(--h265) !important;color:var(--on-accent) !important;border-color:transparent !important}
+#view-queue .job .btn[data-act="video"]{--c:var(--accent)}
+
+/* ---- tarjetas ---- */
+.job{border-radius:var(--radius);border:1px solid color-mix(in srgb,var(--line) 85%,transparent);
+  border-left:1px solid color-mix(in srgb,var(--line) 85%,transparent);
+  box-shadow:inset 3px 0 0 var(--jobline),var(--shadow-sm);padding:14px 16px;
+  transition:border-color .18s,box-shadow .18s,transform .18s var(--ease)}
+.job:hover{border-color:color-mix(in srgb,var(--accent) 30%,var(--line))}
+.job.running{box-shadow:inset 3px 0 0 var(--accent),var(--shadow-sm)}
+.job.done{box-shadow:inset 3px 0 0 var(--h265),var(--shadow-sm)}
+.job.error{box-shadow:inset 3px 0 0 var(--other),var(--shadow-sm)}
+.job.paused{box-shadow:inset 3px 0 0 var(--h264),var(--shadow-sm)}
+.job.canceled{box-shadow:inset 3px 0 0 var(--dim),var(--shadow-sm)}
+.job.replacing{box-shadow:inset 3px 0 0 var(--h265),var(--shadow-sm)}
+.jobname{font-size:14.5px;letter-spacing:-.1px}
+.jobactions{flex-wrap:wrap;gap:6px;margin-top:10px}
+.st{font-weight:600;padding:3px 10px;letter-spacing:.2px}
+.st.running::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;
+  background:currentColor;margin-right:6px;vertical-align:1px;animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.25}}
+.bar{height:6px;background:color-mix(in srgb,var(--bar-bg) 85%,transparent);margin:10px 0 6px}
+.bar-fill{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 55%,var(--av1)),var(--accent));border-radius:99px}
+.job.done .bar-fill{background:linear-gradient(90deg,color-mix(in srgb,var(--h265) 60%,var(--av1)),var(--h265))}
+.job.error .bar-fill{background:var(--other)}
+.scanbar-fill{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 25%,transparent),color-mix(in srgb,var(--accent) 45%,transparent))}
+.replacebar{background:var(--bar-bg);border-radius:10px;box-shadow:var(--shadow-sm)}
+.replacebar-fill{background:linear-gradient(90deg,color-mix(in srgb,var(--h265) 35%,transparent),color-mix(in srgb,var(--h265) 60%,transparent))}
+.replacebar span{color:var(--txt)}
+.watchbox,.setgroup,.holdbox,.tgroup,.rulesbar{border-radius:var(--radius);box-shadow:var(--shadow-sm)}
+.setgroup{padding:16px 18px;border-color:color-mix(in srgb,var(--line) 85%,transparent)}
+.settitle{font-size:11.5px;letter-spacing:.6px}
+.setrow{border-top-color:color-mix(in srgb,var(--line) 60%,transparent);padding:9px 0}
+.pausebar{background:color-mix(in srgb,var(--h264) 12%,transparent);border:1px solid color-mix(in srgb,var(--h264) 35%,transparent);
+  color:color-mix(in srgb,var(--h264) 85%,var(--txt))}
+.netbar{background:color-mix(in srgb,var(--other) 16%,var(--panel));color:color-mix(in srgb,var(--other) 80%,var(--txt));
+  border-bottom-color:color-mix(in srgb,var(--other) 40%,transparent)}
+
+/* ---- biblioteca ---- */
+.chip{transition:border-color .15s,background .15s,transform .15s var(--ease)}
+.chip:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line));transform:translateY(-1px)}
+.folder{border-radius:var(--radius);box-shadow:var(--shadow-sm);padding:12px 14px;
+  transition:border-color .15s,background .15s,transform .15s var(--ease),box-shadow .15s}
+.folder:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
+.folder .fname::before{content:"📁";margin-right:7px;font-size:13px;opacity:.85}
+.tablewrap{padding:4px 18px}
+thead th{background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  font-size:11px;letter-spacing:.6px}
+tbody tr{border-bottom:1px solid color-mix(in srgb,var(--line) 55%,transparent);transition:background .12s}
+tbody tr:hover{background:color-mix(in srgb,var(--accent) 6%,transparent)}
+td{padding:9px 10px}
+.detail td{border-radius:0 0 var(--radius-sm) var(--radius-sm)}
+.plitem{border-bottom-color:color-mix(in srgb,var(--line) 60%,transparent)}
+
+/* ---- barras flotantes ---- */
+.selbar{left:12px;right:12px;bottom:44px;border-radius:14px;
+  background:color-mix(in srgb,var(--panel) 88%,transparent);
+  backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3);
+  border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));box-shadow:var(--shadow-lg)}
+.jobselbar{background:color-mix(in srgb,var(--panel) 90%,transparent);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));border-radius:14px;box-shadow:var(--shadow)}
+.queuebars{background:transparent}
+.bottom{background:color-mix(in srgb,var(--panel) 80%,transparent);
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  border-top-color:color-mix(in srgb,var(--line) 70%,transparent)}
+.toast{border-radius:12px;box-shadow:var(--shadow-lg);padding:11px 18px;
+  animation:toast-in .22s var(--ease) both}
+@keyframes toast-in{from{opacity:0;transform:translate(-50%,8px)}to{opacity:1;transform:translate(-50%,0)}}
+
+/* ---- campos ---- */
+select,input[type=text],input[type=number],input[type=password],textarea{
+  background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--radius-sm);
+  transition:border-color .15s,box-shadow .15s}
+select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password]:focus,textarea:focus{
+  outline:none;border-color:var(--accent);box-shadow:var(--ring)}
+
+/* ---- ventanas ---- */
+.modal{background:color-mix(in srgb,#03060a 55%,transparent);
+  backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.modalbox{border-radius:16px;box-shadow:var(--shadow-lg);padding:18px 20px;
+  border-color:color-mix(in srgb,var(--line) 80%,transparent)}
+.modal:not([hidden]) .modalbox{animation:presets-in .2s var(--ease) both}
+.themecard{transition:border-color .15s,transform .15s var(--ease)}
+.themecard:hover{transform:translateY(-2px)}
+
+/* ---- titulares de vista ---- */
+.queuehead h2{font-size:18px;font-weight:700;letter-spacing:-.2px}
+
+@media (prefers-reduced-motion: reduce){
+  *{animation:none !important;transition:none !important}
+}
