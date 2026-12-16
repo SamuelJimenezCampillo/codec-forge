@@ -913,3 +913,11 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
   background:color-mix(in srgb,var(--panel) 70%,transparent);transition:border-color .15s,color .15s}
 .chipfilter:hover{color:var(--txt);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
 .chipfilter:has(input:checked){color:var(--txt);border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+/* cabecera en tres columnas: marca a la izquierda, pestañas centradas,
+   búsqueda y botones a la derecha (en pantallas estrechas vuelve a fluir) */
+@media (min-width:1000px){
+  .top{display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
+  .top .brand{justify-self:start}
+  .top .tabs{justify-self:center}
+  .top .actions{justify-self:end;margin-left:0}
+}
