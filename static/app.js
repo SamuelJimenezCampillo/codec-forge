@@ -934,10 +934,10 @@ function testMotionHtml(m) {
     ? `${pct.toFixed(1)} %` + (m.fps ? ` ${Math.round(m.fps)} fps` : "") + (m.eta ? ` · ${fmtDur(m.eta)}` : "") : "";
   const msg = m.message ? `<div class="jobmeta dim small"><span>${esc(tmsg(m.message))}</span></div>` : "";
   const ssim = m.ssim != null
-    ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
-        "SSIM de la escena muy movida: se mide aparte y no cuenta en la media de la prueba.",
-        "SSIM for the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))}">SSIM ${fmtSsim(m.ssim)}</span>`
-    : (m.ssim_requested ? `<span class="tag">${L("calidad: analizando…", "quality: analysing…")}</span>` : "");
+    ? qualityBadge(m.ssim, L(
+        "Calidad visual (SSIM) de la escena muy movida: se mide aparte y no cuenta en la media de la prueba.",
+        "Visual quality (SSIM) of the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))
+    : (m.ssim_requested ? `<span class="tag">${L("calidad visual: analizando…", "visual quality: analysing…")}</span>` : "");
   const video = (m.status === "done" && m.video && m.out_path)
     ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${m.id}/video"></video>` : "";
   return `<div class="motiontest" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.12)">
@@ -951,7 +951,7 @@ function testMotionHtml(m) {
     ${msg}
     <div class="jobmeta dim small">${ssim}</div>
     ${video}
-    <div class="jobmeta dim small">${L("SSIM de este fragmento aparte: no cuenta en la media de la prueba.", "SSIM for this clip separately: it is not included in the test's average.")}</div>
+    <div class="jobmeta dim small">${L("Calidad visual de este fragmento aparte: no cuenta en la media de la prueba.", "Visual quality of this clip separately: it is not included in the test's average.")}</div>
   </div>`;
 }
 
@@ -961,10 +961,10 @@ function testChecksHtml(prueba) {
   const okAll = prueba.verify_ok === 1;
   const passed = checks.filter((c) => c.ok).length;
   const ssim = prueba.ssim != null
-    ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
-        "Similitud entre el trozo original y el convertido (100 % = idénticos). Por encima del 98 % no se nota; entre el 95 y el 98 % la pérdida es fina; por debajo del 95 % conviene revisar el perfil.",
-        "Similarity between the original chunk and the converted one (100% = identical). Above 98% you won't notice a thing; 95–98% is fine loss; below 95% it is worth reviewing the profile.") + ssimFragsTip(prueba.ssim_frags))}">SSIM ${fmtSsim(prueba.ssim)}</span>`
-    : (prueba.ssim_requested ? `<span class="tag">${L("calidad: analizando…", "quality: analysing…")}</span>` : "");
+    ? qualityBadge(prueba.ssim, L(
+        "Calidad visual (SSIM): similitud entre el trozo original y el convertido (100 % = idénticos). Por encima del 98 % no se nota; entre el 95 y el 98 % la pérdida es fina; por debajo del 95 % conviene revisar el perfil.",
+        "Visual quality (SSIM): similarity between the original chunk and the converted one (100% = identical). Above 98% you won't notice a thing; 95–98% is fine loss; below 95% it is worth reviewing the profile.") + ssimFragsTip(prueba.ssim_frags))
+    : (prueba.ssim_requested ? `<span class="tag">${L("calidad visual: analizando…", "visual quality: analysing…")}</span>` : "");
   const rows = checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
       <span class="cico">${c.ok ? "✓" : "✗"}</span>
       <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
@@ -1904,16 +1904,16 @@ function renderJobs() {
           ${okAll ? L("✓ verificado", "✓ verified") : L("⚠ revisar", "⚠ check")} ${checks.length ? `(${passed}/${checks.length})` : ""}
         </button>
         ${j.ssim != null
-          ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
-              "Similitud entre el original y la conversión (100 % = idénticos). Media de cinco tramos repartidos por la película. Por encima del 98 % no se nota; entre el 95 y el 98 % la pérdida es fina; por debajo del 95 % conviene revisar el perfil.",
-              "Similarity between the original and the conversion (100% = identical). Average of five windows spread across the film. Above 98% you won't notice a thing; 95–98% is fine loss; below 95% it is worth reviewing the profile.") + ssimFragsTip(j.ssim_frags, "queue"))}">SSIM ${fmtSsim(j.ssim)}</span>`
+          ? qualityBadge(j.ssim, L(
+              "Calidad visual (SSIM): similitud entre el original y la conversión (100 % = idénticos). Media de cinco tramos repartidos por la película. Por encima del 98 % no se nota; entre el 95 y el 98 % la pérdida es fina; por debajo del 95 % conviene revisar el perfil.",
+              "Visual quality (SSIM): similarity between the original and the conversion (100% = identical). Average of five windows spread across the film. Above 98% you won't notice a thing; 95–98% is fine loss; below 95% it is worth reviewing the profile.") + ssimFragsTip(j.ssim_frags, "queue"))
           : (j.ssim_requested
             ? `<span class="tag tipper tip-up" data-tip="${esc(L(
                 "El análisis de calidad está pedido: lo hace la máquina que convirtió el fichero en cuanto puede.",
-                "The quality check is requested: the machine that converted the file runs it as soon as it can."))}">${L("calidad: en cola", "quality: queued")}</span>`
+                "The quality check is requested: the machine that converted the file runs it as soon as it can."))}">${L("calidad visual: en cola", "visual quality: queued")}</span>`
             : (j.replaced || !j.out_path ? "" : `<button class="btn tiny ghost tip-up" data-tip="${esc(L(
               "Compara el original con la conversión en cinco tramos repartidos por la duración (60 s en total) y calcula su similitud (SSIM). Lo hace la máquina que convirtió el fichero, en cuanto queda libre.",
-              "Compares the original with the conversion in five windows spread across the runtime (60 s in total) and scores their similarity (SSIM). It runs on the machine that converted the file, as soon as it is free."))}" data-act="ssim" data-id="${j.id}">${L("Analizar calidad", "Check quality")}</button>`))}
+              "Compares the original with the conversion in five windows spread across the runtime (60 s in total) and scores their similarity (SSIM). It runs on the machine that converted the file, as soon as it is free."))}" data-act="ssim" data-id="${j.id}">${L("Analizar calidad visual", "Check visual quality")}</button>`))}
       </div>
       <div class="checks" id="checks-${j.id}"${state.checksOpen.has(j.id) ? "" : " hidden"}>
         ${tracksCompareHtml(checks)}
@@ -2047,7 +2047,7 @@ function renderJobs() {
           const d = await r.json().catch(() => ({}));
           toast(d.detail || L("No se pudo analizar", "Could not analyse"), "bad");
           b.disabled = false;
-          b.textContent = L("Analizar calidad", "Check quality");
+          b.textContent = L("Analizar calidad visual", "Check visual quality");
           return;
         }
         const info = await r.json().catch(() => ({}));
@@ -4808,6 +4808,15 @@ function fmtSsim(v, dec = 2) {
   if (v == null || !Number.isFinite(n)) return "—";
   const txt = dec == null ? String(Math.round(n * 100 * 1000) / 1000) : (n * 100).toFixed(dec);
   return LANG === "en" ? `${txt}%` : `${txt.replace(".", ",")} %`;
+}
+
+// «Calidad visual» (el SSIM) bien visible y con color: verde desde el 98 %
+// (no se nota), ámbar entre el 95 y el 98 % (pérdida fina), rojo por debajo
+function qualityBadge(v, tip) {
+  const n = Number(v);
+  const nivel = n >= 0.98 ? "ok" : n >= 0.95 ? "mid" : "bad";
+  return `<span class="qbadge ${nivel} tipper tip-up" data-tip="${esc(tip)}">`
+    + `<span class="qlabel">${L("Calidad visual", "Visual quality")}</span> <b>${fmtSsim(v)}</b></span>`;
 }
 
 // para los campos: se escribe en % y se guarda de 0 a 1

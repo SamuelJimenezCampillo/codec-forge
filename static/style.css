@@ -589,3 +589,9 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 .videobox{width:min(1000px,100%)}
 .jobvideo{display:block;width:100%;max-height:75vh;margin-top:8px;background:#000;border-radius:8px}
 .plrestore{display:flex;align-items:center;gap:8px;margin:10px 4px}
+.qbadge{display:inline-flex;align-items:baseline;gap:6px;padding:4px 10px;border-radius:8px;font-size:14px;line-height:1.2;border:1px solid}
+.qbadge b{font-size:17px;font-weight:700;letter-spacing:.2px}
+.qbadge .qlabel{font-size:12px;font-weight:600;opacity:.85}
+.qbadge.ok{color:#22c55e;background:rgba(34,197,94,.12);border-color:rgba(34,197,94,.45)}
+.qbadge.mid{color:#f59e0b;background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.45)}
+.qbadge.bad{color:#ef4444;background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.45)}

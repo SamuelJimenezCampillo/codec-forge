@@ -3876,9 +3876,9 @@ def save_ssim(job_id, value, error=None, frags=None):
         raw_min = cfg.get("ssim_min")
         umbral = 0.95 if raw_min is None else float(raw_min)
         if value < umbral:
-            notify_event("quality", _T(f"⚠ <b>Calidad baja</b>\n<i>{_tg(name[:80])}</i>\n"
+            notify_event("quality", _T(f"⚠ <b>Calidad visual baja</b>\n<i>{_tg(name[:80])}</i>\n"
                                        f"SSIM {ssim_pct(value)} (umbral {ssim_pct(umbral, None)})",
-                                       f"⚠ <b>Low quality</b>\n<i>{_tg(name[:80])}</i>\n"
+                                       f"⚠ <b>Low visual quality</b>\n<i>{_tg(name[:80])}</i>\n"
                                        f"SSIM {ssim_pct(value)} (threshold {ssim_pct(umbral, None)})"),
                          {"name": f"{name[:60]} (SSIM {ssim_pct(value, 1)})"})
     except Exception:  # noqa: BLE001
@@ -5235,9 +5235,9 @@ def _linea_ssim(valor):
     except (TypeError, ValueError):
         return ""
     if v < umbral:
-        return _T(f"\n⚠️ Calidad (SSIM) {ssim_pct(v)}, por debajo del umbral {ssim_pct(umbral, None)}",
-                  f"\n⚠️ Quality (SSIM) {ssim_pct(v)}, below the {ssim_pct(umbral, None)} threshold")
-    return _T(f"\n🎚️ Calidad (SSIM) {ssim_pct(v)}", f"\n🎚️ Quality (SSIM) {ssim_pct(v)}")
+        return _T(f"\n⚠️ Calidad visual (SSIM) {ssim_pct(v)}, por debajo del umbral {ssim_pct(umbral, None)}",
+                  f"\n⚠️ Visual quality (SSIM) {ssim_pct(v)}, below the {ssim_pct(umbral, None)} threshold")
+    return _T(f"\n🎚️ Calidad visual (SSIM) {ssim_pct(v)}", f"\n🎚️ Visual quality (SSIM) {ssim_pct(v)}")
 
 
 def _done_message_con_ssim(job, valor):

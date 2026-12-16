@@ -1022,8 +1022,8 @@ bot está configurado o falta algo.
 
 Si tienes activado **analizar la calidad (SSIM) automáticamente**, cuando
 termina el análisis el mismo mensaje de «conversión terminada» se **edita** para
-añadir al final la línea de calidad: `🎚️ Calidad (SSIM) 98,71 %`, o
-`⚠️ Calidad (SSIM) 90,00 %, por debajo del umbral 95 %` si no llega al mínimo de
+añadir al final la línea de calidad: `🎚️ Calidad visual (SSIM) 98,71 %`, o
+`⚠️ Calidad visual (SSIM) 90,00 %, por debajo del umbral 95 %` si no llega al mínimo de
 Ajustes. No llega un segundo mensaje: se reescribe el que ya tenías, así que no
 se duplica el aviso.
 

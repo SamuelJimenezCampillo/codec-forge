@@ -1916,7 +1916,7 @@ class TestSsimEnElAviso(Base):
 
     def test_linea_de_calidad_y_umbral(self):
         settings.update({"ssim_min": 0.95})
-        self.assertIn("Calidad (SSIM) 98,71 %", jobs._linea_ssim(0.9871))
+        self.assertIn("Calidad visual (SSIM) 98,71 %", jobs._linea_ssim(0.9871))
         self.assertNotIn("⚠", jobs._linea_ssim(0.9871))
         bajo = jobs._linea_ssim(0.9)
         self.assertIn("90,00 %", bajo)
@@ -1937,7 +1937,7 @@ class TestSsimEnElAviso(Base):
         self.assertEqual(mid, 555)
         self.assertIn("Conversión terminada", texto)
         self.assertIn("Peli.mkv", texto)
-        self.assertIn("Calidad (SSIM) 98,71 %", texto)
+        self.assertIn("Calidad visual (SSIM) 98,71 %", texto)
 
     def test_sin_mensaje_guardado_no_se_edita_nada(self):
         jid = self.add_job("Otra.mkv", status="done", out_size=1024)
@@ -4256,7 +4256,7 @@ class TestRevision150(Base):
         settings.update({"ssim_min": 0})
         linea = jobs._linea_ssim(0.5)
         self.assertNotIn("por debajo", linea)
-        self.assertIn("Calidad (SSIM)", linea)
+        self.assertIn("Calidad visual (SSIM)", linea)
 
     def test_afinar_saltos_progresivos_de_rf(self):
         # muy lejos del objetivo: salto de 5; cerca: salto de 2; si ya hay
