@@ -3757,6 +3757,19 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = real;
   document.documentElement.dataset.tone = def[2] || "dark";
   try { localStorage.setItem("cf_theme", elegido); } catch (e) { /* modo privado */ }
+  setFavicon();
+}
+
+// el favicon toma el acento del tema (el mismo cuadrado con degradado del logo)
+function setFavicon() {
+  const link = document.getElementById("favicon");
+  if (!link) return;
+  const css = getComputedStyle(document.documentElement);
+  const acc = css.getPropertyValue("--accent").trim() || "#4f9cf9";
+  const av1 = css.getPropertyValue("--av1").trim() || "#22d3ee";
+  const tono = document.documentElement.dataset.tone === "light" ? "#ffffff" : "#06121f";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${acc}"/><stop offset="1" stop-color="${av1}"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#g)"/><text x="32" y="45" font-size="38" text-anchor="middle" fill="${tono}" font-family="'Apple Symbols','Segoe UI Symbol','DejaVu Sans',sans-serif">⚒</text></svg>`;
+  link.href = "data:image/svg+xml," + encodeURIComponent(svg);
 }
 // «Automático» sigue al sistema también si cambia con la web abierta
 if (_themeMedia && _themeMedia.addEventListener) {

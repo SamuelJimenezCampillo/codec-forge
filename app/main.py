@@ -564,6 +564,13 @@ def settings_put(body: SettingsIn):
             "notes": [{"key": n["key"], "text": jobs._T(n["es"], n["en"])} for n in notas]}
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    """Los navegadores lo piden siempre en la raíz: el mismo icono que la web."""
+    return FileResponse(os.path.join(os.path.dirname(os.path.dirname(__file__)), "static", "favicon.svg"),
+                        media_type="image/svg+xml")
+
+
 @app.get("/api/presets")
 def presets():
     data = jobs.visible_presets()
