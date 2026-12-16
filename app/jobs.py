@@ -2733,7 +2733,8 @@ def _read_audio_tracks(path):
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "a",
              "-show_entries",
-             "stream=index,codec_type,codec_name,channels,bit_rate:stream_tags=language,BPS",
+             "stream=index,codec_type,codec_name,profile,channels,bit_rate"
+             ":stream_tags=language,BPS,title:stream_disposition=default,comment",
              "-of", "json", path],
             capture_output=True, text=True, timeout=90,
         )
@@ -2756,12 +2757,17 @@ def _read_audio_tracks(path):
             if val > 0:
                 br = int(val / 1000)
                 break
+        disp = s.get("disposition") or {}
         tracks.append({
             "n": len(tracks) + 1,
             "lang": lang,
             "channels": int(s.get("channels") or 0),
             "codec": (s.get("codec_name") or "").lower(),
+            "profile": s.get("profile") or "",
             "br": br,
+            "title": (tags.get("title") or "").strip(),
+            "default": bool(disp.get("default")),
+            "comment": bool(disp.get("comment")),
         })
     return tracks
 
@@ -2895,7 +2901,8 @@ def _read_sub_tracks(path):
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "s",
-             "-show_entries", "stream=index,codec_name:stream_tags=language:stream_disposition=forced",
+             "-show_entries", "stream=index,codec_name:stream_tags=language,title"
+             ":stream_disposition=forced,default",
              "-of", "json", path],
             capture_output=True, text=True, timeout=90,
         )
@@ -2907,7 +2914,9 @@ def _read_sub_tracks(path):
         lang = ((st.get("tags") or {}).get("language") or "").strip().lower()
         out.append({"n": len(out) + 1, "lang": _LANG_ALIAS.get(lang, lang) or "und",
                     "codec": (st.get("codec_name") or "").lower(),
-                    "forced": bool((st.get("disposition") or {}).get("forced"))})
+                    "forced": bool((st.get("disposition") or {}).get("forced")),
+                    "default": bool((st.get("disposition") or {}).get("default")),
+                    "title": ((st.get("tags") or {}).get("title") or "").strip()})
     return out
 
 
@@ -2977,11 +2986,238 @@ def _sub_args(preset_full):
             "--all-subtitles" if behavior == "all" else "--first-subtitle"]
 
 
-def preview_tracks(path, preset_full):
+# ------------------------------------------------ pistas elegidas a mano
+# Al encolar se pueden elegir las pistas de cada fichero y, para cada pista de
+# audio, cómo sale (como en la pestaña de audio de HandBrake): copiarla o
+# recodificarla con un códec, bitrate y mezcla. Se guarda en jobs.track_sel y
+# manda sobre las reglas del perfil y de Ajustes solo en ese trabajo.
+#
+#   {"audio": [{"n": 1, "enc": "copy"|"opus"|…, "br": 384|None, "mix": "5point1"|…}],
+#    "subs":  [{"n": 2, "burn": False, "forced": False, "default": False}]}
+#
+# El orden de "audio" es el de la salida: la primera es la principal (HandBrake
+# marca como predeterminada la primera pista de audio). Una misma pista puede
+# salir dos veces (p. ej. copiada y en estéreo).
+SEL_AUDIO_ENC = ("copy", "opus", "av_aac", "eac3", "ac3", "flac24", "mp3", "vorbis")
+SEL_MIXDOWN = ("mono", "stereo", "dpl2", "5point1", "6point1", "7point1")
+SEL_MAX_AUDIO = 16
+SEL_MAX_SUBS = 32
+# en MP4 no caben ni TrueHD ni DTS (ni copiados ni de ninguna forma: se recodifican)
+_SEL_NO_MP4 = {"truehd", "dts", "dtshd"}
+_SEL_NO_MP4_ENC = {"vorbis", "flac24"}
+
+
+def _copy_target(t):
+    """«copy:xxx» de HandBrake para copiar esa pista tal cual, o None si no se puede."""
+    codec = (t.get("codec") or "").lower()
+    if codec == "dts" and re.search(r"HD|MA|X", t.get("profile") or "", re.I):
+        return "copy:dtshd"
+    hb = _HB_COPY.get(codec)
+    return f"copy:{hb}" if hb else None
+
+
+def sel_default_mix(enc, channels):
+    """Mezcla por defecto al recodificar: la del original, hasta lo que admite el códec."""
+    tope = {"ac3": 6, "eac3": 8, "opus": 8, "av_aac": 6, "flac24": 8, "vorbis": 8, "mp3": 2}.get(enc, 2)
+    ch = min(int(channels or 2), tope)
+    if ch >= 8:
+        return "7point1"
+    if ch >= 6:
+        return "5point1"
+    return "mono" if ch == 1 else "stereo"
+
+
+def sel_default_bitrate(enc, mix):
+    """kbps por defecto de cada códec según la mezcla (los de HandBrake, redondeados)."""
+    canales = {"mono": 1, "stereo": 2, "dpl2": 2, "5point1": 6, "6point1": 7, "7point1": 8}.get(mix, 2)
+    tabla = {"opus": {1: 96, 2: 128, 6: 256, 7: 320, 8: 384},
+             "av_aac": {1: 96, 2: 160, 6: 384, 7: 448, 8: 512},
+             "ac3": {1: 96, 2: 192, 6: 448},
+             "eac3": {1: 96, 2: 224, 6: 640, 7: 768, 8: 768},
+             "mp3": {1: 128, 2: 192}, "vorbis": {1: 96, 2: 160, 6: 384, 7: 448, 8: 512}}
+    filas = tabla.get(enc)
+    if not filas:
+        return None                     # copia o sin pérdida: no se fija
+    return filas.get(canales) or filas[max(k for k in filas if k <= canales)]
+
+
+def clean_selection(sel, path, preset_full):
+    """Valida y completa una selección de pistas para ese fichero y perfil.
+
+    Devuelve (selección limpia, None) o (None, error). None/{} = usar el perfil.
+    """
+    if not sel:
+        return None, None
+    if not isinstance(sel, dict):
+        return None, _T("selección de pistas no válida", "invalid track selection")
+    a_src = _audio_tracks(path)
+    if a_src is None:
+        return None, _T("no se pudieron leer las pistas del fichero", "could not read the file's tracks")
+    s_src = _sub_tracks(path) or []
+    pcfg = _preset_audio_cfg(preset_full) or {}
+    mp4 = (pcfg.get("format") or "").endswith("mp4")
+    audio, subs = [], []
+    for a in (sel.get("audio") or [])[:SEL_MAX_AUDIO]:
+        try:
+            n = int(a.get("n"))
+        except (TypeError, ValueError, AttributeError):
+            return None, _T("pista de audio no válida", "invalid audio track")
+        if not 1 <= n <= len(a_src):
+            return None, _T(f"el fichero no tiene la pista de audio {n}",
+                            f"the file has no audio track {n}")
+        t = a_src[n - 1]
+        enc = str(a.get("enc") or "copy").lower()
+        if enc not in SEL_AUDIO_ENC:
+            return None, _T(f"códec de audio no válido: {enc}", f"invalid audio codec: {enc}")
+        if enc == "copy":
+            destino = _copy_target(t)
+            if not destino:
+                return None, _T(f"la pista {n} ({t['codec']}) no se puede copiar: elige un códec",
+                                f"track {n} ({t['codec']}) cannot be copied: pick a codec")
+            if mp4 and destino.split(":", 1)[1] in _SEL_NO_MP4:
+                return None, _T(f"MP4 no admite {t['codec'].upper()}: recodifica la pista {n}",
+                                f"MP4 cannot hold {t['codec'].upper()}: re-encode track {n}")
+            audio.append({"n": n, "enc": "copy", "br": None, "mix": "none"})
+            continue
+        if mp4 and enc in _SEL_NO_MP4_ENC:
+            return None, _T(f"MP4 no admite {enc}", f"MP4 cannot hold {enc}")
+        mix = str(a.get("mix") or "").lower() or sel_default_mix(enc, t["channels"])
+        if mix not in SEL_MIXDOWN:
+            return None, _T(f"mezcla no válida: {mix}", f"invalid mixdown: {mix}")
+        if enc == "mp3" and mix not in ("mono", "stereo", "dpl2"):
+            return None, _T("MP3 solo admite mono o estéreo", "MP3 only supports mono or stereo")
+        if enc == "ac3" and mix in ("6point1", "7point1"):
+            return None, _T("AC3 llega como mucho a 5.1", "AC3 goes up to 5.1")
+        br = a.get("br")
+        if enc == "flac24":
+            br = None
+        elif br in (None, "", 0):
+            br = sel_default_bitrate(enc, mix)
+        else:
+            try:
+                br = int(br)
+            except (TypeError, ValueError):
+                return None, _T("bitrate no válido", "invalid bitrate")
+            if not 32 <= br <= 1536:
+                return None, _T("el bitrate va de 32 a 1536 kbps", "bitrate must be 32–1536 kbps")
+        audio.append({"n": n, "enc": enc, "br": br, "mix": mix})
+    quemadas = 0
+    por_defecto = 0
+    vistos = set()
+    for x in (sel.get("subs") or [])[:SEL_MAX_SUBS]:
+        try:
+            n = int(x.get("n"))
+        except (TypeError, ValueError, AttributeError):
+            return None, _T("pista de subtítulos no válida", "invalid subtitle track")
+        if not 1 <= n <= len(s_src) or n in vistos:
+            return None, _T(f"pista de subtítulos {n} no válida", f"invalid subtitle track {n}")
+        vistos.add(n)
+        burn, forced, default = bool(x.get("burn")), bool(x.get("forced")), bool(x.get("default"))
+        quemadas += burn
+        por_defecto += default and not burn
+        if mp4 and not burn and s_src[n - 1]["codec"] in _BITMAP_SUBS:
+            return None, _T(f"MP4 no admite subtítulos de imagen: quema o quita la pista {n}",
+                            f"MP4 cannot hold image subtitles: burn or drop track {n}")
+        subs.append({"n": n, "burn": burn, "forced": forced, "default": default and not burn})
+    if quemadas > 1:
+        return None, _T("solo se puede quemar una pista de subtítulos",
+                        "only one subtitle track can be burned in")
+    if por_defecto > 1:
+        return None, _T("solo una pista de subtítulos puede ir por defecto",
+                        "only one subtitle track can be the default")
+    return {"audio": audio, "subs": subs}, None
+
+
+def _sel_args(sel, path, preset_full):
+    """Argumentos de HandBrakeCLI para una selección ya validada."""
+    a_src = _audio_tracks(path) or []
+    pcfg = _preset_audio_cfg(preset_full) or {}
+    args = []
+    audio = sel.get("audio") or []
+    if not audio:
+        args += ["--audio", "none"]
+    else:
+        encs = []
+        for a in audio:
+            if a["enc"] == "copy":
+                t = a_src[a["n"] - 1] if a["n"] <= len(a_src) else {}
+                encs.append(_copy_target(t) or "copy")
+            else:
+                encs.append(a["enc"])
+        fb = (pcfg.get("audio_fallback") or "").lower()
+        args += ["--audio", ",".join(str(a["n"]) for a in audio),
+                 "-E", ",".join(encs),
+                 "-B", ",".join(str(a["br"] or 0) for a in audio),
+                 "--mixdown", ",".join(a["mix"] or "none" for a in audio),
+                 # «copy:xxx» explícito: la máscara del perfil no debe impedirlo
+                 "--audio-copy-mask", ",".join(sorted({e.split(":", 1)[1] for e in encs
+                                                       if e.startswith("copy:")}) or ["aac"]),
+                 "--audio-fallback", fb if fb and fb != "none" else "av_aac"]
+    subs = sel.get("subs") or []
+    if not subs:
+        args += ["--subtitle", "none"]
+    else:
+        args += ["--subtitle", ",".join(str(x["n"]) for x in subs)]
+        quema = next((i for i, x in enumerate(subs, 1) if x.get("burn")), None)
+        args += ["--subtitle-burned=%s" % (quema or "none")]
+        defecto = next((i for i, x in enumerate(subs, 1) if x.get("default")), None)
+        args += ["--subtitle-default=%s" % (defecto or "none")]
+        forzadas = [str(i) for i, x in enumerate(subs, 1) if x.get("forced")]
+        if forzadas:
+            args += ["--subtitle-forced=%s" % ",".join(forzadas)]
+    return args
+
+
+_MIX_CH = {"mono": 1, "stereo": 2, "dpl2": 2, "5point1": 6, "6point1": 7, "7point1": 8}
+
+
+def _preview_sel(res, sel, a_src, s_src, pcfg):
+    """preview_tracks con pistas elegidas a mano: sale exactamente lo elegido."""
+    for a in sel.get("audio") or []:
+        if not 1 <= a["n"] <= len(a_src):
+            continue
+        t = a_src[a["n"] - 1]
+        if a["enc"] == "copy":
+            how = "copia " + (_copy_target(t) or "copy").split(":")[-1]
+            ch = t["channels"]
+        else:
+            how = a["enc"]
+            ch = _MIX_CH.get(a.get("mix"), t["channels"])
+        res["audio_out"].append({"n": a["n"], "lang": t["lang"], "codec": t["codec"],
+                                 "how": how, "channels": ch, "enc": a["enc"],
+                                 "br": a.get("br"), "mix": a.get("mix")})
+    if a_src and not res["audio_out"]:
+        res["warnings"].insert(0, _T("la salida NO tendrá audio", "the output will have NO audio"))
+    for x in sel.get("subs") or []:
+        if not 1 <= x["n"] <= len(s_src):
+            continue
+        t = s_src[x["n"] - 1]
+        res["subs_out"].append({"n": x["n"], "lang": t["lang"], "codec": t["codec"],
+                                "how": "quemado" if x.get("burn") else "copia"})
+    res["note"] = _T("pistas elegidas a mano", "tracks picked by hand")
+    res["manual"] = True
+    return res
+
+
+def job_selection(job):
+    """La selección de pistas guardada en un trabajo (dict) o None."""
+    raw = job.get("track_sel") if job else None
+    if not raw:
+        return None
+    try:
+        d = json.loads(raw)
+        return d if isinstance(d, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def preview_tracks(path, preset_full, sel=None):
     """Pistas de audio y subtítulos previstas para la salida. No toca nada.
 
-    Devuelve {audio_in, audio_out, subs_in, subs_out, warnings, note}. Cada pista de
-    salida: {lang, codec, how}. `how` dice si se copia, se recodifica o se quema.
+    Devuelve {audio_in, audio_out, subs_in, subs_out, audio_src, subs_src,
+    warnings, note}. Cada pista de salida: {n, lang, codec, how, enc, br, mix};
+    `how` dice si se copia, se recodifica o se quema y `n` es la pista de
+    origen. Con `sel` (pistas elegidas a mano) sale lo elegido, no lo del perfil.
     """
     pcfg = _preset_audio_cfg(preset_full)
     if not pcfg:
@@ -2989,10 +3225,13 @@ def preview_tracks(path, preset_full):
     a_src = _audio_tracks(path)
     s_src = _sub_tracks(path)
     res = {"audio_in": len(a_src or []), "audio_out": [], "subs_in": len(s_src or []),
-           "subs_out": [], "warnings": [], "note": ""}
+           "subs_out": [], "warnings": [], "note": "",
+           "audio_src": a_src or [], "subs_src": s_src or []}
     if a_src is None:
         res["warnings"].append(_T("ffprobe no pudo leer el fichero", "ffprobe could not read the file"))
         return res
+    if sel:
+        return _preview_sel(res, sel, a_src, s_src or [], pcfg)
 
     mask = pcfg.get("audio_copy_mask") or []
     fallback = pcfg.get("audio_fallback")
@@ -3027,9 +3266,13 @@ def preview_tracks(path, preset_full):
     solo_primero = bool(pcfg.get("audio_secondary_first", True))
     for n, t in enumerate(chosen):
         for enc in (encoders if n == 0 or not solo_primero else encoders[:1]):
-            res["audio_out"].append({"lang": t["lang"], "codec": t["codec"],
-                                     "how": _hb_encode(enc, t["codec"], mask, fb),
-                                     "channels": t["channels"]})
+            how = _hb_encode(enc, t["codec"], mask, fb)
+            copia = how.startswith("copia")
+            res["audio_out"].append({"n": t["n"], "lang": t["lang"], "codec": t["codec"],
+                                     "how": how, "channels": t["channels"],
+                                     "enc": "copy" if copia else how,
+                                     "br": None if copia else pcfg.get("audio_bitrate"),
+                                     "mix": "none" if copia else (pcfg.get("audio_mixdown") or "")})
     if a_src and not res["audio_out"]:
         res["warnings"].insert(0, _T("la salida NO tendrá audio", "the output will have NO audio"))
 
@@ -3042,11 +3285,13 @@ def preview_tracks(path, preset_full):
         sin_sitio = []
         for t in subs:
             if t is quemar:
-                res["subs_out"].append({"lang": t["lang"], "codec": t["codec"], "how": "quemado"})
+                res["subs_out"].append({"n": t["n"], "lang": t["lang"], "codec": t["codec"],
+                                        "how": "quemado"})
             elif mp4 and t["codec"] in _BITMAP_SUBS:
                 sin_sitio.append(t)
             else:
-                res["subs_out"].append({"lang": t["lang"], "codec": t["codec"], "how": "copia"})
+                res["subs_out"].append({"n": t["n"], "lang": t["lang"], "codec": t["codec"],
+                                        "how": "copia"})
         if sin_sitio:
             res["warnings"].append(_T(
                 "MP4 no admite subtítulos de imagen: se pierden %d" % len(sin_sitio),
@@ -3096,7 +3341,24 @@ def preview_many(paths, preset_full, limit=PREVIEW_MAX, worker=None):
     ctx = contextvars.copy_context()
     with ThreadPoolExecutor(max_workers=PREVIEW_THREADS) as pool:
         out = list(pool.map(lambda r: ctx.copy().run(uno, r), rutas))
-    return {"items": out, "unchecked": max(0, len(paths) - limit), "machine_problem": problema}
+    return {"items": out, "unchecked": max(0, len(paths) - limit), "machine_problem": problema,
+            "track_options": track_options(preset_full)}
+
+
+def track_options(preset_full):
+    """Lo que necesita el selector de pistas de la web: códecs, mezclas, kbps
+    por defecto y el formato de salida (MP4 no admite algunas cosas)."""
+    fmt = (_preset_audio_cfg(preset_full) or {}).get("format") or "av_mkv"
+    mp4 = fmt.endswith("mp4")
+    return {
+        "format": fmt,
+        "encoders": [e for e in SEL_AUDIO_ENC if not (mp4 and e in _SEL_NO_MP4_ENC)],
+        "mixdowns": list(SEL_MIXDOWN),
+        "bitrates": {e: {m: sel_default_bitrate(e, m) for m in SEL_MIXDOWN}
+                     for e in SEL_AUDIO_ENC},
+        "no_copy_mp4": sorted(_SEL_NO_MP4) if mp4 else [],
+        "bitmap_subs": sorted(_BITMAP_SUBS),
+    }
 
 
 # ISO 639-1 -> 639-2/B: HandBrake compara con los códigos B, así que una pista
@@ -3260,7 +3522,7 @@ def _simulated_tracks(prev, dref):
     return audio, subs
 
 
-def verify_output(src, out, preset_full, size_src=None, tracks_ref=None):
+def verify_output(src, out, preset_full, size_src=None, tracks_ref=None, sel=None):
     """Comprobaciones baratas tras convertir: estructura, duración, pistas y decodificación."""
     checks = []
 
@@ -3365,7 +3627,7 @@ def verify_output(src, out, preset_full, size_src=None, tracks_ref=None):
     # lo previsto con el perfil y los ajustes de audio (mismo cálculo que la
     # previsualización de antes de encolar): una pista de menos es un aviso
     try:
-        prev = preview_tracks(tracks_ref if sim else src, preset_full)
+        prev = preview_tracks(tracks_ref if sim else src, preset_full, sel=sel)
     except Exception:  # noqa: BLE001
         prev = None
 
@@ -4465,12 +4727,19 @@ def _build_cmd(job):
         # del mismo vídeo pueden salir con anchos distintos. Un píxel menos
         # desalinea el SSIM y lo hunde aunque el encode sea bueno.
         cmd += ["--crop", "0:0:0:0"]
-    audio_args, note = _audio_plan(origen, job["preset_full"] or "")
+    sel = None if es_prueba else job_selection(job)
+    if sel is not None:
+        # pistas elegidas a mano al encolar: mandan sobre el perfil y Ajustes
+        audio_args, note = _sel_args(sel, origen, job["preset_full"] or ""), \
+            _T(" (pistas elegidas a mano)", " (tracks picked by hand)")
+    else:
+        audio_args, note = _audio_plan(origen, job["preset_full"] or "")
     if job.get("tune_q") is not None:
         # afinado de perfil: el RF de esa iteración manda sobre el del perfil
         cmd += ["-q", f"{float(job['tune_q']):g}"]
     cmd += audio_args
-    cmd += _sub_args(job["preset_full"] or "")
+    if sel is None:
+        cmd += _sub_args(job["preset_full"] or "")
     return cmd, out_base + ext, note
 
 
@@ -5011,7 +5280,8 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             size = None
         _fix_owner(final)
         try:
-            checks = verify_output(job["path"], final, job["preset_full"] or "")
+            checks = verify_output(job["path"], final, job["preset_full"] or "",
+                                   sel=job_selection(job))
         except Exception as e:  # noqa: BLE001
             checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
         ok = bool(checks) and all(c["ok"] for c in checks)
@@ -6845,7 +7115,9 @@ def _resume_stale_test_pause(worker=None):
 
 
 # ---------------------------------------------------------------- api helpers
-def enqueue(paths, preset, worker=LOCAL_WORKER):
+def enqueue(paths, preset, worker=LOCAL_WORKER, sels=None):
+    """Encola conversiones. `sels` ({ruta: selección}) son las pistas elegidas
+    a mano para algunos ficheros; se validan todas antes de encolar nada."""
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
         raise ValueError(_T("perfil desconocido", "unknown profile"))
@@ -6853,6 +7125,16 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     problema = encoder_problem(worker or LOCAL_WORKER, preset)
     if problema:
         raise ValueError(problema)
+    limpias = {}
+    for raw, sel in (sels or {}).items():
+        ruta = library_path(raw)
+        if not ruta or not sel:
+            continue
+        limpia, err = clean_selection(sel, ruta, preset)
+        if err:
+            raise ValueError(f"{os.path.basename(ruta)}: {err}")
+        if limpia is not None:
+            limpias[ruta] = json.dumps(limpia, ensure_ascii=False)
 
     conn = db.connect()
     created = []
@@ -6891,8 +7173,10 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
         prio += 10
         cur = conn.execute(
             "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
-            " status, created, worker, priority) VALUES (?,?,?,?,?,?,?,'queued',?,?,?)",
-            (p, rel, name, size, dur, leaf, preset, now, worker or LOCAL_WORKER, prio),
+            " status, created, worker, priority, track_sel)"
+            " VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?)",
+            (p, rel, name, size, dur, leaf, preset, now, worker or LOCAL_WORKER, prio,
+             limpias.get(p)),
         )
         created.append(cur.lastrowid)
     conn.commit()
@@ -6900,6 +7184,43 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     if created and (worker or LOCAL_WORKER) == LOCAL_WORKER:
         start_worker()
     return created, skipped
+
+
+def set_job_tracks(job_id, sel):
+    """Cambia (o quita, con None) las pistas elegidas de un trabajo en cola."""
+    job = get_job(job_id)
+    if not job:
+        return None, _T("no existe ese trabajo", "no such job")
+    if job.get("status") != "queued" or (job.get("kind") or "") in ("bench", "test"):
+        return None, _T("solo se pueden cambiar las pistas de un trabajo en cola",
+                        "tracks can only be changed for a queued job")
+    limpia, err = clean_selection(sel, job["path"], job.get("preset_full") or "")
+    if err:
+        return None, err
+    conn = db.connect()
+    try:
+        # condición en el UPDATE: si justo ha arrancado, no se cambia a medias
+        cur = conn.execute("UPDATE jobs SET track_sel = ? WHERE id = ? AND status = 'queued'",
+                           (json.dumps(limpia, ensure_ascii=False) if limpia else None, job_id))
+        conn.commit()
+    finally:
+        conn.close()
+    if not cur.rowcount:
+        return None, _T("el trabajo ya ha empezado", "the job has already started")
+    return limpia, None
+
+
+def job_tracks_info(job_id):
+    """Pistas del fichero de un trabajo, lo que haría el perfil y lo elegido."""
+    job = get_job(job_id)
+    if not job:
+        return None, _T("no existe ese trabajo", "no such job")
+    perfil = preview_tracks(job["path"], job.get("preset_full") or "")
+    sel = job_selection(job)
+    return {"profile": perfil, "sel": sel,
+            "manual": preview_tracks(job["path"], job.get("preset_full") or "", sel=sel) if sel else None,
+            "track_options": track_options(job.get("preset_full") or ""),
+            "editable": job.get("status") == "queued"}, None
 
 
 def get_job(job_id):

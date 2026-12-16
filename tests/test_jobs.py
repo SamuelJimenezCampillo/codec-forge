@@ -4835,3 +4835,121 @@ class TestPistasBiblioteca(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPistasElegidas(Base):
+    """Pistas elegidas a mano al encolar: mandan sobre el perfil en ese trabajo."""
+
+    AUDIO = [
+        {"n": 1, "lang": "spa", "channels": 6, "codec": "dts", "profile": "DTS-HD MA",
+         "br": 3000, "title": "", "default": True, "comment": False},
+        {"n": 2, "lang": "eng", "channels": 6, "codec": "ac3", "profile": "",
+         "br": 448, "title": "", "default": False, "comment": False},
+        {"n": 3, "lang": "eng", "channels": 2, "codec": "aac", "profile": "",
+         "br": 128, "title": "Commentary", "default": False, "comment": True},
+    ]
+    SUBS = [
+        {"n": 1, "lang": "spa", "codec": "subrip", "forced": True, "default": False, "title": ""},
+        {"n": 2, "lang": "spa", "codec": "hdmv_pgs_subtitle", "forced": False,
+         "default": False, "title": ""},
+    ]
+
+    def setUp(self):
+        super().setUp()
+        self.ruta = os.path.join(LIB, "Peliculas", "Pistas.mkv")
+        for nombre, valor in (("_audio_tracks", self.AUDIO), ("_sub_tracks", self.SUBS)):
+            p = mock.patch.object(jobs, nombre, side_effect=lambda _p, v=valor: [dict(t) for t in v])
+            p.start()
+            self.addCleanup(p.stop)
+
+    def limpia(self, sel, preset=PRESET):
+        return jobs.clean_selection(sel, self.ruta, preset)
+
+    def test_completa_mezcla_y_bitrate_por_defecto(self):
+        sel, err = self.limpia({"audio": [{"n": 1, "enc": "opus"}, {"n": 2, "enc": "copy"}]})
+        self.assertIsNone(err)
+        self.assertEqual(sel["audio"][0], {"n": 1, "enc": "opus", "br": 256, "mix": "5point1"})
+        self.assertEqual(sel["audio"][1], {"n": 2, "enc": "copy", "br": None, "mix": "none"})
+        self.assertEqual(sel["subs"], [])
+
+    def test_rechaza_lo_que_no_cabe(self):
+        malos = [
+            {"audio": [{"n": 9, "enc": "copy"}]},
+            {"audio": [{"n": 1, "enc": "wav"}]},
+            {"audio": [{"n": 1, "enc": "ac3", "mix": "7point1"}]},
+            {"audio": [{"n": 1, "enc": "mp3", "mix": "5point1"}]},
+            {"audio": [{"n": 1, "enc": "opus", "br": 5000}]},
+            {"subs": [{"n": 1, "burn": True}, {"n": 2, "burn": True}]},
+            {"subs": [{"n": 1, "default": True}, {"n": 2, "default": True}]},
+        ]
+        for m in malos:
+            sel, err = self.limpia(m)
+            self.assertIsNone(sel, m)
+            self.assertTrue(err, m)
+
+    def test_mp4_no_admite_dts_ni_subtitulos_de_imagen(self):
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value={"format": "av_mp4"}):
+            self.assertIn("MP4", self.limpia({"audio": [{"n": 1, "enc": "copy"}]})[1])
+            self.assertIn("MP4", self.limpia({"subs": [{"n": 2}]})[1])
+            # quemado sí vale
+            self.assertIsNone(self.limpia({"subs": [{"n": 2, "burn": True}]})[1])
+
+    def test_argumentos_de_handbrake(self):
+        sel, _ = self.limpia({
+            "audio": [{"n": 2, "enc": "copy"}, {"n": 1, "enc": "eac3", "br": 640, "mix": "5point1"},
+                      {"n": 1, "enc": "av_aac", "mix": "stereo"}],
+            "subs": [{"n": 1, "forced": True, "default": True}, {"n": 2, "burn": True}]})
+        args = jobs._sel_args(sel, self.ruta, PRESET)
+        val = lambda op: args[args.index(op) + 1]   # noqa: E731
+        self.assertEqual(val("--audio"), "2,1,1")              # el orden manda: la 1.ª es la principal
+        self.assertEqual(val("-E"), "copy:ac3,eac3,av_aac")
+        self.assertEqual(val("-B"), "0,640,160")
+        self.assertEqual(val("--mixdown"), "none,5point1,stereo")
+        self.assertEqual(val("--subtitle"), "1,2")
+        self.assertIn("--subtitle-burned=2", args)
+        self.assertIn("--subtitle-default=1", args)
+        self.assertIn("--subtitle-forced=1", args)
+
+    def test_copiar_dts_hd(self):
+        sel, _ = self.limpia({"audio": [{"n": 1, "enc": "copy"}]})
+        args = jobs._sel_args(sel, self.ruta, PRESET)
+        self.assertEqual(args[args.index("-E") + 1], "copy:dtshd")
+        self.assertIn("dtshd", args[args.index("--audio-copy-mask") + 1])
+
+    def test_sin_pistas_quita_audio_y_subtitulos(self):
+        sel, _ = self.limpia({"audio": [], "subs": []})
+        args = jobs._sel_args(sel, self.ruta, PRESET)
+        self.assertEqual(args[args.index("--audio") + 1], "none")
+        self.assertEqual(args[args.index("--subtitle") + 1], "none")
+
+    def test_se_guarda_al_encolar_y_manda_en_el_comando(self):
+        self.write(self.ruta, b"x")
+        self.addCleanup(lambda: os.path.exists(self.ruta) and os.unlink(self.ruta))
+        with mock.patch.object(jobs, "start_worker"):
+            ids, _ = jobs.enqueue([self.ruta], PRESET, sels={
+                self.ruta: {"audio": [{"n": 2, "enc": "copy"}], "subs": []}})
+        job = self.job(ids[0])
+        self.assertEqual(jobs.job_selection(job)["audio"][0]["n"], 2)
+        cmd, _out, nota = jobs._build_cmd(job)
+        self.assertEqual(cmd[cmd.index("--audio") + 1], "2")
+        self.assertNotIn("--audio-lang-list", cmd)
+        self.assertIn("a mano", nota)
+        # la verificación espera lo elegido, no lo del perfil
+        prev = jobs.preview_tracks(self.ruta, PRESET, sel=jobs.job_selection(job))
+        self.assertEqual([a["n"] for a in prev["audio_out"]], [2])
+        self.assertTrue(prev["manual"])
+
+    def test_seleccion_mala_no_encola_nada(self):
+        with self.assertRaises(ValueError):
+            jobs.enqueue([self.ruta], PRESET, sels={self.ruta: {"audio": [{"n": 7}]}})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+
+    def test_cambiar_pistas_solo_en_cola(self):
+        jid = self.add_job("Pistas.mkv", status="queued")
+        sel, err = jobs.set_job_tracks(jid, {"audio": [{"n": 1, "enc": "opus"}]})
+        self.assertIsNone(err)
+        self.assertEqual(jobs.job_selection(self.job(jid))["audio"][0]["enc"], "opus")
+        self.assertIsNone(jobs.set_job_tracks(jid, None)[1])              # vuelve al perfil
+        self.assertIsNone(self.job(jid)["track_sel"])
+        hecho = self.add_job("Otra.mkv", status="done")
+        self.assertTrue(jobs.set_job_tracks(hecho, {"audio": []})[1])

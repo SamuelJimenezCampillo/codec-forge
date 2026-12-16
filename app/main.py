@@ -382,6 +382,8 @@ class JobRequest(BaseModel):
     paths: list[str]
     preset: str
     worker: str = jobs.LOCAL_WORKER
+    # pistas elegidas a mano: {ruta: {"audio": [...], "subs": [...]}}
+    tracks: dict[str, dict] | None = None
 
 
 class WorkerReq(BaseModel):
@@ -752,7 +754,7 @@ def job_create(req: JobRequest):
     if not req.paths:
         raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
     try:
-        ids, skipped = jobs.enqueue(req.paths, req.preset, req.worker)
+        ids, skipped = jobs.enqueue(req.paths, req.preset, req.worker, sels=req.tracks)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"created": len(ids), "ids": ids, "skipped": skipped}
@@ -980,6 +982,27 @@ def job_replace(job_id: int, body: Confirm):
     if not ok:
         raise HTTPException(409, err or jobs._T("no se pudo sustituir", "could not replace"))
     return {"ok": True}
+
+
+class TracksIn(BaseModel):
+    sel: dict | None = None
+
+
+@app.get("/api/jobs/{job_id}/tracks")
+def job_tracks_get(job_id: int):
+    info, err = jobs.job_tracks_info(job_id)
+    if err:
+        raise HTTPException(404, err)
+    return info
+
+
+@app.post("/api/jobs/{job_id}/tracks")
+def job_tracks_set(job_id: int, body: TracksIn):
+    """Elige a mano las pistas de un trabajo en cola (sel = null: las del perfil)."""
+    sel, err = jobs.set_job_tracks(job_id, body.sel)
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": True, "sel": sel}
 
 
 class RenameIn(BaseModel):

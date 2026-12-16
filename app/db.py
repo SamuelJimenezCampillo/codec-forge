@@ -155,6 +155,8 @@ MIGRATIONS = [
     # nombre (sin extensión) que el usuario dio a la conversión desde la cola:
     # al sustituir, el fichero definitivo de la biblioteca se llama así
     ("jobs", "out_name", "TEXT"),
+    # pistas elegidas a mano al encolar (JSON): mandan sobre las del perfil
+    ("jobs", "track_sel", "TEXT"),
     ("jobs", "finish_rc", "INTEGER"),
     # prueba de conversión: montaje de 3 fragmentos de 20 s que se codifica y de dónde se sacó
     ("jobs", "test_src", "TEXT"),
