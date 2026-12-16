@@ -3115,6 +3115,11 @@ def clean_selection(sel, path, preset_full):
         burn, forced, default = bool(x.get("burn")), bool(x.get("forced")), bool(x.get("default"))
         quemadas += burn
         por_defecto += default and not burn
+        if forced and s_src[n - 1]["codec"] not in _BITMAP_SUBS:
+            # HandBrake filtra los forzados frase a frase, y eso solo existe en
+            # los de imagen (PGS, VobSub): un SRT saldría vacío
+            return None, _T(f"«solo los forzados» solo vale para subtítulos de imagen (pista {n})",
+                            f"“forced only” only works with image subtitles (track {n})")
         if mp4 and not burn and s_src[n - 1]["codec"] in _BITMAP_SUBS:
             return None, _T(f"MP4 no admite subtítulos de imagen: quema o quita la pista {n}",
                             f"MP4 cannot hold image subtitles: burn or drop track {n}")
@@ -3348,10 +3353,17 @@ def preview_many(paths, preset_full, limit=PREVIEW_MAX, worker=None):
 def track_options(preset_full):
     """Lo que necesita el selector de pistas de la web: códecs, mezclas, kbps
     por defecto y el formato de salida (MP4 no admite algunas cosas)."""
-    fmt = (_preset_audio_cfg(preset_full) or {}).get("format") or "av_mkv"
+    pcfg = _preset_audio_cfg(preset_full) or {}
+    fmt = pcfg.get("format") or "av_mkv"
     mp4 = fmt.endswith("mp4")
+    enc0 = (pcfg.get("audio_encoder") or "").lower()
     return {
         "format": fmt,
+        # lo que copia el perfil: para que una regla «para todos» trate igual
+        # una pista que añade que las que ya elegía el perfil
+        "copy_mask": ([m.split(":", 1)[1] for m in (pcfg.get("audio_copy_mask") or []) if ":" in m]
+                      if enc0 == "copy" else ([enc0.split(":", 1)[1]] if enc0.startswith("copy:") else [])),
+        "profile_copies": enc0.startswith("copy"),
         "encoders": [e for e in SEL_AUDIO_ENC if not (mp4 and e in _SEL_NO_MP4_ENC)],
         "mixdowns": list(SEL_MIXDOWN),
         "bitrates": {e: {m: sel_default_bitrate(e, m) for m in SEL_MIXDOWN}

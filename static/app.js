@@ -831,10 +831,12 @@ function selSame(x, y) {
   return JSON.stringify(selFinal(x)) === JSON.stringify(selFinal(y));
 }
 
+// El título de la pista no separa grupos («Castellano» y «Español» son lo
+// mismo); solo cuenta si la pista es un comentario.
 function srcSignature(item) {
   return JSON.stringify([
-    (item.audio_src || []).map((t) => [t.lang, t.codec, t.channels, t.profile || "", t.title || ""]),
-    (item.subs_src || []).map((t) => [t.lang, t.codec, !!t.forced, t.title || ""]),
+    (item.audio_src || []).map((t) => [t.lang, t.codec, t.channels, t.profile || "", isCommentary(t)]),
+    (item.subs_src || []).map((t) => [t.lang, t.codec, !!t.forced]),
     item.key || ""]);
 }
 
@@ -890,7 +892,9 @@ function trackGroupHtml(g, gi, opts) {
       <div class="touts">${on ? outsHtml + `<button class="tadd" data-tact="add" data-g="${gi}" data-n="${t.n}">+ ${L("otra versión de esta pista", "another version of this track")}</button>` : `<span class="dim small">${L("no sale", "dropped")}</span>`}</div>
     </div>`;
   }).join("") || `<div class="dim small">${L("El fichero no tiene audio.", "The file has no audio.")}</div>`;
-  const imagenMp4 = (t) => (opts.format || "").endsWith("mp4") && (opts.bitmap_subs || []).includes(t.codec);
+  // «solo los forzados» filtra frase a frase: solo existe en subtítulos de imagen
+  const esImagen = (t) => (opts.bitmap_subs || []).includes(t.codec);
+  const imagenMp4 = (t) => (opts.format || "").endsWith("mp4") && esImagen(t);
   const subRows = ss.map((t) => {
     const x = g.sel.subs.find((y) => y.n === t.n);
     const modo = !x ? "" : x.burn ? "burn" : x.forced ? "forced" : "copy";
@@ -901,8 +905,8 @@ function trackGroupHtml(g, gi, opts) {
         ${t.title ? `<small class="ttitle">«${esc(t.title)}»</small>` : ""}</div>
       <div class="touts">${x ? `<div class="tout">
         <select data-tact="smode" data-g="${gi}" data-n="${t.n}">
-          ${soloQuemar ? "" : `<option value="copy"${modo === "copy" ? " selected" : ""}>${L("Copiar", "Copy")}</option>
-          <option value="forced"${modo === "forced" ? " selected" : ""}>${L("Solo los forzados", "Forced only")}</option>`}
+          ${soloQuemar ? "" : `<option value="copy"${modo === "copy" ? " selected" : ""}>${L("Copiar", "Copy")}</option>`}
+          ${esImagen(t) && !soloQuemar ? `<option value="forced"${modo === "forced" ? " selected" : ""}>${L("Solo los forzados", "Forced only")}</option>` : ""}
           <option value="burn"${modo === "burn" ? " selected" : ""}>${L("Quemar en la imagen", "Burn into the picture")}</option>
         </select>
         ${x.burn ? "" : `<label class="small"><input type="checkbox" data-tact="sdef" data-g="${gi}" data-n="${t.n}"${x.default ? " checked" : ""}> ${L("activados al reproducir", "on by default")}</label>`}
@@ -910,6 +914,7 @@ function trackGroupHtml(g, gi, opts) {
     </div>`;
   }).join("") || `<div class="dim small">${L("El fichero no tiene subtítulos.", "The file has no subtitles.")}</div>`;
   const avisos = [];
+  if (g.note) avisos.push(g.note);
   if (src.length && !g.sel.audio.length) avisos.push(L("La salida NO tendrá audio.", "The output will have NO audio."));
   if (!manual) (it.warnings || []).forEach((w) => avisos.push(w));
   return `<details class="tgroup${manual ? " manual" : ""}" data-g="${gi}"${g.open ? " open" : ""}>
@@ -922,10 +927,178 @@ function trackGroupHtml(g, gi, opts) {
   </details>`;
 }
 
-const tracksUI = { groups: [], opts: {}, done: null, onOk: null };
+const tracksUI = { groups: [], opts: {}, done: null, onOk: null, rules: null };
+
+// ¿Copiaría el perfil esta pista? (su AudioCopyMask; vacía = todo lo copiable)
+function profileCopies(t, opts) {
+  if (!opts.profile_copies || !canCopy(t, opts)) return false;
+  const mask = opts.copy_mask || [];
+  if (!mask.length) return true;
+  const c = copyTarget(t);
+  return mask.includes(c) || (c === "dtshd" && mask.includes("dts")) || (c === "dts" && mask.includes("dtshd"));
+}
+
+function rulesDefault() {
+  return { alang: [], main: "", noComment: true, reenc: "", mix: "src", slang: [], sforced: false };
+}
+
+// Aplica las reglas «para todos» a un grupo, partiendo de lo del perfil.
+// Devuelve la selección y una nota si hubo que improvisar.
+function applyRules(g, r, opts) {
+  const src = g.sample.audio_src || [];
+  const ss = g.sample.subs_src || [];
+  const plan = JSON.parse(JSON.stringify(g.plan));
+  let nota = "";
+  const salida = (t) => {
+    const copia = profileCopies(t, opts);
+    const enc = copia ? "copy" : ((opts.encoders || []).includes("opus") ? "opus" : "av_aac");
+    const mix = copia ? "none" : defaultMix(enc, t.channels);
+    return { n: t.n, enc, mix, br: copia ? null : defaultBr(opts, enc, mix), main: false };
+  };
+  let audio = plan.audio;
+  if (r.alang.length) {
+    audio = [];
+    r.alang.forEach((lang) => {
+      const delPerfil = plan.audio.filter((a) => (src[a.n - 1] || {}).lang === lang);
+      if (delPerfil.length) { audio.push(...delPerfil); return; }
+      const t = src.find((x) => x.lang === lang && !(r.noComment && isCommentary(x)));
+      if (t) audio.push(salida(t));
+    });
+  }
+  if (r.noComment) {
+    const sin = audio.filter((a) => !isCommentary(src[a.n - 1] || {}));
+    if (sin.length || !audio.length) audio = sin;
+  }
+  if (!audio.length && src.length) {
+    const t = src.find((x) => !isCommentary(x)) || src[0];
+    audio = [salida(t)];
+    nota = L(`No tiene audio en ${r.alang.map(langName).join(", ")}: se deja la primera pista (${langName(t.lang)}).`,
+             `No audio in ${r.alang.map(langName).join(", ")}: keeping the first track (${langName(t.lang)}).`);
+  }
+  if (r.reenc) {
+    audio.forEach((a) => {
+      if (a.enc === "copy") return;
+      const t = src[a.n - 1] || {};
+      a.enc = r.reenc;
+      const opciones = mixChoices(a.enc, t.channels);
+      a.mix = r.mix !== "src" && opciones.includes(r.mix) ? r.mix : defaultMix(a.enc, t.channels);
+      a.br = a.enc === "flac24" ? null : defaultBr(opts, a.enc, a.mix);
+    });
+  }
+  audio.forEach((a) => { a.main = false; });
+  const principal = (r.main && audio.find((a) => (src[a.n - 1] || {}).lang === r.main)) || audio[0];
+  if (principal) principal.main = true;
+
+  const mp4 = (opts.format || "").endsWith("mp4");
+  const imagen = (t) => mp4 && (opts.bitmap_subs || []).includes(t.codec);
+  let subs = plan.subs;
+  if (r.slang.length) {
+    subs = [];
+    r.slang.forEach((lang) => {
+      ss.filter((t) => t.lang === lang).forEach((t) => {
+        const delPerfil = plan.subs.find((x) => x.n === t.n);
+        if (delPerfil) subs.push(delPerfil);
+        else if (!imagen(t)) subs.push({ n: t.n, burn: false, forced: false, default: false });
+      });
+    });
+  }
+  if (r.sforced) {
+    // solo los forzados, por idioma: la pista marcada como forzada si la hay;
+    // si no, una de imagen (PGS/VobSub) con el filtro de HandBrake, que va
+    // frase a frase. En texto (SRT, ASS) no hay frases forzadas: ese idioma
+    // se queda sin subtítulos (si no, saldría una pista vacía)
+    const idiomas = [...new Set(subs.map((x) => (ss[x.n - 1] || {}).lang))];
+    const sinForzados = [];
+    subs = idiomas.map((lang) => {
+      const deEse = subs.filter((x) => (ss[x.n - 1] || {}).lang === lang);
+      const marcada = deEse.find((x) => (ss[x.n - 1] || {}).forced);
+      if (marcada) return { ...marcada, forced: false };
+      const imagen = deEse.find((x) => (opts.bitmap_subs || []).includes((ss[x.n - 1] || {}).codec));
+      if (imagen) return { ...imagen, forced: !imagen.burn };
+      sinForzados.push(langName(lang));
+      return null;
+    }).filter(Boolean);
+    if (sinForzados.length) {
+      nota = (nota ? nota + " " : "") + L(`Sin subtítulos forzados en ${sinForzados.join(", ")}: se quitan.`,
+                                          `No forced subtitles in ${sinForzados.join(", ")}: dropped.`);
+    }
+  }
+  return { sel: { audio, subs }, nota };
+}
+
+function langsIn(groups, campo) {
+  const cuenta = new Map();
+  groups.forEach((g) => {
+    const vistos = new Set((g.sample[campo] || []).map((t) => t.lang));
+    vistos.forEach((l) => cuenta.set(l, (cuenta.get(l) || 0) + g.names.length));
+  });
+  return [...cuenta.entries()].sort((x, y) => y[1] - x[1]);
+}
+
+function rulesBarHtml() {
+  const gs = tracksUI.groups;
+  if (gs.length < 2) return "";
+  const r = tracksUI.rules || rulesDefault();
+  const total = gs.reduce((n, g) => n + g.names.length, 0);
+  const chips = (lista, campo) => lista.map(([l, n]) =>
+    `<label class="rchip${r[campo].includes(l) ? " on" : ""}"><input type="checkbox" data-rule="${campo}" value="${esc(l)}"${r[campo].includes(l) ? " checked" : ""}>${esc(langName(l))} <small>${n === total ? L("todos", "all") : n}</small></label>`).join("");
+  const alangs = langsIn(gs, "audio_src");
+  const slangs = langsIn(gs, "subs_src");
+  const encs = (tracksUI.opts.encoders || []).filter((e) => e !== "copy");
+  const manuales = gs.filter((g) => !selSame(g.sel, g.plan)).length;
+  return `<div class="rulesbar">
+    <div class="rhead"><b>${L("Para todos", "For all")}</b>
+      <span class="dim small">${L(`${gs.length} grupos · ${total} ficheros`, `${gs.length} groups · ${total} files`)}${manuales ? L(` · ${manuales} elegidos a mano`, ` · ${manuales} picked by hand`) : ""}</span>
+      <span class="rtools"><button class="tadd" data-rule-act="open">${L("Desplegar todos", "Expand all")}</button> · <button class="tadd" data-rule-act="close">${L("Plegar todos", "Collapse all")}</button></span></div>
+    <div class="rline"><span class="rlab">${L("Audio en", "Audio in")}</span>${chips(alangs, "alang")}
+      <span class="dim small">${r.alang.length ? "" : L("(sin marcar: los del perfil)", "(none ticked: the profile's)")}</span></div>
+    <div class="rline"><span class="rlab">${L("Principal", "Main")}</span>
+      <select data-rule="main"><option value="">${L("la primera del fichero", "the file's first")}</option>${alangs.map(([l]) => `<option value="${esc(l)}"${r.main === l ? " selected" : ""}>${esc(langName(l))}</option>`).join("")}</select>
+      <label class="small"><input type="checkbox" data-rule="noComment"${r.noComment ? " checked" : ""}> ${L("quitar comentarios", "drop commentary")}</label></div>
+    <div class="rline"><span class="rlab">${L("Lo que no se copia", "What isn't copied")}</span>
+      <select data-rule="reenc"><option value="">${L("como el perfil", "as the profile")}</option>${encs.map((e) => `<option value="${e}"${r.reenc === e ? " selected" : ""}>${ENC_NAME[e] || e}</option>`).join("")}</select>
+      ${r.reenc ? `<select data-rule="mix"><option value="src"${r.mix === "src" ? " selected" : ""}>${L("canales del original", "original channels")}</option>${["7point1", "5point1", "stereo"].map((m) => `<option value="${m}"${r.mix === m ? " selected" : ""}>${mixName(m)}</option>`).join("")}</select>
+      <span class="dim small">${L("bitrate según códec y canales", "bitrate by codec and channels")}</span>` : ""}</div>
+    <div class="rline"><span class="rlab">${L("Subtítulos en", "Subtitles in")}</span>${chips(slangs, "slang") || `<span class="dim small">${L("ninguno tiene", "none have any")}</span>`}
+      <label class="small"><input type="checkbox" data-rule="sforced"${r.sforced ? " checked" : ""}> ${L("solo los forzados", "forced only")}</label></div>
+    <div class="rline"><button class="btn tiny" data-rule-act="apply">${L("Aplicar a todos los grupos", "Apply to every group")}</button>
+      <button class="btn tiny ghost" data-rule-act="reset">${L("Todos como el perfil", "All as the profile")}</button>
+      <span class="dim small">${L("Luego puedes retocar cualquier grupo.", "You can still tweak any group afterwards.")}</span></div>
+  </div>`;
+}
 
 function renderTracksPanel() {
-  $("#tracksbody").innerHTML = tracksUI.groups.map((g, gi) => trackGroupHtml(g, gi, tracksUI.opts)).join("");
+  $("#tracksbody").innerHTML = rulesBarHtml()
+    + tracksUI.groups.map((g, gi) => trackGroupHtml(g, gi, tracksUI.opts)).join("");
+}
+
+function rulesInput(el) {
+  const r = tracksUI.rules || (tracksUI.rules = rulesDefault());
+  const k = el.dataset.rule;
+  if (k === "alang" || k === "slang") {
+    r[k] = el.checked ? [...new Set(r[k].concat(el.value))] : r[k].filter((x) => x !== el.value);
+  } else if (k === "noComment" || k === "sforced") r[k] = el.checked;
+  else r[k] = el.value;
+  renderTracksPanel();
+}
+
+function rulesAction(act) {
+  const gs = tracksUI.groups;
+  if (act === "open" || act === "close") gs.forEach((g) => { g.open = act === "open"; });
+  else if (act === "reset") gs.forEach((g) => { g.sel = JSON.parse(JSON.stringify(g.plan)); g.note = ""; });
+  else if (act === "apply") {
+    const r = tracksUI.rules || rulesDefault();
+    let notas = 0;
+    gs.forEach((g) => {
+      const res = applyRules(g, r, tracksUI.opts);
+      g.sel = res.sel;
+      g.note = res.nota;
+      if (res.nota) { notas += 1; g.open = true; }
+    });
+    toast(notas ? L(`Aplicado. ${notas} grupo(s) con aviso: están desplegados.`, `Applied. ${notas} group(s) with a notice are expanded.`)
+                : L("Aplicado a todos los grupos", "Applied to every group"), notas ? "" : "ok");
+  }
+  renderTracksPanel();
 }
 
 function tracksAction(el) {
@@ -994,6 +1167,7 @@ function tracksAction(el) {
   } else if (act === "reset") {
     g.sel = JSON.parse(JSON.stringify(g.plan));
   } else return;
+  g.note = "";
   renderTracksPanel();
 }
 
@@ -1003,6 +1177,7 @@ function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk }) {
   tracksUI.groups = groups;
   tracksUI.opts = opts || {};
   tracksUI.onOk = onOk;
+  tracksUI.rules = null;
   if (groups.length === 1) groups[0].open = true;
   $("#trackstitle").textContent = title;
   $("#trackshelp").textContent = help || "";
@@ -1023,10 +1198,13 @@ function closeTracksPanel(result) {
 
 $("#tracksbody").addEventListener("change", (e) => {
   if (e.target.dataset && e.target.dataset.tact) tracksAction(e.target);
+  else if (e.target.dataset && e.target.dataset.rule) rulesInput(e.target);
 });
 $("#tracksbody").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-tact]");
-  if (b) { e.preventDefault(); tracksAction(b); }
+  if (b) { e.preventDefault(); tracksAction(b); return; }
+  const rb = e.target.closest("button[data-rule-act]");
+  if (rb) { e.preventDefault(); rulesAction(rb.dataset.ruleAct); }
 });
 $("#tracksbody").addEventListener("toggle", (e) => {
   const d = e.target.closest && e.target.closest("details.tgroup");

@@ -4881,6 +4881,7 @@ class TestPistasElegidas(Base):
             {"audio": [{"n": 1, "enc": "opus", "br": 5000}]},
             {"subs": [{"n": 1, "burn": True}, {"n": 2, "burn": True}]},
             {"subs": [{"n": 1, "default": True}, {"n": 2, "default": True}]},
+            {"subs": [{"n": 1, "forced": True}]},          # SRT: «solo forzados» saldría vacío
         ]
         for m in malos:
             sel, err = self.limpia(m)
@@ -4898,7 +4899,7 @@ class TestPistasElegidas(Base):
         sel, _ = self.limpia({
             "audio": [{"n": 2, "enc": "copy"}, {"n": 1, "enc": "eac3", "br": 640, "mix": "5point1"},
                       {"n": 1, "enc": "av_aac", "mix": "stereo"}],
-            "subs": [{"n": 1, "forced": True, "default": True}, {"n": 2, "burn": True}]})
+            "subs": [{"n": 1, "default": True}, {"n": 2, "forced": True, "burn": True}]})
         args = jobs._sel_args(sel, self.ruta, PRESET)
         val = lambda op: args[args.index(op) + 1]   # noqa: E731
         self.assertEqual(val("--audio"), "2,1,1")              # el orden manda: la 1.ª es la principal
@@ -4908,7 +4909,7 @@ class TestPistasElegidas(Base):
         self.assertEqual(val("--subtitle"), "1,2")
         self.assertIn("--subtitle-burned=2", args)
         self.assertIn("--subtitle-default=1", args)
-        self.assertIn("--subtitle-forced=1", args)
+        self.assertIn("--subtitle-forced=2", args)
 
     def test_copiar_dts_hd(self):
         sel, _ = self.limpia({"audio": [{"n": 1, "enc": "copy"}]})
