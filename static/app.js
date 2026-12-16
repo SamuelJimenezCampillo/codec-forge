@@ -1451,8 +1451,8 @@ async function playerCompat() {
                          `Could not prepare the video for this browser: ${st.error || "?"}`);
     return;
   }
-  nota.textContent = L("Copia en MP4 para este navegador (el fichero convertido no cambia).",
-                       "MP4 copy for this browser (the converted file is untouched).");
+  nota.textContent = L("Copia en MP4 para este navegador: la imagen es idéntica a la del fichero final, pero el audio está convertido a AAC estéreo solo para la vista previa y no suena con la calidad final.",
+                       "MP4 copy for this browser: the picture is identical to the final file, but the audio is converted to stereo AAC just for the preview and does not sound like the final file.");
   v.src = `/api/jobs/${job.id}/compat.mp4`;
   v.addEventListener("loadedmetadata", playerCompatTrack, { once: true });
   v.play().catch(() => {});
@@ -1467,8 +1467,8 @@ function playerSetTrack(n) {
   player.external = !nativa || nativa.n !== player.n;
   v.muted = player.external;
   $("#videonote").textContent = player.external
-    ? L("Audio pasado al vuelo a AAC estéreo para que el navegador lo pueda reproducir (el fichero no cambia).",
-        "Audio converted on the fly to stereo AAC so the browser can play it (the file is untouched).")
+    ? L("Audio convertido al vuelo a AAC estéreo solo para esta vista previa: no suena con la calidad del fichero final, que conserva su audio original.",
+        "Audio converted on the fly to stereo AAC just for this preview: it does not sound like the final file, which keeps its original audio.")
     : "";
   if (player.external) playerStartAudio();
   else playerStopAudio();
