@@ -2,6 +2,8 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
 const state = {
+  jobDetails: new Set(),     // tarjetas de la cola con «Detalles» abiertos
+  jobMenu: null,             // tarjeta con el menú «⋯» abierto
   path: "",
   codecs: new Set(),
   q: "",
@@ -334,12 +336,26 @@ function renderChips(d) {
       <span class="dot" style="background:${dotColor(s.codec)}"></span>
       ${esc(codecLabel(s.codec, d.labels))} <b>${s.count}</b> <small>${fmtSize(s.size)}</small></div>`;
   }
+  // «Ficheros de subcarpetas» junto a los demás filtros de la biblioteca (antes
+  // iba escondido en la cabecera)
+  html += `<label class="chipfilter chiprec" title="${esc(L(
+    "Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.",
+    "Also shows the files inside subfolders, not just this folder's. The folders are still there to open."))}">
+      <input type="checkbox" id="recursive"${state.recursive ? " checked" : ""}>
+      ${L("Ficheros de subcarpetas", "Files in subfolders")}</label>`;
   html += `<label class="chipfilter" title="${esc(L(
     "Oculta los ficheros que ya tienen una conversión terminada cuyo original todavía no se ha sustituido.",
     "Hides files that already have a finished conversion whose original has not been replaced yet."))}">
       <input type="checkbox" id="hideconvlib"${state.hideConvertedLib ? " checked" : ""}>
       ${L("Ocultar convertidos sin sustituir", "Hide converted, not replaced")}</label>`;
   el.innerHTML = html;
+  const rb = el.querySelector("#recursive");
+  if (rb) rb.addEventListener("change", () => {
+    state.recursive = rb.checked;
+    state.offset = 0;
+    window.scrollTo({ top: 0 });
+    load();
+  });
   const hc = el.querySelector("#hideconvlib");
   if (hc) hc.addEventListener("change", () => {
     state.hideConvertedLib = hc.checked;
@@ -442,23 +458,7 @@ function renderRows(d, append) {
       if (prev && prev.classList.contains("detail")) { prev.remove(); return; }
       const f = state.data.files.find((x) => x.path === tr.dataset.idx);
       if (!f) return;
-      const extra = `codec: <code>${esc(f.vcodec_raw || "—")}</code>${f.vprofile ? " · perfil <code>" + esc(f.vprofile) + "</code>" : ""}` +
-        (f.pix_fmt ? ` · pix_fmt <code>${esc(f.pix_fmt)}</code>` : "") +
-        (f.fps ? ` · ${f.fps} fps` : "") +
-        (f.bitrate ? ` · ${Math.round(f.bitrate / 1000)} kb/s` : "") +
-        (f.duration ? ` · ${Math.floor(f.duration / 60)} min` : "") +
-        ` · audio x${f.acount}`;
-      const audio = (f.audios && f.audios.length)
-        ? libTracksHtml(f.audios, "audio")
-        : (f.acodecs.length ? f.acodecs.map(a => `<span class="tag">${esc(a)}</span>`).join(" ") : "—");
-      const subs = libTracksHtml(f.subs, "sub");
-      tr.insertAdjacentHTML("afterend",
-        `<tr class="detail"><td colspan="9">
-          <div><code>${esc(f.rel)}</code></div>
-          <div style="margin-top:4px">${extra}</div>
-          <div style="margin-top:5px"><span class="dim">${L("Audio", "Audio")}:</span> ${audio}</div>
-          <div style="margin-top:3px"><span class="dim">${L("Subtítulos", "Subtitles")}:</span> ${subs}</div>
-        </td></tr>`);
+      libDetail(tr, f);
     });
   });
 
@@ -467,6 +467,48 @@ function renderRows(d, append) {
   $("#more").hidden = shown >= d.total;
   syncSelectAll();
   renderSelbar();      // al cambiar de carpeta o filtro, lo marcado puede no estar ya a la vista
+}
+
+// Detalle desplegable de un fichero. Si la caché no tiene sus pistas (fila
+// escaneada antes de guardarlas), se leen ahora: si no, salía «—» en
+// subtítulos aunque el fichero los tuviera.
+function libDetail(tr, f) {
+  const extra = `codec: <code>${esc(f.vcodec_raw || "—")}</code>${f.vprofile ? " · perfil <code>" + esc(f.vprofile) + "</code>" : ""}` +
+    (f.pix_fmt ? ` · pix_fmt <code>${esc(f.pix_fmt)}</code>` : "") +
+    (f.fps ? ` · ${f.fps} fps` : "") +
+    (f.bitrate ? ` · ${Math.round(f.bitrate / 1000)} kb/s` : "") +
+    (f.duration ? ` · ${Math.floor(f.duration / 60)} min` : "") +
+    ` · audio x${f.acount}`;
+  const audio = (f.audios && f.audios.length)
+    ? libTracksHtml(f.audios, "audio")
+    : (f.acodecs.length ? f.acodecs.map(a => `<span class="tag">${esc(a)}</span>`).join(" ") : "—");
+  const leyendo = f.tracks_ok === false
+    ? `<span class="dim">${L("leyendo pistas…", "reading tracks…")}</span>` : null;
+  const subs = leyendo || libTracksHtml(f.subs, "sub");
+  const old = tr.nextElementSibling;
+  if (old && old.classList.contains("detail")) old.remove();
+  tr.insertAdjacentHTML("afterend",
+    `<tr class="detail"><td colspan="9">
+      <div><code>${esc(f.rel)}</code></div>
+      <div style="margin-top:4px">${extra}</div>
+      <div style="margin-top:5px"><span class="dim">${L("Audio", "Audio")}:</span> ${leyendo || audio}</div>
+      <div style="margin-top:3px"><span class="dim">${L("Subtítulos", "Subtitles")}:</span> ${subs}</div>
+    </td></tr>`);
+  if (f.tracks_ok !== false || f._reading) return;
+  f._reading = true;
+  fetch("/api/files/tracks", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: f.path }),
+  }).then(async (r) => {
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) Object.assign(f, d, { tracks_ok: true });
+    else Object.assign(f, { tracks_ok: true });     // sin datos: se enseña lo que haya
+    if (!r.ok) toast(d.detail || L("No se pudieron leer las pistas", "Could not read the tracks"), "bad");
+  }).catch(() => { f.tracks_ok = true; }).finally(() => {
+    f._reading = false;
+    const det = tr.nextElementSibling;
+    if (tr.isConnected && det && det.classList.contains("detail")) libDetail(tr, f);
+  });
 }
 
 function renderFooter(d) {
@@ -481,7 +523,6 @@ function renderFooter(d) {
   $("#lastscan").textContent = d.last_scan
     ? L("Último escaneo: ", "Last scan: ") + fmtDate(d.last_scan)
     : L("Sin escaneo todavía", "Not scanned yet");
-  $("#export").href = "/api/export?" + params({ offset: 0, limit: 0 });
   $$("#table thead th").forEach((th) => {
     const on = th.dataset.sort === state.sort;
     th.classList.toggle("sorted", on);
@@ -705,6 +746,7 @@ async function tracksPreviewRun(paths) {
       if (d.machine_problem) return d;   // la máquina no puede con el perfil: ni seguir
       res.items.push(...(d.items || []));
       res.unchecked += d.unchecked || 0;
+      if (d.track_options) res.track_options = d.track_options;
     } catch (e) {
       if (i === 0) return null;          // sin comprobación: se encola como antes
       res.unchecked += paths.length - i;
@@ -714,87 +756,540 @@ async function tracksPreviewRun(paths) {
   return res;
 }
 
-function previewGroups(items) {
-  const map = new Map();
-  items.forEach((i) => {
-    const k = i.key || JSON.stringify([i.audio_out, i.subs_out, i.warnings]);
-    if (!map.has(k)) map.set(k, { sample: i, names: [] });
-    map.get(k).names.push(i.name);
-  });
-  const sinAudio = (g) => g.sample.audio_in > 0 && !(g.sample.audio_out || []).length;
-  const aviso = (g) => (g.sample.warnings || []).length > 0;
-  // primero lo grave (sin audio), luego lo que más ficheros tiene
-  return [...map.values()].sort((x, y) =>
-    (sinAudio(y) - sinAudio(x)) || (y.names.length - x.names.length))
-    .map((g) => ({ ...g, noAudio: sinAudio(g), warn: aviso(g) }));
+/* ---------------- selector de pistas ---------------- */
+// Antes de encolar (y en los trabajos en cola) se eligen las pistas de cada
+// fichero y cómo sale cada audio, como en la pestaña de audio de HandBrake.
+// Lo marcado de partida es lo que haría el perfil; si no se toca nada, manda
+// el perfil (no se guarda selección). Ficheros con las mismas pistas van en
+// un mismo grupo y se deciden juntos.
+const COPYABLE = { aac: "aac", ac3: "ac3", eac3: "eac3", dts: "dts", truehd: "truehd",
+                   mp3: "mp3", mp2: "mp2", flac: "flac", opus: "opus" };
+const ENC_NAME = { opus: "Opus", av_aac: "AAC", eac3: "E-AC3", ac3: "AC3", flac24: "FLAC",
+                   mp3: "MP3", vorbis: "Vorbis" };
+const MIX_CH = { mono: 1, stereo: 2, dpl2: 2, "5point1": 6, "6point1": 7, "7point1": 8 };
+const ENC_MAX_CH = { ac3: 6, av_aac: 6, mp3: 2 };
+const BR_STEPS = [64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 1024, 1536];
+
+function mixName(m) {
+  return { mono: "mono", stereo: L("estéreo", "stereo"), dpl2: "Dolby PL II", "5point1": "5.1",
+           "6point1": "6.1", "7point1": "7.1" }[m] || m;
 }
 
-function tracksPreviewText(pv, total) {
-  const how = (h) => h === "quemado" ? L("quemado", "burned in")
-    : h.startsWith("copia ") ? L(h, h.replace("copia", "copy")) : h;
-  // sin el códec de entrada: los del grupo pueden traer otro y salir igual
-  const pista = (t) => `${t.lang}${t.channels && t.channels !== 2 ? ` ${t.channels}ch` : ""} → ${how(t.how)}`;
-  const nf = (n) => L(`${n} fichero${n === 1 ? "" : "s"}`, `${n} file${n === 1 ? "" : "s"}`);
-  const ejemplos = (names, max = 3) => {
-    const v = names.slice(0, max).join(", ");
-    return names.length > max ? v + L(` y ${names.length - max} más`, ` and ${names.length - max} more`) : v;
-  };
-  const describe = (g) => {
-    const i = g.sample, a = i.audio_out || [], sb = i.subs_out || [];
-    const l = [];
-    l.push(`   ${L("Audio", "Audio")}: ${a.length ? a.map(pista).join(", ") : L("NINGUNO", "NONE")}`);
-    l.push(`   ${L("Subtítulos", "Subtitles")}: ${sb.length
-      ? sb.map((t) => t.how === "quemado" ? `${t.lang} (${how(t.how)})` : t.lang).join(", ")
-      : L("ninguno", "none")}`);
-    (i.warnings || []).forEach((w) => l.push(`   ⚠ ${w}`));
-    return l;
-  };
+function copyTarget(t) {
+  if (t.codec === "dts" && /HD|MA|X/i.test(t.profile || "")) return "dtshd";
+  return COPYABLE[t.codec] || null;
+}
 
-  const items = pv.items || [];
-  const groups = previewGroups(items);
-  const partes = [];
-  const sinAudio = groups.filter((g) => g.noAudio).reduce((n, g) => n + g.names.length, 0);
-  if (sinAudio) {
-    partes.push(L(`⚠ ATENCIÓN: ${sinAudio === 1 ? "1 fichero se quedará" : `${sinAudio} ficheros se quedarán`} SIN AUDIO con este perfil.`,
-                  `⚠ WARNING: ${sinAudio === 1 ? "1 file will have" : `${sinAudio} files will have`} NO AUDIO with this profile.`));
-  }
+function codecName(t) {
+  const c = copyTarget(t);
+  return c === "dtshd" ? "DTS-HD" : String(t.codec || "?").toUpperCase();
+}
 
-  if (groups.length === 1) {
-    const g = groups[0];
-    partes.push((items.length === 1
-      ? L(`Salida prevista (${g.names[0]}):`, `Expected output (${g.names[0]}):`)
-      : L(`Los ${items.length} ficheros salen igual:`, `All ${items.length} files come out the same:`))
-      + "\n" + describe(g).join("\n"));
-  } else {
-    // «lo general»: el grupo más numeroso sin avisos; los demás, como distintos
-    const general = groups.filter((g) => !g.warn).sort((x, y) => y.names.length - x.names.length)[0];
-    if (general) {
-      partes.push(L(`Lo general — ${nf(general.names.length)} de ${items.length}:`,
-                    `Most files — ${nf(general.names.length)} of ${items.length}:`)
-        + "\n" + describe(general).join("\n"));
-    }
-    const resto = groups.filter((g) => g !== general);
-    const MAX = 6;
-    if (resto.length) partes.push(L("Salen distinto:", "Come out differently:"));
-    resto.slice(0, MAX).forEach((g) => {
-      partes.push([`▸ ${nf(g.names.length)}: ${ejemplos(g.names)}`, ...describe(g)].join("\n"));
+function canCopy(t, opts) {
+  const c = copyTarget(t);
+  return !!c && !(opts.no_copy_mp4 || []).includes(c);
+}
+
+function isCommentary(t) {
+  return !!t.comment || /coment|commentar|kommentar/i.test(t.title || "");
+}
+
+function defaultMix(enc, ch) {
+  const c = Math.min(Number(ch) || 2, ENC_MAX_CH[enc] || 8);
+  return c >= 8 ? "7point1" : c >= 6 ? "5point1" : c === 1 ? "mono" : "stereo";
+}
+
+function defaultBr(opts, enc, mix) {
+  return ((opts.bitrates || {})[enc] || {})[mix] || null;
+}
+
+function mixChoices(enc, srcCh) {
+  const tope = Math.min(Math.max(2, Number(srcCh) || 2), ENC_MAX_CH[enc] || 8);
+  return Object.keys(MIX_CH).filter((m) => MIX_CH[m] <= tope);
+}
+
+// lo que haría el perfil, en formato selección
+function selFromPlan(item, opts) {
+  const audio = (item.audio_out || []).filter((a) => a.n).map((a, i) => {
+    const t = (item.audio_src || [])[a.n - 1] || {};
+    const enc = a.enc === "copy" ? "copy" : ((opts.encoders || []).includes(a.enc) ? a.enc : "av_aac");
+    const mix = enc === "copy" ? "none" : (MIX_CH[a.mix] ? a.mix : defaultMix(enc, t.channels));
+    const br = enc === "copy" || enc === "flac24" ? null : (a.br || defaultBr(opts, enc, mix));
+    return { n: a.n, enc, mix, br, main: i === 0 };
+  });
+  const subs = (item.subs_out || []).filter((x) => x.n)
+    .map((x) => ({ n: x.n, burn: x.how === "quemado", forced: false, default: false }));
+  return { audio, subs };
+}
+
+// una selección guardada (la del servidor) al formato del panel
+function selFromSaved(sel) {
+  return {
+    audio: (sel.audio || []).map((a, i) => ({ ...a, main: i === 0 })),
+    subs: (sel.subs || []).map((x) => ({ ...x })),
+  };
+}
+
+// lo que se manda: la principal primero, sin campos del panel
+function selFinal(sel) {
+  const a = sel.audio.slice();
+  const i = a.findIndex((x) => x.main);
+  if (i > 0) a.unshift(a.splice(i, 1)[0]);
+  return {
+    audio: a.map(({ n, enc, br, mix }) => ({ n, enc, br: br || null, mix })),
+    subs: sel.subs.slice().sort((x, y) => x.n - y.n)
+      .map(({ n, burn, forced, default: d }) => ({ n, burn: !!burn, forced: !!forced, default: !!d })),
+  };
+}
+
+function selSame(x, y) {
+  return JSON.stringify(selFinal(x)) === JSON.stringify(selFinal(y));
+}
+
+// El título de la pista no separa grupos («Castellano» y «Español» son lo
+// mismo); solo cuenta si la pista es un comentario.
+function srcSignature(item) {
+  return JSON.stringify([
+    (item.audio_src || []).map((t) => [t.lang, t.codec, t.channels, t.profile || "", isCommentary(t)]),
+    (item.subs_src || []).map((t) => [t.lang, t.codec, !!t.forced]),
+    item.key || ""]);
+}
+
+function selSummary(g) {
+  const src = g.sample.audio_src || [];
+  const ss = g.sample.subs_src || [];
+  const a = selFinal(g.sel).audio.map((x, i) => {
+    const t = src[x.n - 1] || {};
+    const sale = x.enc === "copy" ? L("copia", "copy") : `${ENC_NAME[x.enc] || x.enc} ${mixName(x.mix)}${x.br ? " " + x.br : ""}`;
+    return `${i === 0 ? "★ " : ""}${esc(langName(t.lang))} ${esc(codecName(t))} → ${esc(sale)}`;
+  });
+  const s = selFinal(g.sel).subs.map((x) => {
+    const t = ss[x.n - 1] || {};
+    const extra = x.burn ? L(" (quemado)", " (burned)") : x.forced ? L(" (solo forzados)", " (forced only)") : "";
+    return esc(langName(t.lang) + extra);
+  });
+  return `${L("Audio", "Audio")}: <b>${a.join(", ") || L("NINGUNO", "NONE")}</b> · `
+    + `${L("Subtítulos", "Subtitles")}: <b>${s.join(", ") || L("ninguno", "none")}</b>`;
+}
+
+function trackGroupHtml(g, gi, opts) {
+  const it = g.sample;
+  const src = it.audio_src || [];
+  const ss = it.subs_src || [];
+  const manual = !selSame(g.sel, g.plan);
+  const nombres = g.names.slice(0, 3).join(", ") + (g.names.length > 3 ? L(` y ${g.names.length - 3} más`, ` and ${g.names.length - 3} more`) : "");
+  const cab = g.names.length > 1
+    ? L(`${g.names.length} ficheros con las mismas pistas`, `${g.names.length} files with the same tracks`) + ` <span class="dim small">(${esc(nombres)})</span>`
+    : esc(nombres);
+  const audioRows = src.map((t) => {
+    const outs = g.sel.audio.map((a, i) => ({ a, i })).filter((o) => o.a.n === t.n);
+    const on = outs.length > 0;
+    const info = [codecName(t), channelsName(t.channels), t.br ? `${t.br} kbps` : ""].filter(Boolean).join(" · ");
+    const outsHtml = outs.map(({ a, i }) => {
+      const encOpts = [canCopy(t, opts) ? `<option value="copy"${a.enc === "copy" ? " selected" : ""}>${L("Copiar", "Copy")} (${esc(codecName(t))})</option>` : ""]
+        .concat((opts.encoders || []).filter((e) => e !== "copy").map((e) =>
+          `<option value="${e}"${a.enc === e ? " selected" : ""}>${ENC_NAME[e] || e}</option>`)).join("");
+      const mixes = a.enc === "copy" ? "" : `<select data-tact="mix" data-g="${gi}" data-i="${i}" title="${esc(L("Canales de salida", "Output channels"))}">${
+        mixChoices(a.enc, t.channels).map((m) => `<option value="${m}"${a.mix === m ? " selected" : ""}>${mixName(m)}</option>`).join("")}</select>`;
+      const brs = (a.enc === "copy" || a.enc === "flac24") ? "" : `<select data-tact="br" data-g="${gi}" data-i="${i}" title="${esc(L("Bitrate", "Bitrate"))}">${
+        [...new Set(BR_STEPS.concat(a.br ? [a.br] : []))].sort((x, y) => x - y)
+          .map((b) => `<option value="${b}"${Number(a.br) === b ? " selected" : ""}>${b} kbps</option>`).join("")}</select>`;
+      return `<div class="tout">
+        <button class="tmain${a.main ? " on" : ""}" data-tact="main" data-g="${gi}" data-i="${i}" title="${esc(L("Pista principal: la que suena al reproducir", "Main track: the one that plays by default"))}">★</button>
+        <select data-tact="enc" data-g="${gi}" data-i="${i}">${encOpts}</select>${mixes}${brs}
+        ${outs.length > 1 ? `<button class="tdel" data-tact="del" data-g="${gi}" data-i="${i}" title="${esc(L("Quitar esta versión", "Remove this version"))}">✕</button>` : ""}
+      </div>`;
+    }).join("");
+    return `<div class="trow${on ? "" : " off"}">
+      <input type="checkbox" data-tact="asrc" data-g="${gi}" data-n="${t.n}"${on ? " checked" : ""}>
+      <div class="tsrc">#${t.n} · <b>${esc(langName(t.lang))}</b> · ${esc(info)}${t.default ? ` <small>${L("por defecto en el original", "default in the original")}</small>` : ""}
+        ${t.title ? `<small class="ttitle">«${esc(t.title)}»</small>` : ""}${isCommentary(t) ? `<small>💬 ${L("comentario", "commentary")}</small>` : ""}</div>
+      <div class="touts">${on ? outsHtml + `<button class="tadd" data-tact="add" data-g="${gi}" data-n="${t.n}">+ ${L("otra versión de esta pista", "another version of this track")}</button>` : `<span class="dim small">${L("no sale", "dropped")}</span>`}</div>
+    </div>`;
+  }).join("") || `<div class="dim small">${L("El fichero no tiene audio.", "The file has no audio.")}</div>`;
+  // «solo los forzados» filtra frase a frase: solo existe en subtítulos de imagen
+  const esImagen = (t) => (opts.bitmap_subs || []).includes(t.codec);
+  const imagenMp4 = (t) => (opts.format || "").endsWith("mp4") && esImagen(t);
+  const subRows = ss.map((t) => {
+    const x = g.sel.subs.find((y) => y.n === t.n);
+    const modo = !x ? "" : x.burn ? "burn" : x.forced ? "forced" : "copy";
+    const soloQuemar = imagenMp4(t);
+    return `<div class="trow${x ? "" : " off"}">
+      <input type="checkbox" data-tact="ssrc" data-g="${gi}" data-n="${t.n}"${x ? " checked" : ""}>
+      <div class="tsrc">#${t.n} · <b>${esc(langName(t.lang))}</b> · ${esc(String(t.codec || "?").replace("hdmv_pgs_subtitle", "PGS").replace("subrip", "SRT").toUpperCase())}${t.forced ? ` · ${L("forzados", "forced")}` : ""}
+        ${t.title ? `<small class="ttitle">«${esc(t.title)}»</small>` : ""}</div>
+      <div class="touts">${x ? `<div class="tout">
+        <select data-tact="smode" data-g="${gi}" data-n="${t.n}">
+          ${soloQuemar ? "" : `<option value="copy"${modo === "copy" ? " selected" : ""}>${L("Copiar", "Copy")}</option>`}
+          ${esImagen(t) && !soloQuemar ? `<option value="forced"${modo === "forced" ? " selected" : ""}>${L("Solo los forzados", "Forced only")}</option>` : ""}
+          <option value="burn"${modo === "burn" ? " selected" : ""}>${L("Quemar en la imagen", "Burn into the picture")}</option>
+        </select>
+        ${x.burn ? "" : `<label class="small"><input type="checkbox" data-tact="sdef" data-g="${gi}" data-n="${t.n}"${x.default ? " checked" : ""}> ${L("activados al reproducir", "on by default")}</label>`}
+      </div>` : `<span class="dim small">${soloQuemar ? L("MP4 no admite subtítulos de imagen: solo quemados", "MP4 cannot hold image subtitles: burn only") : L("no sale", "dropped")}</span>`}</div>
+    </div>`;
+  }).join("") || `<div class="dim small">${L("El fichero no tiene subtítulos.", "The file has no subtitles.")}</div>`;
+  const avisos = [];
+  if (g.note) avisos.push(g.note);
+  if (src.length && !g.sel.audio.length) avisos.push(L("La salida NO tendrá audio.", "The output will have NO audio."));
+  if (!manual) (it.warnings || []).forEach((w) => avisos.push(w));
+  return `<details class="tgroup${manual ? " manual" : ""}" data-g="${gi}"${g.open ? " open" : ""}>
+    <summary><span class="tgname">${cab}${manual ? `<span class="tagsel">${L("elegido a mano", "picked by hand")}</span>` : ""}</span>
+      <span class="tgsum">${selSummary(g)}</span></summary>
+    <div class="tsec"><h4>${L("Audio", "Audio")}</h4>${audioRows}</div>
+    <div class="tsec"><h4>${L("Subtítulos", "Subtitles")}</h4>${subRows}</div>
+    ${avisos.map((w) => `<div class="twarn">⚠ ${esc(w)}</div>`).join("")}
+    ${manual ? `<div class="tsec"><button class="btn tiny ghost" data-tact="reset" data-g="${gi}">${L("Volver a lo del perfil", "Back to the profile's choice")}</button></div>` : ""}
+  </details>`;
+}
+
+const tracksUI = { groups: [], opts: {}, done: null, onOk: null, rules: null };
+
+// ¿Copiaría el perfil esta pista? (su AudioCopyMask; vacía = todo lo copiable)
+function profileCopies(t, opts) {
+  if (!opts.profile_copies || !canCopy(t, opts)) return false;
+  const mask = opts.copy_mask || [];
+  if (!mask.length) return true;
+  const c = copyTarget(t);
+  return mask.includes(c) || (c === "dtshd" && mask.includes("dts")) || (c === "dts" && mask.includes("dtshd"));
+}
+
+function rulesDefault() {
+  return { alang: [], main: "", noComment: true, reenc: "", mix: "src", slang: [], sforced: false };
+}
+
+// Aplica las reglas «para todos» a un grupo, partiendo de lo del perfil.
+// Devuelve la selección y una nota si hubo que improvisar.
+function applyRules(g, r, opts) {
+  const src = g.sample.audio_src || [];
+  const ss = g.sample.subs_src || [];
+  const plan = JSON.parse(JSON.stringify(g.plan));
+  let nota = "";
+  const salida = (t) => {
+    const copia = profileCopies(t, opts);
+    const enc = copia ? "copy" : ((opts.encoders || []).includes("opus") ? "opus" : "av_aac");
+    const mix = copia ? "none" : defaultMix(enc, t.channels);
+    return { n: t.n, enc, mix, br: copia ? null : defaultBr(opts, enc, mix), main: false };
+  };
+  let audio = plan.audio;
+  if (r.alang.length) {
+    audio = [];
+    r.alang.forEach((lang) => {
+      const delPerfil = plan.audio.filter((a) => (src[a.n - 1] || {}).lang === lang);
+      if (delPerfil.length) { audio.push(...delPerfil); return; }
+      const t = src.find((x) => x.lang === lang && !(r.noComment && isCommentary(x)));
+      if (t) audio.push(salida(t));
     });
-    if (resto.length > MAX) {
-      const quedan = resto.slice(MAX);
-      const n = quedan.reduce((acc, g) => acc + g.names.length, 0);
-      partes.push(L(`(y ${quedan.length} combinaciones más, ${nf(n)})`,
-                    `(and ${quedan.length} more combinations, ${nf(n)})`));
+  }
+  if (r.noComment) {
+    const sin = audio.filter((a) => !isCommentary(src[a.n - 1] || {}));
+    if (sin.length || !audio.length) audio = sin;
+  }
+  if (!audio.length && src.length) {
+    const t = src.find((x) => !isCommentary(x)) || src[0];
+    audio = [salida(t)];
+    nota = L(`No tiene audio en ${r.alang.map(langName).join(", ")}: se deja la primera pista (${langName(t.lang)}).`,
+             `No audio in ${r.alang.map(langName).join(", ")}: keeping the first track (${langName(t.lang)}).`);
+  }
+  if (r.reenc) {
+    audio.forEach((a) => {
+      if (a.enc === "copy") return;
+      const t = src[a.n - 1] || {};
+      a.enc = r.reenc;
+      const opciones = mixChoices(a.enc, t.channels);
+      a.mix = r.mix !== "src" && opciones.includes(r.mix) ? r.mix : defaultMix(a.enc, t.channels);
+      a.br = a.enc === "flac24" ? null : defaultBr(opts, a.enc, a.mix);
+    });
+  }
+  audio.forEach((a) => { a.main = false; });
+  const principal = (r.main && audio.find((a) => (src[a.n - 1] || {}).lang === r.main)) || audio[0];
+  if (principal) principal.main = true;
+
+  const mp4 = (opts.format || "").endsWith("mp4");
+  const imagen = (t) => mp4 && (opts.bitmap_subs || []).includes(t.codec);
+  let subs = plan.subs;
+  if (r.slang.length) {
+    subs = [];
+    r.slang.forEach((lang) => {
+      ss.filter((t) => t.lang === lang).forEach((t) => {
+        const delPerfil = plan.subs.find((x) => x.n === t.n);
+        if (delPerfil) subs.push(delPerfil);
+        else if (!imagen(t)) subs.push({ n: t.n, burn: false, forced: false, default: false });
+      });
+    });
+  }
+  if (r.sforced) {
+    // solo los forzados, por idioma: la pista marcada como forzada si la hay;
+    // si no, una de imagen (PGS/VobSub) con el filtro de HandBrake, que va
+    // frase a frase. En texto (SRT, ASS) no hay frases forzadas: ese idioma
+    // se queda sin subtítulos (si no, saldría una pista vacía)
+    const idiomas = [...new Set(subs.map((x) => (ss[x.n - 1] || {}).lang))];
+    const sinForzados = [];
+    subs = idiomas.map((lang) => {
+      const deEse = subs.filter((x) => (ss[x.n - 1] || {}).lang === lang);
+      const marcada = deEse.find((x) => (ss[x.n - 1] || {}).forced);
+      if (marcada) return { ...marcada, forced: false };
+      const imagen = deEse.find((x) => (opts.bitmap_subs || []).includes((ss[x.n - 1] || {}).codec));
+      if (imagen) return { ...imagen, forced: !imagen.burn };
+      sinForzados.push(langName(lang));
+      return null;
+    }).filter(Boolean);
+    if (sinForzados.length) {
+      nota = (nota ? nota + " " : "") + L(`Sin subtítulos forzados en ${sinForzados.join(", ")}: se quitan.`,
+                                          `No forced subtitles in ${sinForzados.join(", ")}: dropped.`);
     }
   }
-  if (pv.unchecked) {
-    partes.push(L(`(${nf(pv.unchecked)} sin comprobar: falló la lectura)`,
-                  `(${nf(pv.unchecked)} not checked: reading failed)`));
+  return { sel: { audio, subs }, nota };
+}
+
+function langsIn(groups, campo) {
+  const cuenta = new Map();
+  groups.forEach((g) => {
+    const vistos = new Set((g.sample[campo] || []).map((t) => t.lang));
+    vistos.forEach((l) => cuenta.set(l, (cuenta.get(l) || 0) + g.names.length));
+  });
+  return [...cuenta.entries()].sort((x, y) => y[1] - x[1]);
+}
+
+function rulesBarHtml() {
+  const gs = tracksUI.groups;
+  if (gs.length < 2) return "";
+  const r = tracksUI.rules || rulesDefault();
+  const total = gs.reduce((n, g) => n + g.names.length, 0);
+  const chips = (lista, campo) => lista.map(([l, n]) =>
+    `<label class="rchip${r[campo].includes(l) ? " on" : ""}"><input type="checkbox" data-rule="${campo}" value="${esc(l)}"${r[campo].includes(l) ? " checked" : ""}>${esc(langName(l))} <small>${n === total ? L("todos", "all") : n}</small></label>`).join("");
+  const alangs = langsIn(gs, "audio_src");
+  const slangs = langsIn(gs, "subs_src");
+  const encs = (tracksUI.opts.encoders || []).filter((e) => e !== "copy");
+  const manuales = gs.filter((g) => !selSame(g.sel, g.plan)).length;
+  return `<div class="rulesbar">
+    <div class="rhead"><b>${L("Para todos", "For all")}</b>
+      <span class="dim small">${L(`${gs.length} grupos · ${total} ficheros`, `${gs.length} groups · ${total} files`)}${manuales ? L(` · ${manuales} elegidos a mano`, ` · ${manuales} picked by hand`) : ""}</span>
+      <span class="rtools"><button class="tadd" data-rule-act="open">${L("Desplegar todos", "Expand all")}</button> · <button class="tadd" data-rule-act="close">${L("Plegar todos", "Collapse all")}</button></span></div>
+    <div class="rline"><span class="rlab">${L("Audio en", "Audio in")}</span>${chips(alangs, "alang")}
+      <span class="dim small">${r.alang.length ? "" : L("(sin marcar: los del perfil)", "(none ticked: the profile's)")}</span></div>
+    <div class="rline"><span class="rlab">${L("Principal", "Main")}</span>
+      <select data-rule="main"><option value="">${L("la primera del fichero", "the file's first")}</option>${alangs.map(([l]) => `<option value="${esc(l)}"${r.main === l ? " selected" : ""}>${esc(langName(l))}</option>`).join("")}</select>
+      <label class="small"><input type="checkbox" data-rule="noComment"${r.noComment ? " checked" : ""}> ${L("quitar comentarios", "drop commentary")}</label></div>
+    <div class="rline"><span class="rlab">${L("Lo que no se copia", "What isn't copied")}</span>
+      <select data-rule="reenc"><option value="">${L("como el perfil", "as the profile")}</option>${encs.map((e) => `<option value="${e}"${r.reenc === e ? " selected" : ""}>${ENC_NAME[e] || e}</option>`).join("")}</select>
+      ${r.reenc ? `<select data-rule="mix"><option value="src"${r.mix === "src" ? " selected" : ""}>${L("canales del original", "original channels")}</option>${["7point1", "5point1", "stereo"].map((m) => `<option value="${m}"${r.mix === m ? " selected" : ""}>${mixName(m)}</option>`).join("")}</select>
+      <span class="dim small">${L("bitrate según códec y canales", "bitrate by codec and channels")}</span>` : ""}</div>
+    <div class="rline"><span class="rlab">${L("Subtítulos en", "Subtitles in")}</span>${chips(slangs, "slang") || `<span class="dim small">${L("ninguno tiene", "none have any")}</span>`}
+      <label class="small"><input type="checkbox" data-rule="sforced"${r.sforced ? " checked" : ""}> ${L("solo los forzados", "forced only")}</label></div>
+    <div class="rline"><button class="btn tiny" data-rule-act="apply">${L("Aplicar a todos los grupos", "Apply to every group")}</button>
+      <button class="btn tiny ghost" data-rule-act="reset">${L("Todos como el perfil", "All as the profile")}</button>
+      <span class="dim small">${L("Luego puedes retocar cualquier grupo.", "You can still tweak any group afterwards.")}</span></div>
+  </div>`;
+}
+
+function renderTracksPanel() {
+  $("#tracksbody").innerHTML = rulesBarHtml()
+    + tracksUI.groups.map((g, gi) => trackGroupHtml(g, gi, tracksUI.opts)).join("");
+}
+
+function rulesInput(el) {
+  const r = tracksUI.rules || (tracksUI.rules = rulesDefault());
+  const k = el.dataset.rule;
+  if (k === "alang" || k === "slang") {
+    r[k] = el.checked ? [...new Set(r[k].concat(el.value))] : r[k].filter((x) => x !== el.value);
+  } else if (k === "noComment" || k === "sforced") r[k] = el.checked;
+  else r[k] = el.value;
+  renderTracksPanel();
+}
+
+function rulesAction(act) {
+  const gs = tracksUI.groups;
+  if (act === "open" || act === "close") gs.forEach((g) => { g.open = act === "open"; });
+  else if (act === "reset") gs.forEach((g) => { g.sel = JSON.parse(JSON.stringify(g.plan)); g.note = ""; });
+  else if (act === "apply") {
+    const r = tracksUI.rules || rulesDefault();
+    let notas = 0;
+    gs.forEach((g) => {
+      const res = applyRules(g, r, tracksUI.opts);
+      g.sel = res.sel;
+      g.note = res.nota;
+      if (res.nota) { notas += 1; g.open = true; }
+    });
+    toast(notas ? L(`Aplicado. ${notas} grupo(s) con aviso: están desplegados.`, `Applied. ${notas} group(s) with a notice are expanded.`)
+                : L("Aplicado a todos los grupos", "Applied to every group"), notas ? "" : "ok");
   }
-  const perfil = (state.presets.find((p) => p.full === state.preset) || {}).name || state.preset;
-  const maquina = state.worker === "local" ? localName("este servidor", "this server") : state.worker;
-  partes.push(L(`¿Encolar ${total} conversión${total === 1 ? "" : "es"} con el perfil «${perfil}» en ${maquina}?`,
-                `Queue ${total} job${total === 1 ? "" : "s"} with profile “${perfil}” on ${maquina}?`));
-  return partes.join("\n\n");
+  renderTracksPanel();
+}
+
+function tracksAction(el) {
+  const g = tracksUI.groups[Number(el.dataset.g)];
+  if (!g) return;
+  const opts = tracksUI.opts;
+  const src = g.sample.audio_src || [];
+  const act = el.dataset.tact;
+  const n = Number(el.dataset.n);
+  const i = Number(el.dataset.i);
+  const a = g.sel.audio[i];
+  const arreglaMain = () => {
+    if (g.sel.audio.length && !g.sel.audio.some((x) => x.main)) g.sel.audio[0].main = true;
+  };
+  const nueva = (t, preferCopy) => {
+    const enc = preferCopy && canCopy(t, opts) ? "copy"
+      : ((opts.encoders || []).includes("opus") ? "opus" : "av_aac");
+    const mix = enc === "copy" ? "none" : defaultMix(enc, t.channels);
+    return { n: t.n, enc, mix, br: enc === "copy" ? null : defaultBr(opts, enc, mix), main: false };
+  };
+  if (act === "asrc") {
+    if (el.checked) g.sel.audio.push(nueva(src[n - 1], true));
+    else g.sel.audio = g.sel.audio.filter((x) => x.n !== n);
+    arreglaMain();
+  } else if (act === "add") {
+    g.sel.audio.push({ ...nueva(src[n - 1], false), enc: "av_aac", mix: "stereo",
+                       br: defaultBr(opts, "av_aac", "stereo") });
+  } else if (act === "del" && a) {
+    g.sel.audio.splice(i, 1);
+    arreglaMain();
+  } else if (act === "main" && a) {
+    g.sel.audio.forEach((x) => { x.main = x === a; });
+  } else if (act === "enc" && a) {
+    const t = src[a.n - 1] || {};
+    a.enc = el.value;
+    if (a.enc === "copy") { a.mix = "none"; a.br = null; }
+    else {
+      if (!mixChoices(a.enc, t.channels).includes(a.mix)) a.mix = defaultMix(a.enc, t.channels);
+      a.br = a.enc === "flac24" ? null : defaultBr(opts, a.enc, a.mix);
+    }
+  } else if (act === "mix" && a) {
+    a.mix = el.value;
+    a.br = a.enc === "flac24" ? null : defaultBr(opts, a.enc, a.mix);
+  } else if (act === "br" && a) {
+    a.br = Number(el.value) || null;
+  } else if (act === "ssrc") {
+    const t = (g.sample.subs_src || [])[n - 1] || {};
+    const imagenMp4 = (opts.format || "").endsWith("mp4") && (opts.bitmap_subs || []).includes(t.codec);
+    if (el.checked) {
+      const otraQuemada = g.sel.subs.some((x) => x.burn);
+      if (imagenMp4 && otraQuemada) { el.checked = false; toast(L("Solo se puede quemar una pista", "Only one track can be burned in"), "bad"); return; }
+      g.sel.subs.push({ n, burn: imagenMp4, forced: false, default: false });
+    } else g.sel.subs = g.sel.subs.filter((x) => x.n !== n);
+  } else if (act === "smode") {
+    const x = g.sel.subs.find((y) => y.n === n);
+    if (!x) return;
+    if (el.value === "burn") g.sel.subs.forEach((y) => { if (y !== x && y.burn) { y.burn = false; } });
+    x.burn = el.value === "burn";
+    x.forced = el.value === "forced";
+    if (x.burn) x.default = false;
+    // una pista de imagen en MP4 que deja de quemarse no cabe: fuera
+    g.sel.subs = g.sel.subs.filter((y) => !(y.burn === false && (opts.format || "").endsWith("mp4")
+      && (opts.bitmap_subs || []).includes(((g.sample.subs_src || [])[y.n - 1] || {}).codec)));
+  } else if (act === "sdef") {
+    g.sel.subs.forEach((y) => { y.default = y.n === n ? el.checked : false; });
+  } else if (act === "reset") {
+    g.sel = JSON.parse(JSON.stringify(g.plan));
+  } else return;
+  g.note = "";
+  renderTracksPanel();
+}
+
+// Abre el panel. `groups`: [{names, sample, plan, sel, items}]. `onOk(groups)`
+// devuelve un error (texto) para seguir en el panel, o null para cerrarlo.
+function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk }) {
+  tracksUI.groups = groups;
+  tracksUI.opts = opts || {};
+  tracksUI.onOk = onOk;
+  tracksUI.rules = null;
+  if (groups.length === 1) groups[0].open = true;
+  $("#trackstitle").textContent = title;
+  $("#trackshelp").textContent = help || "";
+  $("#tracksnote").textContent = note || "";
+  $("#tracksok").textContent = okLabel;
+  $("#trackscancel").textContent = L("Cancelar", "Cancel");
+  renderTracksPanel();
+  $("#tracksmodal").hidden = false;
+  return new Promise((ok) => { tracksUI.done = ok; });
+}
+
+function closeTracksPanel(result) {
+  $("#tracksmodal").hidden = true;
+  const done = tracksUI.done;
+  tracksUI.done = null;
+  if (done) done(result);
+}
+
+$("#tracksbody").addEventListener("change", (e) => {
+  if (e.target.dataset && e.target.dataset.tact) tracksAction(e.target);
+  else if (e.target.dataset && e.target.dataset.rule) rulesInput(e.target);
+});
+$("#tracksbody").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-tact]");
+  if (b) { e.preventDefault(); tracksAction(b); return; }
+  const rb = e.target.closest("button[data-rule-act]");
+  if (rb) { e.preventDefault(); rulesAction(rb.dataset.ruleAct); }
+});
+$("#tracksbody").addEventListener("toggle", (e) => {
+  const d = e.target.closest && e.target.closest("details.tgroup");
+  if (d) { const g = tracksUI.groups[Number(d.dataset.g)]; if (g) g.open = d.open; }
+}, true);
+$("#tracksclose").addEventListener("click", () => closeTracksPanel(false));
+$("#trackscancel").addEventListener("click", () => closeTracksPanel(false));
+$("#tracksok").addEventListener("click", async () => {
+  const b = $("#tracksok");
+  if (b.disabled) return;
+  b.disabled = true;
+  try {
+    const err = tracksUI.onOk ? await tracksUI.onOk(tracksUI.groups) : null;
+    if (err) { toast(err, "bad", 8000); return; }
+    closeTracksPanel(true);
+  } finally {
+    b.disabled = false;
+  }
+});
+
+// grupos del panel a partir de la comprobación de antes de encolar
+function tracksGroupsFromPreview(items, opts) {
+  const map = new Map();
+  items.forEach((it) => {
+    const k = srcSignature(it);
+    if (!map.has(k)) map.set(k, { names: [], paths: [], sample: it });
+    map.get(k).names.push(it.name);
+    map.get(k).paths.push(it.path);
+  });
+  return [...map.values()].map((g) => {
+    g.plan = selFromPlan(g.sample, opts);
+    g.sel = JSON.parse(JSON.stringify(g.plan));
+    // los comentarios del director, desmarcados de partida (si queda algo)
+    const src = g.sample.audio_src || [];
+    const sinCom = g.sel.audio.filter((a) => !isCommentary(src[a.n - 1] || {}));
+    if (sinCom.length && sinCom.length < g.sel.audio.length) {
+      g.sel.audio = sinCom;
+      if (!g.sel.audio.some((x) => x.main)) g.sel.audio[0].main = true;
+    }
+    return g;
+  });
+}
+
+async function openJobTracks(id) {
+  const r = await fetch(`/api/jobs/${id}/tracks`);
+  const info = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(info.detail || L("No se pudieron leer las pistas", "Could not read the tracks"), "bad"); return; }
+  const job = state.jobs.find((x) => String(x.id) === String(id)) || {};
+  const opts = info.track_options || {};
+  const sample = { ...info.profile, name: job.name || "" };
+  const plan = selFromPlan(sample, opts);
+  const g = { names: [job.name || ""], paths: [job.path], sample, plan,
+              sel: info.sel ? selFromSaved(info.sel) : JSON.parse(JSON.stringify(plan)) };
+  await openTracksPanel({
+    title: L(`Pistas de «${job.name || ""}»`, `Tracks of “${job.name || ""}”`),
+    help: L("Lo marcado de partida es lo que haría el perfil. Se puede cambiar mientras el trabajo siga en cola.",
+            "What starts ticked is what the profile would do. You can change it while the job is still queued."),
+    okLabel: L("Guardar", "Save"),
+    groups: [g], opts,
+    onOk: async ([grupo]) => {
+      const sel = selSame(grupo.sel, grupo.plan) ? null : selFinal(grupo.sel);
+      const rr = await fetch(`/api/jobs/${id}/tracks`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sel }),
+      });
+      if (!rr.ok) { const d = await rr.json().catch(() => ({})); return d.detail || L("No se pudo guardar", "Could not save"); }
+      toast(sel ? L("Pistas guardadas", "Tracks saved") : L("Vuelve a las pistas del perfil", "Back to the profile's tracks"), "ok");
+      pollJobs();
+      return null;
+    },
+  });
 }
 
 $("#convert").addEventListener("click", async () => {
@@ -808,15 +1303,49 @@ $("#convert").addEventListener("click", async () => {
     const pv = await tracksPreview(paths);
     // la máquina elegida no tiene el codificador del perfil: ni se pregunta
     if (pv && pv.machine_problem) { toast(pv.machine_problem, "bad"); return; }
-    // si la comprobación falla (sin ffprobe, red…) se encola como antes
-    if (pv && (pv.items || []).length && !confirm(tracksPreviewText(pv, paths.length))) return;
-    const r = await fetch("/api/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
-    });
-    const d = await r.json();
-    if (!r.ok) { toast(d.detail || L("Error al encolar", "Could not enqueue"), "bad"); return; }
+    let d = null;
+    const encolar = async (tracks) => {
+      const r = await fetch("/api/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths, preset: state.preset, worker: state.worker, tracks }),
+      });
+      const res = await r.json().catch(() => ({}));
+      if (!r.ok) return res.detail || L("Error al encolar", "Could not enqueue");
+      d = res;
+      return null;
+    };
+    if (pv && (pv.items || []).length) {
+      // panel de pistas: lo del perfil marcado; lo que se cambie va con el trabajo
+      const opts = pv.track_options || {};
+      const grupos = tracksGroupsFromPreview(pv.items, opts);
+      const perfil = (state.presets.find((p) => p.full === state.preset) || {}).name || state.preset;
+      const maquina = state.worker === "local" ? localName("este servidor", "this server") : state.worker;
+      const total = paths.length;
+      const ok = await openTracksPanel({
+        title: L(`Convertir ${total} fichero${total === 1 ? "" : "s"} con «${perfil}» en ${maquina}`,
+                 `Convert ${total} file${total === 1 ? "" : "s"} with “${perfil}” on ${maquina}`),
+        help: L("Lo marcado es lo que haría el perfil (sin los comentarios del director). Abre un grupo para elegir pistas y cómo sale cada audio: solo se aplica a estas conversiones.",
+                "What is ticked is what the profile would do (minus director's commentary). Open a group to pick tracks and how each audio comes out: it only applies to these conversions."),
+        note: pv.unchecked ? L(`${pv.unchecked} sin comprobar: irán con el perfil`, `${pv.unchecked} not checked: they use the profile`) : "",
+        okLabel: L(`Encolar ${total}`, `Queue ${total}`),
+        groups: grupos, opts,
+        onOk: (gs) => {
+          const tracks = {};
+          gs.forEach((g) => {
+            if (selSame(g.sel, g.plan)) return;
+            const sel = selFinal(g.sel);
+            g.paths.forEach((p) => { tracks[p] = sel; });
+          });
+          return encolar(Object.keys(tracks).length ? tracks : null);
+        },
+      });
+      if (!ok) return;
+    } else {
+      // si la comprobación falla (sin ffprobe, red…) se encola como antes
+      const err = await encolar(null);
+      if (err) { toast(err, "bad"); return; }
+    }
     let msg = L(`${d.created} conversión(es) añadidas a la cola`, `${d.created} job(s) added to the queue`);
     const sk = d.skipped || [];
     const por = (motivo) => sk.filter((s) => s.reason === motivo).length;
@@ -841,25 +1370,178 @@ $("#convert").addEventListener("click", async () => {
 
 
 /* ---------------- reproductor de un trabajo terminado ---------------- */
-function openVideo(job) {
+// «Ver vídeo» con cualquier pista de audio. El navegador no decodifica AC3,
+// E-AC3, DTS ni TrueHD y, con varias pistas, suena la primera que entiende.
+// Si se elige otra, el vídeo va mudo y el audio llega aparte, pasado al vuelo
+// a AAC estéreo por el servidor desde el segundo en que está la imagen; al
+// avanzar o si se desfasa, se vuelve a pedir desde ahí.
+const player = { job: null, tracks: [], n: 0, external: false, offset: 0, restarting: false };
+
+function playerTrackLabel(t) {
+  const codec = String(t.codec || "?").toUpperCase().replace("EAC3", "E-AC3");
+  return `${langName(t.lang)} · ${codec} ${channelsName(t.channels)}${t.title ? ` «${t.title}»` : ""}`;
+}
+
+function playerStopAudio() {
+  const a = $("#jobaudio");
+  a.pause();
+  a.removeAttribute("src");
+  a.load();
+}
+
+function playerStartAudio() {
+  const v = $("#jobvideo");
+  const a = $("#jobaudio");
+  if (!player.external || !player.job) return;
+  const seguir = !v.paused;
+  player.restarting = true;
+  if (seguir) v.pause();
+  player.offset = v.currentTime || 0;
+  a.src = `/api/jobs/${player.job.id}/audio?track=${player.n}&t=${player.offset.toFixed(2)}`;
+  a.volume = v.volume;
+  const listo = () => {
+    a.removeEventListener("canplay", listo);
+    player.restarting = false;
+    if (seguir) { v.play().catch(() => {}); a.play().catch(() => {}); }
+  };
+  a.addEventListener("canplay", listo);
+  a.load();
+}
+
+function playerSetTrack(n) {
+  const v = $("#jobvideo");
+  player.n = Number(n) || 1;
+  const nativa = player.tracks.find((t) => t.browser);
+  // la que sonaría sola (la primera que entiende el navegador): directa
+  player.external = !nativa || nativa.n !== player.n;
+  v.muted = player.external;
+  $("#videonote").textContent = player.external
+    ? L("Audio pasado al vuelo a AAC estéreo para que el navegador lo pueda reproducir (el fichero no cambia).",
+        "Audio converted on the fly to stereo AAC so the browser can play it (the file is untouched).")
+    : "";
+  if (player.external) playerStartAudio();
+  else playerStopAudio();
+}
+
+async function openVideo(job) {
   const modal = $("#videomodal");
   if (!modal || !job) return;
   const v = $("#jobvideo");
-  $("#videotitle").textContent = job.name || "";
+  player.job = job;
+  player.tracks = [];
+  player.external = false;
+  $("#videotitle").textContent = job.out_name ? job.out_name + jobOutExt(job) : (job.name || "");
   $("#videopath").textContent = job.out_path || "";
+  $("#videonote").textContent = "";
+  $("#videoaudiobox").hidden = true;
+  v.muted = false;
   v.src = `/api/jobs/${job.id}/video`;
   modal.hidden = false;
-  v.play().catch(() => {});
+  try {
+    const d = await (await fetch(`/api/jobs/${job.id}/audio-tracks`)).json();
+    player.tracks = d.tracks || [];
+  } catch (e) { player.tracks = []; }
+  if (player.job !== job) return;                 // se cerró o se abrió otro
+  if (player.tracks.length) {
+    const sel = $("#videoaudio");
+    sel.innerHTML = player.tracks.map((t) => `<option value="${t.n}">${esc(playerTrackLabel(t))}</option>`).join("");
+    $("#videoaudiobox").hidden = false;
+    playerSetTrack(player.tracks[0].n);            // la principal
+  }
+  if (!player.external) v.play().catch(() => {});
+  else { player.restarting = false; v.play().catch(() => {}); }
 }
 
 function closeVideo() {
   const modal = $("#videomodal");
   if (!modal || modal.hidden) return;
   const v = $("#jobvideo");
+  player.job = null;
+  player.external = false;
   v.pause();
   v.removeAttribute("src");
   v.load();
+  playerStopAudio();
   modal.hidden = true;
+}
+
+(() => {
+  const v = $("#jobvideo");
+  const a = $("#jobaudio");
+  $("#videoaudio").addEventListener("change", (e) => playerSetTrack(e.target.value));
+  v.addEventListener("play", () => {
+    if (!player.external || player.restarting) return;
+    if (!a.getAttribute("src")) playerStartAudio();
+    else a.play().catch(() => {});
+  });
+  v.addEventListener("pause", () => { if (!player.restarting) a.pause(); });
+  v.addEventListener("seeked", () => { if (player.external) playerStartAudio(); });
+  v.addEventListener("ratechange", () => { a.playbackRate = v.playbackRate; });
+  v.addEventListener("timeupdate", () => {
+    if (!player.external || player.restarting || a.paused || v.paused) return;
+    const desfase = a.currentTime - (v.currentTime - player.offset);
+    if (Math.abs(desfase) > 0.35) playerStartAudio();
+  });
+  v.addEventListener("volumechange", () => {
+    if (!player.external) return;
+    a.volume = v.volume;
+    // el vídeo va mudo: su botón de silencio controla el audio aparte
+    if (!v.muted) { a.muted = !a.muted; v.muted = true; }
+  });
+})();
+
+/* ---------------- confirmaciones ---------------- */
+// Sustituye al confirm() del navegador: misma pregunta, con el aspecto de la
+// app. askConfirm("texto") o askConfirm({title, text, html, ok, danger}).
+// Las peligrosas llevan el botón en rojo y el foco en Cancelar.
+const PELIGRO = /BORRAR|DELETED|definitivamente|permanently|no se puede deshacer|cannot be undone/i;
+
+function askConfirm(arg) {
+  const o = typeof arg === "string" ? { text: arg } : (arg || {});
+  const danger = o.danger != null ? o.danger : PELIGRO.test(o.text || "");
+  $("#confirmtitle").textContent = o.title || (danger ? L("¿Seguro?", "Are you sure?") : L("Confirmar", "Confirm"));
+  $("#confirmbody").innerHTML = o.html || `<div class="ctext">${esc(o.text || "")}</div>`;
+  const yes = $("#confirmyes"), no = $("#confirmno");
+  yes.textContent = o.ok || L("Aceptar", "OK");
+  no.textContent = o.cancel || L("Cancelar", "Cancel");
+  yes.classList.toggle("danger", !!danger);
+  const modal = $("#confirmmodal");
+  modal.hidden = false;
+  (danger ? no : yes).focus();
+  return new Promise((done) => {
+    const fin = (v) => {
+      modal.hidden = true;
+      yes.onclick = no.onclick = modal.onclick = document.onkeydown = null;
+      done(v);
+    };
+    yes.onclick = () => fin(true);
+    no.onclick = () => fin(false);
+    modal.onclick = (e) => { if (e.target === modal) fin(false); };
+    document.onkeydown = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); fin(false); }
+    };
+  });
+}
+
+// nombre con el que quedará en la biblioteca al sustituir
+function finalLibraryName(job) {
+  const ext = jobOutExt(job);
+  return job.out_name ? job.out_name + ext : jobStem(job.name) + ext;
+}
+
+function replaceConfirmHtml(job, keep) {
+  const ahorro = job.size && job.out_size ? Math.round((1 - job.out_size / job.size) * 100) : null;
+  const cambiaNombre = finalLibraryName(job) !== job.name;
+  return `<div class="cflow">
+      <div class="cfile"><small>${L("Original", "Original")}</small><b>${esc(job.name)}</b><span class="dim">${fmtSize(job.size)}</span></div>
+      <div class="carrow">→</div>
+      <div class="cfile new"><small>${L("Queda en la biblioteca", "Stays in the library")}</small><b>${esc(finalLibraryName(job))}</b>
+        <span class="dim">${fmtSize(job.out_size)}${ahorro != null ? ` · <b class="${ahorro >= 0 ? "cgood" : "cbad"}">${ahorro >= 0 ? "−" : "+"}${Math.abs(ahorro)} %</b>` : ""}</span></div>
+    </div>
+    ${cambiaNombre ? `<div class="cnote">✎ ${L("Con el nombre nuevo que le diste.", "With the new name you gave it.")}</div>` : ""}
+    ${keep
+      ? `<div class="cnote">${L("El original se mueve a <code>_Originales</code>: se puede deshacer.", "The original is moved to <code>_Originales</code>: it can be undone.")}</div>`
+      : `<div class="cwarn">⚠ ${L("El original se <b>borra para siempre</b>. No se puede deshacer.", "The original is <b>deleted forever</b>. It cannot be undone.")}</div>`}`;
 }
 
 /* ---------------- prueba de conversión ---------------- */
@@ -884,11 +1566,11 @@ function ssimFragsTip(x, tipo) {
   if (tipo === "queue") {
     return " " + L("Tramos:", "Windows:") + " " + fs.map((f, i) => {
       const pct = Math.round((Number(f.i || (i + 1)) - 0.5) / n * 100);
-      return `${pct}%: ${Number(f.ssim).toFixed(4)}`;
+      return `${pct}%: ${fmtSsim(f.ssim)}`;
     }).join(" · ");
   }
   return " " + L("Fragmentos:", "Fragments:") + " " + fs.map((f, i) =>
-    `${Number(f.i || (i + 1))}: ${Number(f.ssim).toFixed(4)}`).join(" · ");
+    `${Number(f.i || (i + 1))}: ${fmtSsim(f.ssim)}`).join(" · ");
 }
 
 function testSig(t) {
@@ -908,10 +1590,10 @@ function testMotionHtml(m) {
     ? `${pct.toFixed(1)} %` + (m.fps ? ` ${Math.round(m.fps)} fps` : "") + (m.eta ? ` · ${fmtDur(m.eta)}` : "") : "";
   const msg = m.message ? `<div class="jobmeta dim small"><span>${esc(tmsg(m.message))}</span></div>` : "";
   const ssim = m.ssim != null
-    ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
-        "SSIM de la escena muy movida: se mide aparte y no cuenta en la media de la prueba.",
-        "SSIM for the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))}">SSIM ${Number(m.ssim).toFixed(4)}</span>`
-    : (m.ssim_requested ? `<span class="tag">${L("calidad: analizando…", "quality: analysing…")}</span>` : "");
+    ? qualityBadge(m.ssim, L(
+        "Calidad visual (SSIM) de la escena muy movida: se mide aparte y no cuenta en la media de la prueba.",
+        "Visual quality (SSIM) of the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))
+    : (m.ssim_requested ? `<span class="tag">${L("calidad visual: analizando…", "visual quality: analysing…")}</span>` : "");
   const video = (m.status === "done" && m.video && m.out_path)
     ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${m.id}/video"></video>` : "";
   return `<div class="motiontest" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.12)">
@@ -925,7 +1607,7 @@ function testMotionHtml(m) {
     ${msg}
     <div class="jobmeta dim small">${ssim}</div>
     ${video}
-    <div class="jobmeta dim small">${L("SSIM de este fragmento aparte: no cuenta en la media de la prueba.", "SSIM for this clip separately: it is not included in the test's average.")}</div>
+    <div class="jobmeta dim small">${L("Calidad visual de este fragmento aparte: no cuenta en la media de la prueba.", "Visual quality of this clip separately: it is not included in the test's average.")}</div>
   </div>`;
 }
 
@@ -935,10 +1617,10 @@ function testChecksHtml(prueba) {
   const okAll = prueba.verify_ok === 1;
   const passed = checks.filter((c) => c.ok).length;
   const ssim = prueba.ssim != null
-    ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
-        "Similitud entre el trozo original y el convertido, de 0 a 1: no es un porcentaje. Por encima de 0,98 no se nota; entre 0,95 y 0,98 la pérdida es fina; por debajo de 0,95 conviene revisar el perfil.",
-        "Similarity between the original chunk and the converted one, 0 to 1: not a percentage. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile.") + ssimFragsTip(prueba.ssim_frags))}">SSIM ${Number(prueba.ssim).toFixed(4)}</span>`
-    : (prueba.ssim_requested ? `<span class="tag">${L("calidad: analizando…", "quality: analysing…")}</span>` : "");
+    ? qualityBadge(prueba.ssim, L(
+        "Calidad visual (SSIM): similitud entre el trozo original y el convertido (100 % = idénticos). Por encima del 98 % no se nota; entre el 95 y el 98 % la pérdida es fina; por debajo del 95 % conviene revisar el perfil.",
+        "Visual quality (SSIM): similarity between the original chunk and the converted one (100% = identical). Above 98% you won't notice a thing; 95–98% is fine loss; below 95% it is worth reviewing the profile.") + ssimFragsTip(prueba.ssim_frags))
+    : (prueba.ssim_requested ? `<span class="tag">${L("calidad visual: analizando…", "visual quality: analysing…")}</span>` : "");
   const rows = checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
       <span class="cico">${c.ok ? "✓" : "✗"}</span>
       <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
@@ -1175,7 +1857,7 @@ $("#tests").addEventListener("click", async (e) => {
   }
   if (act === "del") {
     const donde = t && t.out_path ? `\n\n${t.out_path}` : "";
-    if (!confirm(L(`¿Borrar la prueba y su vídeo?${donde}`, `Delete the test and its video?${donde}`))) return;
+    if (!await askConfirm(L(`¿Borrar la prueba y su vídeo?${donde}`, `Delete the test and its video?${donde}`))) return;
     b.disabled = true;
     const r = await fetch(`/api/tests/${id}`, { method: "DELETE" });
     const d = await r.json().catch(() => ({}));
@@ -1187,7 +1869,7 @@ $("#tests").addEventListener("click", async (e) => {
   if (act === "full") {
     if (!t) return;
     const maq = (t.worker || "local") === "local" ? localName("este servidor", "this server") : t.worker;
-    if (!confirm(L(`¿Encolar la conversión completa de «${t.name}» con el perfil «${t.preset_full}» en ${maq}?\n\nSe borrará la prueba.`,
+    if (!await askConfirm(L(`¿Encolar la conversión completa de «${t.name}» con el perfil «${t.preset_full}» en ${maq}?\n\nSe borrará la prueba.`,
                    `Queue the full conversion of “${t.name}” with profile “${t.preset_full}” on ${maq}?\n\nThe test will be deleted.`))) return;
     b.disabled = true;
     const r = await fetch(`/api/tests/${id}/full`, { method: "POST" });
@@ -1683,7 +2365,71 @@ const jobsMoreObs = new IntersectionObserver((entries) => {
 }, { rootMargin: "600px" });
 jobsMoreObs.observe($("#jobsmore"));
 
+// ¿Se puede renombrar la conversión? Terminada, verificada o no, sin sustituir
+// y con el fichero en disco (lo comprueba el servidor otra vez).
+function canRenameJob(j) {
+  return j.status === "done" && !j.replaced && !!j.out_path && !["bench", "test"].includes(j.kind || "");
+}
+
+function jobOutExt(j) {
+  const m = /(\.[^./\\]+)$/.exec(j.out_path || "");
+  return m ? m[1] : "";
+}
+
+function jobStem(name) {
+  return String(name || "").replace(/\.[^./\\]+$/, "");
+}
+
+// doble toque (o doble clic) en el nombre: un campo para el nombre final
+function startJobRename(id) {
+  const j = state.jobs.find((x) => String(x.id) === String(id));
+  const el = document.querySelector(`.jobname[data-rename="${id}"]`);
+  if (!j || !el || !canRenameJob(j)) return;
+  state.jobRename = j.id;
+  const ext = jobOutExt(j);
+  const actual = j.out_name || jobStem(j.name);
+  el.classList.add("renaming");
+  el.innerHTML = `<input class="jrename" type="text" value="${esc(actual)}" spellcheck="false"
+      aria-label="${esc(L("Nombre del fichero final", "Final file name"))}"><span class="dim">${esc(ext)}</span>`;
+  const inp = el.querySelector("input");
+  inp.focus();
+  inp.select();
+  let hecho = false;
+  const fin = async (guardar) => {
+    if (hecho) return;
+    hecho = true;
+    const nombre = inp.value.trim();
+    if (guardar && nombre && nombre !== actual) {
+      const r = await fetch(`/api/jobs/${j.id}/rename`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: nombre }),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        toast(d.detail || L("No se pudo renombrar", "Could not rename"), "bad");
+      } else {
+        const d = await r.json().catch(() => ({}));
+        j.out_path = d.out_path;
+        j.out_name = d.out_name;
+        toast(L("Renombrado: al sustituir, el fichero final se llamará así",
+                "Renamed: on replace, the final file will be called this"), "ok");
+      }
+    }
+    state.jobRename = null;
+    renderJobs();
+    if (guardar) pollJobs();
+  };
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); fin(true); }
+    else if (e.key === "Escape") { e.preventDefault(); fin(false); }
+  });
+  inp.addEventListener("blur", () => fin(true));
+}
+
 function renderJobs() {
+  // mientras se escribe el nombre nuevo, el refresco de la cola no lo borra
+  if (state.jobRename != null && document.querySelector(".jobname.renaming input")) return;
+  state.jobRename = null;
   syncQueueSticky();
   const box = $("#jobs");
   const jobs = visibleJobs();
@@ -1803,85 +2549,92 @@ function renderJobs() {
       tiempo = `<div class="dim small">⏱ ${L("lleva", "running")} <b>${fmtDur(seg)}</b>${pausedNow ? L(" (en pausa)", " (paused)") : ""}${luzTxt}</div>`;
     }
     const canCancel = j.status === "running" || j.status === "queued";
-    let verifyHtml = "";
-    if (j.status === "done") {
-      let checks = [];
-      try { checks = j.verify ? JSON.parse(j.verify) : []; } catch (e) { checks = []; }
-      const okAll = j.verify_ok === 1;
-      const passed = checks.filter((c) => c.ok).length;
-      verifyHtml = `<div class="verify ${okAll ? "ok" : "warn"}">
-        <button class="vbtn" data-act="checks" data-id="${j.id}">
-          ${okAll ? L("✓ verificado", "✓ verified") : L("⚠ revisar", "⚠ check")} ${checks.length ? `(${passed}/${checks.length})` : ""}
-        </button>
-        ${j.ssim != null
-          ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
-              "Similitud entre el original y la conversión, de 0 a 1: no es un porcentaje. Media de cinco tramos repartidos por la película. Por encima de 0,98 no se nota; entre 0,95 y 0,98 la pérdida es fina; por debajo de 0,95 conviene revisar el perfil.",
-              "Similarity between the original and the conversion, 0 to 1: it is not a percentage. Average of five windows spread across the film. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile.") + ssimFragsTip(j.ssim_frags, "queue"))}">SSIM ${Number(j.ssim).toFixed(4)}</span>`
-          : (j.ssim_requested
-            ? `<span class="tag tipper tip-up" data-tip="${esc(L(
-                "El análisis de calidad está pedido: lo hace la máquina que convirtió el fichero en cuanto puede.",
-                "The quality check is requested: the machine that converted the file runs it as soon as it can."))}">${L("calidad: en cola", "quality: queued")}</span>`
-            : (j.replaced || !j.out_path ? "" : `<button class="btn tiny ghost tip-up" data-tip="${esc(L(
-              "Compara el original con la conversión en cinco tramos repartidos por la duración (60 s en total) y calcula su similitud (SSIM). Lo hace la máquina que convirtió el fichero, en cuanto queda libre.",
-              "Compares the original with the conversion in five windows spread across the runtime (60 s in total) and scores their similarity (SSIM). It runs on the machine that converted the file, as soon as it is free."))}" data-act="ssim" data-id="${j.id}">${L("Analizar calidad", "Check quality")}</button>`))}
-      </div>
-      <div class="checks" id="checks-${j.id}"${state.checksOpen.has(j.id) ? "" : " hidden"}>
+    // ---- primera línea: lo que importa de un vistazo ----
+    // ahorro: para lo que existe la app, bien grande
+    const ahorro = j.size && j.out_size ? Math.round((1 - j.out_size / j.size) * 100) : null;
+    const ahorroHtml = ahorro == null || j.status === "queued" ? "" : `<span class="jsave ${ahorro >= 0 ? "ok" : "bad"}" title="${esc(`${fmtSize(j.size)} → ${fmtSize(j.out_size)}`)}">${ahorro >= 0 ? "−" : "+"}${Math.abs(ahorro)} %<small>${fmtSize(j.out_size)}</small></span>`;
+    let checks = [];
+    try { checks = j.status === "done" && j.verify ? JSON.parse(j.verify) : []; } catch (e) { checks = []; }
+    const okAll = j.verify_ok === 1;
+    const passed = checks.filter((c) => c.ok).length;
+    const verifChip = j.status === "done"
+      ? `<button class="vchip ${okAll ? "ok" : "warn"}" data-act="checks" data-id="${j.id}" title="${esc(okAll ? L("Verificado: pulsa para ver las comprobaciones", "Verified: click to see the checks") : L("Alguna comprobación no pasó: pulsa para verlas", "Some check failed: click to see them"))}">${okAll ? "✓" : "⚠"}${checks.length ? ` ${passed}/${checks.length}` : ""}</button>` : "";
+    const calidad = j.status !== "done" ? "" : (j.ssim != null
+      ? qualityBadge(j.ssim, L(
+          "Calidad visual (SSIM): similitud entre el original y la conversión (100 % = idénticos). Media de cinco tramos repartidos por la película. Por encima del 98 % no se nota; entre el 95 y el 98 % la pérdida es fina; por debajo del 95 % conviene revisar el perfil.",
+          "Visual quality (SSIM): similarity between the original and the conversion (100% = identical). Average of five windows spread across the film. Above 98% you won't notice a thing; 95–98% is fine loss; below 95% it is worth reviewing the profile.") + ssimFragsTip(j.ssim_frags, "queue"))
+      : (j.ssim_requested
+        ? `<span class="tag tipper tip-up" data-tip="${esc(L(
+            "El análisis de calidad está pedido: lo hace la máquina que convirtió el fichero en cuanto puede.",
+            "The quality check is requested: the machine that converted the file runs it as soon as it can."))}">${L("calidad visual: en cola", "visual quality: queued")}</span>` : ""));
+    const checksHtml = j.status !== "done" ? "" : `<div class="checks" id="checks-${j.id}"${state.checksOpen.has(j.id) ? "" : " hidden"}>
         ${tracksCompareHtml(checks)}
         ${checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
             <span class="cico">${c.ok ? "✓" : "✗"}</span>
             <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
             <small>${esc(tdetail(c.detail || ""))}${chkTracksHtml(c)}</small></div>`).join("")}
       </div>`;
-    }
-    const buttons = [
-      (j.status === "done" && j.out_path)
-        ? `<button class="btn tiny" data-act="video" data-id="${j.id}" title="${esc(L("Abrir el vídeo convertido para ver el resultado", "Open the converted video to check the result"))}">▶ ${L("Ver vídeo", "Play")}</button>` : "",
-      canCancel ? `<button class="btn tiny ghost" data-act="cancel" data-id="${j.id}">${L("Cancelar", "Cancel")}</button>` : "",
-      (j.status === "running" && pausedNow)
-        ? `<button class="btn tiny" data-act="resume" data-id="${j.id}">${L("Reanudar", "Resume")}</button>`
-        : "",
-      (j.status === "running" && !pausedNow)
-        ? `<button class="btn tiny ghost" data-act="pause" data-id="${j.id}">${L("Pausar", "Pause")}</button>`
-        : "",
-      JOB_CAN.retry(j) ? `<button class="btn tiny ghost" data-act="retry" data-id="${j.id}">${L("Reintentar", "Retry")}</button>` : "",
-      (j.status === "done" && j.verify_ok === 1)
-        ? (j.replaced
-          ? (j.has_backup !== false
-            ? `<button class="btn tiny ghost" data-act="undo" data-id="${j.id}">${L("Deshacer sustitución", "Undo replace")}</button>`
-            : "")
-          : `<button class="btn tiny" data-act="replace" data-id="${j.id}"${rep ? " disabled" : ""}>${L("Sustituir original", "Replace original")}</button>`)
-        : "",
-      !canCancel ? `<button class="btn tiny ghost" data-act="dequeue" data-id="${j.id}" title="${esc(L("Saca el trabajo de la lista sin borrar ningún fichero", "Removes the job from the list without deleting any file"))}">${L("Quitar de la cola", "Remove from queue")}</button>` : "",
-      (!canCancel && hasOutput(j)) ? `<button class="btn tiny ghost danger" data-act="del" data-id="${j.id}" title="${esc(L("Borra el fichero convertido de la carpeta de salida y saca el trabajo de la lista", "Deletes the converted file from the output folder and removes the job from the list"))}">${L("Borrar convertido", "Delete conversion")}</button>` : "",
-      j.log ? `<button class="btn tiny ghost" data-act="log" data-id="${j.id}">Log</button>` : "",
-    ].join(" ");
+    // ---- acciones: a la vista solo las del estado; el resto en «⋯» ----
+    const b = (act, txt, extra = "", cls = "btn tiny ghost") =>
+      `<button class="${cls}" data-act="${act}" data-id="${j.id}"${extra}>${txt}</button>`;
+    const vistos = [];
+    const menu = [];
+    if (j.status === "done" && j.verify_ok === 1 && !j.replaced)
+      vistos.push(b("replace", L("Sustituir original", "Replace original"), rep ? " disabled" : "", "btn tiny"));
+    if (j.status === "running") vistos.push(pausedNow ? b("resume", L("Reanudar", "Resume"), "", "btn tiny") : b("pause", L("Pausar", "Pause")));
+    if (JOB_CAN.retry(j)) vistos.push(b("retry", L("Reintentar", "Retry"), "", j.status === "done" ? "btn tiny ghost" : "btn tiny"));
+    if (j.status === "done" && j.out_path) vistos.push(b("video", `▶ ${L("Ver vídeo", "Play")}`, ` title="${esc(L("Abrir el vídeo convertido para ver el resultado", "Open the converted video to check the result"))}"`));
+    if (j.status === "done" && j.verify_ok === 1 && j.replaced && j.has_backup !== false)
+      vistos.push(b("undo", L("Deshacer sustitución", "Undo replace")));
+    if (j.status === "queued" && !["bench", "test"].includes(j.kind || ""))
+      vistos.push(b("tracks", `🎚 ${L("Pistas", "Tracks")}`, ` title="${esc(L("Elegir pistas de audio y subtítulos y cómo sale cada una", "Choose audio and subtitle tracks and how each comes out"))}"`));
+    if (j.status === "running") vistos.push(b("cancel", L("Cancelar", "Cancel")));
+    if (j.status === "queued") menu.push(b("cancel", L("Cancelar", "Cancel")));
+    if (j.status === "done" && j.ssim == null && !j.ssim_requested && !j.replaced && j.out_path)
+      menu.push(b("ssim", L("Analizar calidad visual", "Check visual quality")));
+    if (j.log) menu.push(b("log", state.logOpen.has(j.id) ? L("Ocultar log", "Hide log") : L("Ver log", "Show log")));
+    if (!canCancel) menu.push(b("dequeue", L("Quitar de la cola", "Remove from queue"), ` title="${esc(L("Saca el trabajo de la lista sin borrar ningún fichero", "Removes the job from the list without deleting any file"))}"`));
+    if (!canCancel && hasOutput(j)) menu.push(b("del", L("Borrar convertido…", "Delete conversion…"), ` title="${esc(L("Borra el fichero convertido de la carpeta de salida y saca el trabajo de la lista", "Deletes the converted file from the output folder and removes the job from the list"))}"`, "btn tiny ghost danger"));
+    const abiertos = state.jobDetails.has(j.id);
+    const hayDetalles = !!(msg || tiempo || out);
+    const buttons = vistos.join(" ")
+      + `<span class="jspacer"></span>`
+      + (hayDetalles ? `<button class="btn tiny ghost jdet${abiertos ? " on" : ""}" data-det="${j.id}">${L("Detalles", "Details")} ${abiertos ? "▴" : "▾"}</button>` : "")
+      + (menu.length ? `<span class="jmore"><button class="btn tiny ghost jmorebtn${state.jobMenu === j.id ? " on" : ""}" data-more="${j.id}" title="${esc(L("Más acciones", "More actions"))}">⋯</button>
+          <span class="jmenu"${state.jobMenu === j.id ? "" : " hidden"}>${menu.join("")}</span></span>` : "");
+    // el motivo de un error o una cancelación no se esconde
+    const msgFuera = (j.status === "error" || j.status === "canceled") ? msg : "";
+    const enCurso = j.status === "running" || isReplacing;
     return `<div class="job ${j.status}${isReplacing ? " replacing" : ""}">
       <div class="jobtop">
         <label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" class="jpickbox" data-id="${j.id}"${state.jobSel.has(j.id) ? " checked" : ""}></label>
-        <div class="jobname" title="${esc(j.name)}">${esc(j.name)}</div>
+        <div class="jobname${canRenameJob(j) ? " renamable" : ""}${j.out_name ? " renamed" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc((j.out_name ? `${j.out_name}${jobOutExt(j)}\n${L("antes", "was")}: ${j.name}` : j.name) + (canRenameJob(j) ? "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : ""))}">${j.out_name
+          ? `<span class="jnew">${esc(j.out_name + jobOutExt(j))}</span><s class="jold">${esc(j.name)}</s>`
+          : esc(j.name)}</div>
+        <span class="jbadges">${ahorroHtml}${calidad}${verifChip}</span>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
-      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : esc(localName("este servidor", "this server"))}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
-      <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
+      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")}${j.track_sel ? ` <span class="tagsel" title="${esc(L("Pistas elegidas a mano al encolar: mandan sobre el perfil", "Tracks picked by hand when queuing: they override the profile"))}">🎚 ${L("pistas a mano", "custom tracks")}</span>` : ""} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : esc(localName("este servidor", "this server"))}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
+      ${enCurso ? `<div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>` : ""}
       ${j.status === "queued" ? `<div class="qmove">
         <button class="btn tiny ghost" data-act="jup" data-id="${j.id}" title="${L("Subir en la cola", "Move up")}">↑</button>
         <button class="btn tiny ghost" data-act="jdown" data-id="${j.id}" title="${L("Bajar en la cola", "Move down")}">↓</button>
         <span class="dim small">${L("máquina:", "machine:")}</span>
         <select data-act="jworker" data-id="${j.id}">${(state.workers.length ? state.workers : [{ name: "local" }]).map((w) =>
           `<option value="${esc(w.name)}" ${w.name === (j.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}</option>`).join("")}</select>
+        <span class="dim small"${` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"`}>${queuedEstimate(j)}</span>
       </div>` : ""}
-      <div class="jobmeta dim small"${j.status === "queued" ? ` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"` : ""}>${j.status === "queued"
-        ? queuedEstimate(j)
-        : ""}${j.status === "running" && !isReplacing
+      ${(j.status === "running" && !isReplacing) || isReplacing || inBatch ? `<div class="jobmeta dim small">${j.status === "running" && !isReplacing
           ? `${pausedNow ? L("En pausa", "Paused") : L("Progreso", "Progress")}: <b>${pct.toFixed(1)} %</b>${(!pausedNow && hbTask) ? ` · ${L("tarea", "task")} ${hbTask}` : ""}${pausedNow ? "" : fps}${hbAvg && !pausedNow ? L(` (media ${hbAvg.toFixed(1)})`, ` (avg ${hbAvg.toFixed(1)})`) : ""}${pausedNow ? "" : " " + eta}`
             + (j.duration ? L(` · ${fmtDur((j.duration * pct) / 100)} de ${fmtDur(j.duration)}`, ` · ${fmtDur((j.duration * pct) / 100)} of ${fmtDur(j.duration)}`) : "")
           : ""}${isReplacing
         ? L("sustituyendo", "replacing") + ` ${fmtNum((rep.pct || 0).toFixed(1))} %` +
           (rep.speed ? ` · ${fmtSize(rep.speed)}/s` : "") +
           (rep.eta ? L(` · quedan ${fmtDur(rep.eta)}`, ` · ${fmtDur(rep.eta)} left`) : "")
-        : (inBatch ? L("sustitución en espera…", "replacement waiting…") : "")}</div>
-      ${msg}${tiempo}${out}
-      ${verifyHtml}
+        : (inBatch ? L("sustitución en espera…", "replacement waiting…") : "")}</div>` : ""}
+      ${msgFuera}
+      <div class="jdetails"${abiertos ? "" : " hidden"}>${msgFuera ? "" : msg}${tiempo}${out}</div>
+      ${checksHtml}
       <div class="jobactions">${buttons}</div>
       <pre class="joblog" id="log-${j.id}"${state.logOpen.has(j.id) ? "" : " hidden"}>${esc(j.log === "…" ? L("cargando…", "loading…") : (j.log || ""))}</pre>
     </div>`;
@@ -1892,13 +2645,44 @@ function renderJobs() {
     if (el) el.scrollTop = top;
   });
 
+  // doble toque propio: en el móvil el dblclick no siempre llega
+  box.querySelectorAll(".jobname[data-rename]").forEach((el) => {
+    let ultimo = 0;
+    el.addEventListener("click", (e) => {
+      if (el.classList.contains("renaming")) return;
+      const ahora = Date.now();
+      if (ahora - ultimo < 400) {
+        e.preventDefault();
+        ultimo = 0;
+        startJobRename(el.dataset.rename);
+      } else ultimo = ahora;
+    });
+  });
+
+  box.querySelectorAll("button[data-det]").forEach((b) => b.addEventListener("click", () => {
+    const id = Number(b.dataset.det);
+    if (state.jobDetails.has(id)) state.jobDetails.delete(id); else state.jobDetails.add(id);
+    renderJobs();
+  }));
+  box.querySelectorAll("button[data-more]").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const id = Number(b.dataset.more);
+    state.jobMenu = state.jobMenu === id ? null : id;
+    renderJobs();
+  }));
+
   box.querySelectorAll("button[data-act]").forEach((b) => {
     b.addEventListener("click", async () => {
+      if (b.closest(".jmenu")) { state.jobMenu = null; b.closest(".jmenu").hidden = true; }
       const id = b.dataset.id;
       const act = b.dataset.act;
       if (act === "video") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
         if (job) openVideo(job);
+        return;
+      }
+      if (act === "tracks") {
+        await openJobTracks(id);
         return;
       }
       if (act === "log") {
@@ -1942,7 +2726,7 @@ function renderJobs() {
           const d = await r.json().catch(() => ({}));
           toast(d.detail || L("No se pudo analizar", "Could not analyse"), "bad");
           b.disabled = false;
-          b.textContent = L("Analizar calidad", "Check quality");
+          b.textContent = L("Analizar calidad visual", "Check visual quality");
           return;
         }
         const info = await r.json().catch(() => ({}));
@@ -1965,7 +2749,13 @@ function renderJobs() {
         const aviso = keep
           ? L("Se moverá el original a _Originales y la conversión ocupará su lugar:", "The original will be moved to _Originales and the conversion will take its place:")
           : L("Se BORRARÁ el original definitivamente (no se puede deshacer) y la conversión ocupará su lugar:", "The original will be PERMANENTLY DELETED (cannot be undone) and the conversion will take its place:");
-        if (!confirm(`${aviso}\n\n${job ? job.name : ""}\n\n${L("¿Sustituir?", "Replace?")}`)) return;
+        if (!job) return;
+        void aviso;
+        if (!(await askConfirm({
+          title: L("Sustituir original", "Replace original"),
+          html: replaceConfirmHtml(job, keep), danger: !keep,
+          ok: keep ? L("Sustituir", "Replace") : L("Borrar original y sustituir", "Delete original and replace"),
+        }))) return;
         toast(L("Sustituyendo el original…", "Replacing the original…"));
         const r = await fetch(`/api/jobs/${id}/replace`, {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -1980,7 +2770,7 @@ function renderJobs() {
         return;
       }
       if (act === "undo") {
-        if (!confirm(L("¿Deshacer la sustitución y recuperar el original?", "Undo the replacement and restore the original?"))) return;
+        if (!await askConfirm(L("¿Deshacer la sustitución y recuperar el original?", "Undo the replacement and restore the original?"))) return;
         const r = await fetch(`/api/jobs/${id}/undo-replace`, { method: "POST" });
         if (!r.ok) {
           const d = await r.json().catch(() => ({}));
@@ -2006,7 +2796,7 @@ function renderJobs() {
       }
       if (act === "dequeue") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
-        if (!confirm(dequeueConfirmText([job || { name: "" }]))) return;
+        if (!await askConfirm(dequeueConfirmText([job || { name: "" }]))) return;
         const r = await fetch(`/api/jobs/${id}?keep_output=true`, { method: "DELETE" });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
@@ -2021,7 +2811,7 @@ function renderJobs() {
       if (act === "del") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
         const pv = await removePreview([id]);
-        if (!confirm(removeConfirmText(job ? [job] : [{ name: "" }], pv))) return;
+        if (!await askConfirm(removeConfirmText(job ? [job] : [{ name: "" }], pv))) return;
         const r = await fetch(`/api/jobs/${id}`, { method: "DELETE" });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
@@ -2037,7 +2827,7 @@ function renderJobs() {
       }
       if (act === "cancel") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
-        if (job && job.status === "running" && !confirm(L(
+        if (job && job.status === "running" && !await askConfirm(L(
           `¿Cancelar «${job.name}»? Se corta la conversión y se pierde lo que llevaba (${Math.round(job.progress || 0)} %).`,
           `Cancel “${job.name}”? The conversion stops and its progress (${Math.round(job.progress || 0)} %) is lost.`))) return;
         const r = await fetch(`/api/jobs/${id}/cancel`, { method: "POST" });
@@ -2046,7 +2836,7 @@ function renderJobs() {
       }
       if (act === "retry") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
-        if (job && job.status === "done" && !confirm(L(
+        if (job && job.status === "done" && !await askConfirm(L(
           "¿Reintentar? Se borra la conversión que salió mal y se vuelve a convertir.",
           "Retry? The bad conversion is deleted and converted again."))) return;
         const r = await fetch(`/api/jobs/${id}/retry`, { method: "POST" });
@@ -2099,7 +2889,7 @@ function renderReplaceBar(rep) {
 }
 
 $("#replacestop").addEventListener("click", async () => {
-  if (!confirm(L("¿Parar? El fichero que está a medias se termina; los que faltan se quedan como están.",
+  if (!await askConfirm(L("¿Parar? El fichero que está a medias se termina; los que faltan se quedan como están.",
                  "Stop? The file in progress is finished; the remaining ones are left as they are."))) return;
   await fetch("/api/jobs/replace/stop", { method: "POST" });
   await pollJobs();
@@ -2213,7 +3003,7 @@ async function runBulk(action, can, confirmText, extra) {
     const jobs = selectedBriefs().filter(can);
     if (!jobs.length) { renderJobs(); return; }
     const aviso = confirmText ? confirmText(jobs) : null;   // null = no hace falta preguntar
-    if (aviso && !confirm(aviso)) return;
+    if (aviso && !await askConfirm(aviso)) return;
     const r = await fetch("/api/jobs/bulk", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, ids: jobs.map((j) => j.id), ...(extra || {}) }),
@@ -2297,7 +3087,28 @@ $("#bulkreplace").addEventListener("click", async () => {
       ? L(`\n\nNo se tocarán ${errs.length}: `, `\n\n${errs.length} will be skipped: `) + reasonsText(errs)
       : "";
     const pregunta = L(`¿Sustituir ${okList.length} original${okList.length === 1 ? "" : "es"}?`, `Replace ${okList.length} original${okList.length === 1 ? "" : "s"}?`);
-    if (!confirm(`${pregunta}\n\n${aviso}\n${lineas.join("\n")}${omit}`)) return;
+    const info = okList.map((o) => state.jobs.find((x) => x.id === o.id) || {});
+    const antes = info.reduce((n, j) => n + (j.size || 0), 0);
+    const despues = info.reduce((n, j) => n + (j.out_size || 0), 0);
+    const total = antes && despues && info.every((j) => j.size && j.out_size)
+      ? `<div class="cnote">${L("En total", "In total")}: ${fmtSize(antes)} → <b>${fmtSize(despues)}</b> · <b class="cgood">${L("liberas", "you free")} ${fmtSize(antes - despues)}</b></div>` : "";
+    if (!(await askConfirm({
+      title: pregunta,
+      html: `<ul class="clist">${okList.slice(0, 200).map((o) => {
+          const j = state.jobs.find((x) => x.id === o.id);
+          const fin = j ? finalLibraryName(j) : o.name;
+          return `<li>${esc(o.name)}${fin !== o.name ? ` <span class="dim">→ ${esc(fin)}</span>` : ""}</li>`;
+        }).join("")}${okList.length > 200 ? `<li class="dim">${L(`… y ${okList.length - 200} más`, `… and ${okList.length - 200} more`)}</li>` : ""}</ul>
+        ${total}
+        ${errs.length ? `<div class="cnote">${esc(omit.trim())}</div>` : ""}
+        ${p.keep_originals
+          ? `<div class="cnote">${esc(aviso)}</div>`
+          : `<div class="cwarn">⚠ ${L("Los originales se <b>borran para siempre</b>. No se puede deshacer.", "The originals are <b>deleted forever</b>. It cannot be undone.")}</div>`}`,
+      danger: !p.keep_originals,
+      ok: p.keep_originals ? L(`Sustituir ${okList.length}`, `Replace ${okList.length}`)
+                           : L(`Borrar ${okList.length} y sustituir`, `Delete ${okList.length} and replace`),
+    }))) return;
+    void lineas;
     // 2) ejecutar
     const r = await fetch("/api/jobs/bulk-replace", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -2320,7 +3131,7 @@ $("#bulkdel").addEventListener("click", async () => {
   try { await refreshSelection(); } catch (e) { /* lo comprueba el servidor */ }
   const jobs = selectedBriefs().filter(JOB_CAN.dequeue);
   if (!jobs.length) return;
-  if (!confirm(dequeueConfirmText(jobs))) return;
+  if (!await askConfirm(dequeueConfirmText(jobs))) return;
   await bulkBusy(async () => {
     const r = await fetch("/api/jobs/bulk-delete", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -2342,7 +3153,7 @@ $("#bulkdelout").addEventListener("click", async () => {
   const jobs = selectedBriefs().filter(JOB_CAN.delout);
   if (!jobs.length) return;
   const pv = await removePreview(jobs.map((j) => j.id));
-  if (!confirm(removeConfirmText(jobs, pv))) return;
+  if (!await askConfirm(removeConfirmText(jobs, pv))) return;
   await bulkBusy(async () => {
     const r = await fetch("/api/jobs/bulk-delete", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -2479,26 +3290,71 @@ async function watchSsim(id) {
 }
 
 /* ---------------- vistas ---------------- */
+// orden de las pestañas: la vista nueva entra desde el lado hacia el que se va
+const VIEW_ORDER = ["lib", "pending", "queue", "tests", "presets", "settings"];
+
+function animateView(prev, v) {
+  if (!prev || prev === v) return;
+  const el = $("#view-" + v);
+  if (!el) return;
+  const cls = VIEW_ORDER.indexOf(v) > VIEW_ORDER.indexOf(prev) ? "view-in-r" : "view-in-l";
+  el.classList.remove("view-in-r", "view-in-l");
+  void el.offsetWidth;                       // reinicia la animación
+  el.classList.add(cls);
+  el.addEventListener("animationend", () => el.classList.remove(cls), { once: true });
+}
+
+// fondo de la pestaña activa que se desliza de una a otra
+function moveTabIndicator(instant) {
+  const nav = $(".top .tabs");
+  if (!nav) return;
+  let ind = nav.querySelector(".tabind");
+  if (!ind) {
+    ind = document.createElement("span");
+    ind.className = "tabind";
+    nav.prepend(ind);
+    nav.classList.add("has-ind");
+    instant = true;
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(() => moveTabIndicator(true));
+      nav.querySelectorAll(".tab").forEach((t) => ro.observe(t));
+    }
+    window.addEventListener("resize", () => moveTabIndicator(true));
+  }
+  const on = nav.querySelector(".tab.on");
+  if (!on) { ind.style.opacity = "0"; return; }
+  if (instant) ind.style.transition = "none";
+  ind.style.opacity = "1";
+  ind.style.width = on.offsetWidth + "px";
+  ind.style.transform = `translateX(${on.offsetLeft}px)`;
+  if (instant) { void ind.offsetWidth; ind.style.transition = ""; }
+}
+
 function setView(v) {
+  const prevView = state.view;
   state.view = v;
   $("#view-lib").hidden = v !== "lib";
   $("#view-queue").hidden = v !== "queue";
   $("#view-pending").hidden = v !== "pending";
   $("#view-tests").hidden = v !== "tests";
   $("#view-settings").hidden = v !== "settings";
+  $("#view-presets").hidden = v !== "presets";
+  $("#presetsbtn").classList.toggle("on", v === "presets");
   $("#tab-lib").classList.toggle("on", v === "lib");
   $("#tab-queue").classList.toggle("on", v === "queue");
   $("#tab-pending").classList.toggle("on", v === "pending");
   $("#tab-tests").classList.toggle("on", v === "tests");
   $("#tab-settings").classList.toggle("on", v === "settings");
+  moveTabIndicator();
+  animateView(prevView, v);
   $("#search").style.display = v === "lib" ? "" : "none";
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
-  $("#reclabel").style.display = v === "lib" ? "flex" : "none";
   if (v === "lib") load();
   if (v === "queue") pollJobs();
   if (v === "tests") pollTests();
   if (v === "pending") { updateScopeLabels(); loadPending(); }
   if (v === "settings") renderSettings();
+  if (v === "presets") openPresets(true);
   renderSelbar();
   syncUrl();
   syncQueueSticky();       // cada vista deja la cabecera con otro alto
@@ -2867,15 +3723,6 @@ $("#search").addEventListener("input", (e) => {
   }, 300);
 });
 
-const recurBox = $("#recursive");
-if (recurBox) {
-  recurBox.addEventListener("change", () => {
-    state.recursive = recurBox.checked;
-    state.offset = 0;
-    window.scrollTo({ top: 0 });
-    load();
-  });
-}
 
 $$("#table th.sortable").forEach((th) => {
   th.addEventListener("click", () => {
@@ -3032,8 +3879,66 @@ async function loadPerformance() {
       "Source is the starting codec: H.264 and H.265 are measured separately because an already-compressed H.265 stays much larger than an H.264 when converted to AV1. Input is the source resolution and output the converted file’s; if they differ, the most likely reason is that the source had black bars and HandBrake cropped them.")}</div>`;
 }
 
+// Temas: el nombre, si es claro u oscuro y cuatro colores para la muestra
+// (fondo, panel, texto, acento). Las paletas están en style.css.
+const THEMES = [
+  ["auto", ["Automático", "Automatic"], null, null],
+  ["dark", ["Oscuro", "Dark"], "dark", ["#0b0f14", "#131a22", "#e6edf3", "#4f9cf9"]],
+  ["light", ["Claro", "Light"], "light", ["#f4f7fb", "#ffffff", "#111a24", "#1d6fd6"]],
+  ["oled", ["Negro OLED", "OLED black"], "dark", ["#000000", "#0a0a0a", "#ececec", "#4f9cf9"]],
+  ["bosque", ["Bosque", "Forest"], "dark", ["#0c1410", "#121d17", "#e2efe6", "#4ade80"]],
+  ["oceano", ["Océano", "Ocean"], "dark", ["#07141a", "#0d1e26", "#e0f2f7", "#38bdf8"]],
+  ["ciruela", ["Ciruela", "Plum"], "dark", ["#120d17", "#1a1322", "#eee6f5", "#c084fc"]],
+  ["ambar", ["Ámbar", "Amber"], "dark", ["#15110b", "#1e1810", "#f3ebdd", "#f59e0b"]],
+  ["contraste", ["Alto contraste", "High contrast"], "dark", ["#000000", "#000000", "#ffffff", "#ffd400"]],
+  ["papel", ["Papel", "Paper"], "light", ["#f6f1e7", "#fffcf5", "#2b2418", "#b45309"]],
+  ["menta", ["Menta", "Mint"], "light", ["#f1f8f4", "#ffffff", "#10231a", "#059669"]],
+];
+const _themeMedia = window.matchMedia ? matchMedia("(prefers-color-scheme: light)") : null;
+
 function applyTheme(theme) {
-  document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
+  const elegido = THEMES.some((t) => t[0] === theme) ? theme : "dark";
+  const real = elegido === "auto" ? (_themeMedia && _themeMedia.matches ? "light" : "dark") : elegido;
+  const def = THEMES.find((t) => t[0] === real);
+  document.documentElement.dataset.theme = real;
+  document.documentElement.dataset.tone = def[2] || "dark";
+  try { localStorage.setItem("cf_theme", elegido); } catch (e) { /* modo privado */ }
+  setFavicon();
+}
+
+// el favicon toma el acento del tema (el mismo cuadrado con degradado del logo)
+function setFavicon() {
+  const link = document.getElementById("favicon");
+  if (!link) return;
+  const css = getComputedStyle(document.documentElement);
+  const acc = css.getPropertyValue("--accent").trim() || "#4f9cf9";
+  const av1 = css.getPropertyValue("--av1").trim() || "#22d3ee";
+  const tono = document.documentElement.dataset.tone === "light" ? "#ffffff" : "#06121f";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${acc}"/><stop offset="1" stop-color="${av1}"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#g)"/><text x="32" y="45" font-size="38" text-anchor="middle" fill="${tono}" font-family="'Apple Symbols','Segoe UI Symbol','DejaVu Sans',sans-serif">⚒</text></svg>`;
+  link.href = "data:image/svg+xml," + encodeURIComponent(svg);
+}
+document.addEventListener("click", (e) => {
+  if (state.jobMenu == null || e.target.closest(".jmore")) return;
+  state.jobMenu = null;
+  document.querySelectorAll(".jmenu").forEach((m) => { m.hidden = true; });
+  document.querySelectorAll(".jmorebtn.on").forEach((m) => m.classList.remove("on"));
+});
+
+// «Automático» sigue al sistema también si cambia con la web abierta
+if (_themeMedia && _themeMedia.addEventListener) {
+  _themeMedia.addEventListener("change", () => {
+    if ((state.settings || {}).theme === "auto") applyTheme("auto");
+  });
+}
+
+function themeGridHtml(actual) {
+  return `<div class="themegrid">${THEMES.map(([k, [es, en], , sw]) => {
+    const muestra = sw || ["#0b0f14", "#4f9cf9", "#f4f7fb", "#1d6fd6"];
+    return `<button type="button" class="themecard${actual === k ? " on" : ""}" data-theme-pick="${k}">
+      <span class="tsw">${muestra.map((c) => `<span style="background:${c}"></span>`).join("")}</span>
+      <b>${L(es, en)}</b>${k === "auto" ? `<small>${L("claro u oscuro, como el sistema", "light or dark, like the system")}</small>` : ""}
+    </button>`;
+  }).join("")}</div>`;
 }
 
 function renderSettings() {
@@ -3063,11 +3968,9 @@ function renderSettings() {
         </select>
       </div>
       <div class="setrow">
-        <label for="settheme">${L("Tema", "Theme")}</label>
-        <select id="settheme">
-          <option value="dark" ${st.theme !== "light" ? "selected" : ""}>${L("Oscuro", "Dark")}</option>
-          <option value="light" ${st.theme === "light" ? "selected" : ""}>${L("Claro", "Light")}</option>
-        </select>
+        <label>${L("Tema", "Theme")}</label>
+        <div><input type="hidden" id="settheme" value="${esc(st.theme || "dark")}">${themeGridHtml(st.theme || "dark")}
+          <div class="dim small">${L("Se aplica y se guarda al tocarlo.", "Applied and saved as soon as you pick it.")}</div></div>
       </div>
       <div class="setrow">
         <label for="setservername">${L("Nombre de esta máquina", "Name of this machine")}</label>
@@ -3183,7 +4086,7 @@ function renderSettings() {
         "If SSIM drops below the threshold below at 25% or 50%, the conversion is stopped, the partial file is deleted and the job is marked as an error. The retry option makes a second pass with a temporary lower-RF/ICQ preset; the complete option lets it finish even if the intermediate SSIM is low (it does nothing without retry or the 25%/50% check). The agent writes to a temporary MKV first and remuxes to the final format when done; it only applies to machines with the updated agent.")}</div>
       <div class="setrow">
         <label for="setssimmin">${L("Avisar si el SSIM baja de", "Warn if SSIM drops below")}</label>
-        <div><input id="setssimmin" type="number" min="0.5" max="1" step="0.01" value="${Number(st.ssim_min ?? 0.95)}"></div>
+        <div><input id="setssimmin" type="number" min="0" max="100" step="0.1" value="${ssimToPct(st.ssim_min ?? 0.95)}"> %</div>
       </div>
       <div class="setrow">
         <label for="setssimskipstart">${L("No medir los primeros segundos (cabecera/créditos)", "Skip the first seconds (opening/credits)")}</label>
@@ -3202,20 +4105,20 @@ function renderSettings() {
       </div>
       <div class="setrow">
         <label for="setautoreplacessim">${L("SSIM mínimo para sustituir", "Minimum SSIM to replace")}</label>
-        <div><input id="setautoreplacessim" type="number" min="0.5" max="1" step="0.01" value="${Number(st.auto_replace_ssim ?? 0.98)}"${st.ssim_auto && st.auto_replace ? "" : " disabled"}>
+        <div><input id="setautoreplacessim" type="number" min="50" max="100" step="0.1" value="${ssimToPct(st.auto_replace_ssim ?? 0.98)}"${st.ssim_auto && st.auto_replace ? "" : " disabled"}> %
           <div class="dim small">${L("Solo sustituye si pasan todas las comprobaciones (las 10) y el SSIM es igual o mayor que este valor. Si alguna falla o el SSIM es menor, la conversión se queda en la Cola sin sustituir.", "Only replaces when every check passes (all 10) and SSIM is equal to or above this value. If any check fails or SSIM is lower, the conversion stays in the Queue unreplaced.")}</div>
         </div>
       </div>
       <div class="setrow">
         <label for="settunetarget">${L("SSIM objetivo del afinado", "Tuning target SSIM")}</label>
-        <div><input id="settunetarget" type="number" min="0.5" max="1" step="0.001" value="${Number(st.tune_target ?? 0.98)}">
+        <div><input id="settunetarget" type="number" min="50" max="99.9" step="0.1" value="${ssimToPct(st.tune_target ?? 0.98)}"> %
           <div class="dim small">${L("Valor inicial al abrir el afinado; se puede cambiar antes de empezar.", "Initial value when opening tuning; it can still be changed before starting.")}</div>
         </div>
       </div>
       <div class="setrow">
         <label for="settunemargin">${L("Margen del afinado", "Tuning margin")}</label>
-        <div><input id="settunemargin" type="number" min="0.001" max="0.05" step="0.001" value="${Number(st.tune_margin ?? 0.005)}">
-          <div class="dim small">${L("Margen ± alrededor del objetivo (0,001 a 0,05).", "Margin ± around the target (0.001 to 0.05).")}</div>
+        <div><input id="settunemargin" type="number" min="0.1" max="5" step="0.1" value="${ssimToPct(st.tune_margin ?? 0.005)}"> %
+          <div class="dim small">${L("Margen ± alrededor del objetivo, en puntos (0,1 a 5 %).", "Margin ± around the target, in points (0.1 to 5%).")}</div>
         </div>
       </div>
     </div>
@@ -3447,6 +4350,89 @@ function renderSettings() {
   syncSsimOpts();
   loadPerformance();
   syncBench();
+  settingsNav();
+}
+
+/* ---------------- ajustes: índice y buscador ---------------- */
+// Ajustes es largo: a la izquierda, un buscador y el índice de secciones
+// (pegado mientras se baja). El buscador deja solo las filas que casan con
+// lo escrito (sin acentos ni mayúsculas) y las secciones que tienen alguna.
+const sinAcentos = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+function settingsNav() {
+  const nav = $("#setnav");
+  const box = $("#settingsbox");
+  if (!nav || !box) return;
+  const grupos = [...box.querySelectorAll(".setgroup")];
+  grupos.forEach((g, i) => { g.id = "setsec-" + i; });
+  nav.innerHTML = `<input type="search" id="setsearch" placeholder="${esc(L("Buscar un ajuste…", "Find a setting…"))}" value="${esc(state.setQuery || "")}" autocomplete="off">
+    <nav class="setlinks">${grupos.map((g, i) => {
+      const t = g.querySelector(".settitle");
+      return `<a href="#setsec-${i}" data-sec="${i}">${esc(t ? t.textContent.trim() : "")}<small></small></a>`;
+    }).join("")}</nav>
+    <div class="dim small setnone" hidden>${L("Ningún ajuste coincide.", "No setting matches.")}</div>`;
+  const q = $("#setsearch");
+  q.addEventListener("input", () => { state.setQuery = q.value; settingsFilter(); });
+  nav.querySelectorAll("a[data-sec]").forEach((a) => a.addEventListener("click", (e) => {
+    e.preventDefault();
+    const g = document.getElementById("setsec-" + a.dataset.sec);
+    if (!g) return;
+    const top = g.getBoundingClientRect().top + window.scrollY - (parseInt(getComputedStyle(document.documentElement).getPropertyValue("--top-h")) || 66) - 14;
+    window.scrollTo({ top, behavior: "smooth" });
+    nav.querySelectorAll("a[data-sec]").forEach((x) => x.classList.toggle("on", x === a));
+  }));
+  settingsFilter();
+  settingsSpy();
+}
+
+function settingsFilter() {
+  const box = $("#settingsbox");
+  const nav = $("#setnav");
+  if (!box || !nav) return;
+  const q = sinAcentos(state.setQuery || "").trim();
+  let alguno = false;
+  box.querySelectorAll(".setgroup").forEach((g, i) => {
+    const titulo = sinAcentos((g.querySelector(".settitle") || {}).textContent);
+    const filas = [...g.querySelectorAll(".setrow")];
+    let n = 0;
+    filas.forEach((r) => {
+      const ok = !q || titulo.includes(q) || sinAcentos(r.innerText).includes(q);
+      r.hidden = !ok;
+      if (ok) n += 1;
+    });
+    const visible = !q || n > 0;
+    g.hidden = !visible;
+    alguno = alguno || visible;
+    const a = nav.querySelector(`a[data-sec="${i}"]`);
+    if (a) {
+      a.hidden = !visible;
+      a.querySelector("small").textContent = q && visible ? ` ${n}` : "";
+    }
+  });
+  nav.querySelector(".setnone").hidden = alguno;
+}
+
+// resalta en el índice la sección que se está viendo
+function settingsSpy() {
+  if (state.setSpy) window.removeEventListener("scroll", state.setSpy);
+  state.setSpy = () => {
+    if (state.view !== "settings") return;
+    const tope = (parseInt(getComputedStyle(document.documentElement).getPropertyValue("--top-h")) || 66) + 40;
+    let actual = null;
+    document.querySelectorAll("#settingsbox .setgroup:not([hidden])").forEach((g) => {
+      if (g.getBoundingClientRect().top <= tope) actual = g.id;
+    });
+    if (!actual) { const p = document.querySelector("#settingsbox .setgroup:not([hidden])"); actual = p && p.id; }
+    document.querySelectorAll("#setnav a[data-sec]").forEach((a) =>
+      a.classList.toggle("on", "setsec-" + a.dataset.sec === actual));
+  };
+  window.addEventListener("scroll", state.setSpy, { passive: true });
+  // el desplazamiento suave no siempre manda el último «scroll»
+  if (!state.setSpyEnd) {
+    state.setSpyEnd = true;
+    window.addEventListener("scrollend", () => state.setSpy && state.setSpy());
+  }
+  state.setSpy();
 }
 
 let benchTimer = null;
@@ -3619,7 +4605,7 @@ $("#settingssave").addEventListener("click", async () => {
     ssim_retry: $("#setssimmid").checked && $("#setssimretry").checked,
     ssim_retry_step: Number($("#setssimretrystep").value || 5),
     ssim_complete: $("#setssimmid").checked && $("#setssimcomplete").checked,
-    ssim_min: Number($("#setssimmin").value || 0.95),
+    ssim_min: pctToSsim($("#setssimmin"), 0.95),
     ssim_skip_start: Number($("#setssimskipstart").value || 0),
     ssim_skip_end: Number($("#setssimskipend").value || 0),
     jellyfin_url: $("#setjfurl").value,
@@ -3653,9 +4639,9 @@ $("#settingssave").addEventListener("click", async () => {
     tests_while_encoding: $("#settestswhile").checked,
     pause_encode_on_test: $("#settestpause").checked,
     auto_replace: $("#setautoreplace").checked,
-    auto_replace_ssim: Number($("#setautoreplacessim").value || 0.98),
-    tune_target: Number($("#settunetarget").value || 0.98),
-    tune_margin: Number($("#settunemargin").value || 0.005),
+    auto_replace_ssim: pctToSsim($("#setautoreplacessim"), 0.98),
+    tune_target: pctToSsim($("#settunetarget"), 0.98),
+    tune_margin: pctToSsim($("#settunemargin"), 0.005),
   };
   const wattsOff = [];
   document.querySelectorAll("#setwatts [data-watts]").forEach((el) => {
@@ -3900,8 +4886,8 @@ function tuneFormHtml(p) {
   return `<div class="pltune" data-tuneform="${esc(p.full)}">
     <div class="pltunehead">${L("Afinar perfil", "Tune profile")} · ${esc(p.name)} <span class="dim small">(${L("RF actual", "current RF")}: ${esc(String(p.quality ?? "?"))})</span></div>
     <div class="pltunerow">
-      <label>${L("SSIM objetivo", "Target SSIM")} <input id="tune-target" type="number" min="0.5" max="1" step="0.001" value="${Number((state.settings && state.settings.tune_target) ?? 0.98)}"></label>
-      <label>${L("Margen", "Margin")} ± <input id="tune-margin" type="number" min="0.001" max="0.05" step="0.001" value="${Number((state.settings && state.settings.tune_margin) ?? 0.005)}"></label>
+      <label>${L("SSIM objetivo", "Target SSIM")} <input id="tune-target" type="number" min="50" max="99.9" step="0.1" value="${ssimToPct((state.settings && state.settings.tune_target) ?? 0.98)}"> %</label>
+      <label>${L("Margen", "Margin")} ± <input id="tune-margin" type="number" min="0.1" max="5" step="0.1" value="${ssimToPct((state.settings && state.settings.tune_margin) ?? 0.005)}"> %</label>
     </div>
     <div class="pltunerow">
       <label class="grow">${L("Vídeo de la biblioteca", "Library video")}
@@ -3942,18 +4928,18 @@ function renderTuneStarting() {
   const s = state.tuneStarting;
   if (!box || !s) return;
   box.innerHTML = `<div class="tunebox"><div class="tunehead"><b>${esc(s.preset)}</b> · ${esc(s.name)} · ${L("Preparando…", "Preparing…")}</div>`
-    + `<div class="dim small">${esc(s.worker === "local" ? localName("esta máquina", "this machine") : s.worker)} · SSIM ${esc(String(s.target))} ± ${esc(String(s.margin))}</div>`
+    + `<div class="dim small">${esc(s.worker === "local" ? localName("esta máquina", "this machine") : s.worker)} · SSIM ${esc(fmtSsim(s.target, null))} ± ${esc(fmtSsim(s.margin, null))}</div>`
     + `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:0%"></div></div>`
     + `<div class="dim small">${L("Cortando los fragmentos del afinado…", "Cutting the tuning clips…")}</div></div></div>`;
 }
 
 async function tuneStart(full) {
-  const target = Number($("#tune-target").value);
-  const margin = Number($("#tune-margin").value);
+  const target = pctToSsim($("#tune-target"), NaN);
+  const margin = pctToSsim($("#tune-margin"), NaN);
   const worker = $("#tune-worker").value || "local";
   if (!state.tuneVideo) { toast(L("Elige un vídeo de la biblioteca", "Choose a library video"), "bad"); return; }
-  if (!Number.isFinite(target) || target <= 0 || target >= 1) { toast(L("SSIM objetivo entre 0 y 1", "Target SSIM between 0 and 1"), "bad"); return; }
-  if (!Number.isFinite(margin) || margin <= 0 || margin > 0.05) { toast(L("Margen entre 0,001 y 0,05", "Margin between 0.001 and 0.05"), "bad"); return; }
+  if (!Number.isFinite(target) || target <= 0 || target >= 1) { toast(L("SSIM objetivo entre 0 y 100 %", "Target SSIM between 0 and 100%"), "bad"); return; }
+  if (!Number.isFinite(margin) || margin <= 0 || margin > 0.05) { toast(L("Margen entre 0,1 y 5 %", "Margin between 0.1 and 5%"), "bad"); return; }
   // La ventana aparece antes de esperar al servidor: si no, el botón parece
   // roto mientras se cortan los fragmentos.
   const btn = $("#tune-go");
@@ -3999,7 +4985,7 @@ function tuneStatusText(t) {
 
 async function renderTuneBox() {
   const box = $("#tunebox");
-  if (!box || $("#presetsmodal").hidden) return;
+  if (!box || !presetsShown()) return;
   if (state.tuneStarting) { renderTuneStarting(); return; }
   let d;
   try { d = await (await fetch("/api/tunes?limit=5")).json(); } catch (e) { return; }
@@ -4009,19 +4995,19 @@ async function renderTuneBox() {
   const head = `<div class="tunehead"><b>${esc(t.preset_name || t.preset_full)}</b> · ${esc(t.name || "")} · ${tuneStatusText(t)}`
     + (t.status === "running" ? ` <button class="btn tiny ghost" data-tunecancel="${t.id}">${L("Cancelar", "Cancel")}</button>` : ` <button class="btn tiny ghost" data-tunehide="${t.id}">${L("Ocultar", "Hide")}</button>`)
     + `</div>`;
-  let body = `<div class="dim small">${esc(t.name || "")} · ${esc(t.worker === "local" ? localName("esta máquina", "this machine") : t.worker)} · SSIM ${esc(String(t.target))} ± ${esc(String(t.margin))}</div>`;
+  let body = `<div class="dim small">${esc(t.name || "")} · ${esc(t.worker === "local" ? localName("esta máquina", "this machine") : t.worker)} · SSIM ${esc(fmtSsim(t.target, null))} ± ${esc(fmtSsim(t.margin, null))}</div>`;
   const hist = (t.history || []).map((h) => {
-    const det = (h.parts || []).map((v, i) => L(`Trozo ${i + 1}: ${Number(v).toFixed(4)}`, `Clip ${i + 1}: ${Number(v).toFixed(4)}`)).join(" · ");
+    const det = (h.parts || []).map((v, i) => L(`Trozo ${i + 1}: ${fmtSsim(v)}`, `Clip ${i + 1}: ${fmtSsim(v)}`)).join(" · ");
     const tipParts = [];
     if (det) tipParts.push(`${L("SSIM de cada trozo", "SSIM of each clip")} — ${det}`);
     if (h.tune_ssim != null) {
       const noPasa = Math.abs(h.ssim - t.target) > t.margin;
-      tipParts.push(L(`Prueba independiente (3×20 s): ${Number(h.ssim).toFixed(4)} · afinado (3×10 s): ${Number(h.tune_ssim).toFixed(4)}`,
-        `Independent test (3×20 s): ${Number(h.ssim).toFixed(4)} · tuned (3×10 s): ${Number(h.tune_ssim).toFixed(4)}`)
+      tipParts.push(L(`Prueba independiente (3×20 s): ${fmtSsim(h.ssim)} · afinado (3×10 s): ${fmtSsim(h.tune_ssim)}`,
+        `Independent test (3×20 s): ${fmtSsim(h.ssim)} · tuned (3×10 s): ${fmtSsim(h.tune_ssim)}`)
         + (noPasa ? L(" · no llega al objetivo; se siguió afinando", " · misses the target; tuning continued") : ""));
     }
     const tip = tipParts.join(" — ");
-    return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(Number(h.ssim).toFixed(4))}</span>`;
+    return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(fmtSsim(h.ssim))}</span>`;
   }).join(" ");
   if (t.status === "running" && !(t.parts || []).length) {
     body += `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:0%"></div></div>`
@@ -4030,7 +5016,7 @@ async function renderTuneBox() {
   if (t.status === "running" && (t.parts || []).length) {
     const parts = (t.parts || []).map((p) => {
       const lbl = L(`Trozo ${p.tune_part + 1}`, `Clip ${p.tune_part + 1}`);
-      if (p.status === "done" && p.ssim != null) return `<span class="tunepart ok">${lbl}: SSIM ${Number(p.ssim).toFixed(4)}</span>`;
+      if (p.status === "done" && p.ssim != null) return `<span class="tunepart ok">${lbl}: SSIM ${fmtSsim(p.ssim)}</span>`;
       if (p.status === "queued") return `<span class="tunepart">${lbl}: ${L("en cola", "queued")}</span>`;
       if (p.status === "running") {
         const pct = Math.max(0, Math.min(100, Number(p.progress) || 0));
@@ -4069,7 +5055,7 @@ async function renderTuneBox() {
   if (hist) body += `<div class="tunehistory">${hist}</div>`;
   if (t.status !== "running") {
     const saved = t.result_quality != null
-      ? `<div class="tunesaved">${L("RF guardado", "Saved RF")}: <b>${esc(String(t.result_quality))}</b>${t.result_name ? ` → ${esc(t.result_full || t.result_name)}` : ""} · SSIM ${t.ssim != null ? esc(Number(t.ssim).toFixed(4)) : "—"}</div>`
+      ? `<div class="tunesaved">${L("RF guardado", "Saved RF")}: <b>${esc(String(t.result_quality))}</b>${t.result_name ? ` → ${esc(t.result_full || t.result_name)}` : ""} · SSIM ${t.ssim != null ? esc(fmtSsim(t.ssim)) : "—"}</div>`
       : `<div class="dim small">${L("No se guardó ningún RF.", "No RF was saved.")}</div>`;
     body += saved + (t.message ? `<div class="dim small">${esc(t.message)}</div>` : "");
   }
@@ -4127,11 +5113,17 @@ async function renderPresetsList() {
             <button class="btn tiny tune" data-tune="${esc(p.full)}" title="${esc(L("Busca el RF/ICQ que da el SSIM que le pidas, con 3 fragmentos de 10 s", "Finds the RF/ICQ that gives the SSIM you ask for, using 3 clips of 10 s"))}">${L("Afinar perfil", "Tune profile")}</button>
             <button class="btn tiny dup" data-dup="${esc(p.full)}" title="${esc(L("Crear un perfil nuevo a partir de este", "Create a new profile based on this one"))}">${L("Duplicar", "Duplicate")}</button>
             <button class="btn tiny edit" data-edit="${esc(p.full)}" title="${esc(L("Abre el editor del perfil: CRF y velocidad, y desde ahí «Editar perfil completo…» para cambiar cualquier opción", "Opens the profile editor: CRF and speed, and from there “Full profile edit…” to change any option"))}">${L("Editar", "Edit")}</button>
-            ${p.imported ? `<button class="btn tiny del" data-delpreset="${esc(p.full)}" title="${esc(L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)"))}">${L("Borrar", "Delete")}</button>` : ""}
+            <button class="btn tiny del" data-delpreset="${esc(p.full)}" data-imported="${p.imported ? 1 : ""}" title="${esc(p.imported
+              ? L("Borra este perfil de «Importados» (no se puede deshacer)", "Delete this profile from «Importados» (cannot be undone)")
+              : L("Quita este perfil de la lista (se puede recuperar)", "Remove this profile from the list (can be restored)"))}">${L("Borrar", "Delete")}</button>
           </span>
         </div>${abierto ? presetEditor(p) : ""}${state.tuneForm === p.full ? tuneFormHtml(p) : ""}`;
       }).join("")}
-    </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`);
+    </div>`).join("") || `<p class="dim">${L("No hay perfiles.", "No profiles.")}</p>`)
+    + (d.hidden ? `<div class="plrestore dim small">${L(
+        `${d.hidden} perfil${d.hidden === 1 ? "" : "es"} de fábrica quitado${d.hidden === 1 ? "" : "s"} de la lista.`,
+        `${d.hidden} built-in profile${d.hidden === 1 ? "" : "s"} removed from the list.`)}
+        <button class="btn tiny ghost" data-restorepresets="1">${L("Recuperarlos", "Restore them")}</button></div>` : "");
   if (tenia) box.scrollTop = scroll;
   creatorRestore();
 }
@@ -4340,7 +5332,11 @@ $("#presetslist").addEventListener("click", async (e) => {
   if (dele) {
     const full = dele.dataset.delpreset;
     const nombre = full.split("/").pop();
-    if (!confirm(L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`, `Delete the profile “${nombre}”? This cannot be undone.`))) return;
+    const pregunta = dele.dataset.imported
+      ? L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`, `Delete the profile “${nombre}”? This cannot be undone.`)
+      : L(`¿Quitar el perfil «${nombre}» de la lista? Es de fábrica: no se borra del fichero y lo puedes recuperar al final de la lista.`,
+          `Remove the profile “${nombre}” from the list? It is built in: it is not deleted from the file and you can restore it at the end of the list.`);
+    if (!await askConfirm(pregunta)) return;
     // la fila se va desvaneciendo y encogiendo antes de desaparecer
     const fila = dele.closest(".plitem");
     if (fila) {
@@ -4365,6 +5361,16 @@ $("#presetslist").addEventListener("click", async (e) => {
     if (state.view === "pending") loadPending();
     if (state.view === "settings") renderSettings();
     toast(L("Perfil borrado", "Profile deleted"), "ok");
+    return;
+  }
+  const restore = e.target.closest("[data-restorepresets]");
+  if (restore) {
+    const r = await fetch("/api/presets/restore", { method: "POST" });
+    if (!r.ok) { toast(L("No se pudieron recuperar", "Could not restore them"), "bad"); return; }
+    await loadPresets();
+    fillPendingPresets();
+    await renderPresetsList();
+    toast(L("Perfiles recuperados", "Profiles restored"), "ok");
     return;
   }
   const dup = e.target.closest("[data-dup]");
@@ -4518,7 +5524,7 @@ $("#presetslist").addEventListener("click", async (e) => {
 $("#tunebox").addEventListener("click", async (e) => {
   const c = e.target.closest("[data-tunecancel]");
   if (c) {
-    if (!confirm(L("¿Cancelar el afinado en marcha?", "Cancel the tuning in progress?"))) return;
+    if (!await askConfirm(L("¿Cancelar el afinado en marcha?", "Cancel the tuning in progress?"))) return;
     const r = await fetch(`/api/tunes/${c.dataset.tunecancel}`, { method: "DELETE" });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) toast(d.detail || L("No se pudo cancelar", "Could not cancel"), "bad");
@@ -4529,30 +5535,28 @@ $("#tunebox").addEventListener("click", async (e) => {
   if (h) { state.tuneHide = Number(h.dataset.tunehide); renderTuneBox(); }
 });
 
+// Perfiles es una pestaña más: openPresets(true) pinta la lista y el afinado
+// cuando se entra en ella (desde setView) o se pide desde otro sitio.
+const presetsShown = () => state.view === "presets";
+
 function openPresets(on) {
-  $("#presetsmodal").hidden = !on;
+  if (!on) return;
+  if (!presetsShown()) { setView("presets"); return; }   // setView vuelve aquí
   state.creatorOpts = null;              // las máquinas (y sus codificadores) pueden haber cambiado
-  if (on) {
-    renderPresetsList();
-    renderTuneBox();
-    if (!state.tuneTimer) state.tuneTimer = setInterval(() => {
-      if (!$("#presetsmodal").hidden) renderTuneBox();
-    }, 2000);
-  }
+  renderPresetsList();
+  renderTuneBox();
+  if (!state.tuneTimer) state.tuneTimer = setInterval(() => {
+    if (presetsShown()) renderTuneBox();
+  }, 2000);
 }
 
-$("#presetsbtn").addEventListener("click", () => openPresets(true));
-$("#presetsclose").addEventListener("click", () => openPresets(false));
-$("#presetsmodal").addEventListener("click", (e) => {
-  if (e.target.id === "presetsmodal") openPresets(false);
-});
+$("#presetsbtn").addEventListener("click", () => setView("presets"));
 $("#videoclose").addEventListener("click", closeVideo);
 $("#videomodal").addEventListener("click", (e) => {
   if (e.target.id === "videomodal") closeVideo();
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#videomodal").hidden) closeVideo();
-  else if (e.key === "Escape" && !$("#presetsmodal").hidden) openPresets(false);
 });
 
 async function importPresetFiles(files) {
@@ -4618,7 +5622,7 @@ function markDrop(on) {
 ["dragenter", "dragover"].forEach((ev) => document.addEventListener(ev, (e) => {
   if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
   e.preventDefault();
-  if ($("#presetsmodal").hidden) return;
+  if (!presetsShown()) return;
   markDrop(true);
 }));
 ["dragleave", "dragend"].forEach((ev) => document.addEventListener(ev, () => markDrop(false)));
@@ -4627,12 +5631,12 @@ document.addEventListener("drop", async (e) => {
   if (!files || !files.length) return;
   e.preventDefault();                       // que el navegador no abra el fichero
   markDrop(false);
-  if ($("#presetsmodal").hidden) openPresets(true);
+  if (!presetsShown()) setView("presets");
   await importPresetFiles(files);
 });
 
 $("#presetsclear").addEventListener("click", async () => {
-  if (!confirm(L("¿Quitar todos los perfiles importados? Los de la GUI no se tocan.", "Remove every imported profile? The GUI ones are untouched."))) return;
+  if (!await askConfirm(L("¿Quitar todos los perfiles importados? Los de la GUI no se tocan.", "Remove every imported profile? The GUI ones are untouched."))) return;
   const r = await fetch("/api/presets/import/clear", { method: "POST" });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { toast(d.detail || L("No se pudieron quitar", "Could not remove them"), "bad", 10000); return; }
@@ -4651,12 +5655,11 @@ $("#presetsclear").addEventListener("click", async () => {
   if (p.get("c")) p.get("c").split(",").filter(Boolean).forEach((c) => state.codecs.add(c));
   if (p.get("r") === "1") {
     state.recursive = true;
-    const rb = $("#recursive");
-    if (rb) rb.checked = true;
   }
   await loadSettings();
   applyTheme(state.settings.theme);
   applyI18n();
+  moveTabIndicator(true);
   await loadPresets();
   await loadWorkers();
   await load();
@@ -4674,9 +5677,55 @@ $("#presetsclear").addEventListener("click", async () => {
 // de perfil NO se toca el valor: solo se marca, y Guardar lo rechaza con su
 // rango; recortar ahí convertía un 220 tecleado por error en un CRF 63
 // guardado sin que nadie lo pidiera.
+// SSIM (0–1) siempre como porcentaje: 0.9832 → «98,32 %». Con dec = null,
+// sin ceros de sobra (umbrales y márgenes: 0.95 → «95 %», 0.005 → «0,5 %»).
+function fmtSsim(v, dec = 2) {
+  const n = Number(v);
+  if (v == null || !Number.isFinite(n)) return "—";
+  const txt = dec == null ? String(Math.round(n * 100 * 1000) / 1000) : (n * 100).toFixed(dec);
+  return LANG === "en" ? `${txt}%` : `${txt.replace(".", ",")} %`;
+}
+
+// «Calidad visual» (el SSIM) bien visible y con color: verde desde el 98 %
+// (no se nota), ámbar entre el 95 y el 98 % (pérdida fina), rojo por debajo
+function qualityBadge(v, tip) {
+  const n = Number(v);
+  const nivel = n >= 0.98 ? "ok" : n >= 0.95 ? "mid" : "bad";
+  return `<span class="qbadge ${nivel} tipper tip-up" data-tip="${esc(tip)}">`
+    + `<span class="qlabel">${L("Calidad visual", "Visual quality")}</span> <b>${fmtSsim(v)}</b></span>`;
+}
+
+// para los campos: se escribe en % y se guarda de 0 a 1
+function ssimToPct(v) {
+  return Math.round(Number(v) * 100 * 1000) / 1000;
+}
+
+function pctToSsim(el, def) {
+  const raw = el && String(el.value).trim().replace(",", ".");
+  if (!raw) return def;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.round(n * 1000) / 100000 : def;
+}
+
 function fmtNum(n) {
   return String(n).replace(".", LANG === "en" ? "." : ",");
 }
+
+document.addEventListener("click", async (e) => {
+  const card = e.target.closest && e.target.closest("[data-theme-pick]");
+  if (!card) return;
+  const theme = card.dataset.themePick;
+  applyTheme(theme);
+  document.querySelectorAll("[data-theme-pick]").forEach((c) => c.classList.toggle("on", c === card));
+  const h = $("#settheme");
+  if (h) h.value = theme;
+  if (state.settings) state.settings.theme = theme;
+  const r = await fetch("/api/settings", {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ values: { theme } }),
+  }).catch(() => null);
+  if (!r || !r.ok) toast(L("No se pudo guardar el tema", "Could not save the theme"), "bad");
+});
 
 document.addEventListener("change", (e) => {
   const el0 = e.target;
@@ -4691,7 +5740,7 @@ document.addEventListener("change", (e) => {
   }
   const el = e.target;
   if (!(el instanceof HTMLInputElement) || el.type !== "number" || el.disabled) return;
-  const soloAvisar = !!el.closest("#presetsmodal");
+  const soloAvisar = !!el.closest("#view-presets");
   const raw = String(el.value).trim();
   let hint = el.nextElementSibling && el.nextElementSibling.classList.contains("rangehint")
     ? el.nextElementSibling : null;
@@ -4733,7 +5782,7 @@ document.addEventListener("change", (e) => {
 document.addEventListener("click", async (e) => {
   const b = e.target.closest && e.target.closest("[data-clearsecret]");
   if (!b) return;
-  if (!confirm(L("¿Quitar el valor guardado? Lo que dependa de él dejará de funcionar hasta que pongas otro.",
+  if (!await askConfirm(L("¿Quitar el valor guardado? Lo que dependa de él dejará de funcionar hasta que pongas otro.",
                  "Remove the saved value? Whatever depends on it stops working until you set another."))) return;
   const r = await fetch("/api/settings", {
     method: "PUT", headers: { "Content-Type": "application/json" },

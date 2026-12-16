@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import time
@@ -520,6 +521,108 @@ class TestSustitucion(Base):
                 break
             time.sleep(0.05)
         self.assertIsNone(jobs._state.get("replacing"), "no terminó la sustitución")
+
+    def _limpia(self, *rutas):
+        for r in rutas:
+            self.addCleanup(lambda r=r: os.path.exists(r) and os.unlink(r))
+
+    def test_renombrar_mueve_la_salida_y_lo_apunta(self):
+        nuevo = os.path.join(OUT, "Peliculas", "Peli (2024).mkv")
+        self._limpia(nuevo)
+        job, err = jobs.rename_output(self.jid, "  Peli (2024).mkv ")
+        self.assertIsNone(err)
+        self.assertEqual(job["out_name"], "Peli (2024)")      # sin la extensión
+        self.assertEqual(job["out_path"], nuevo)
+        self.assertFalse(os.path.exists(self.out))
+        self.assertEqual(self.digest(nuevo), b"B" * 1024)
+        # volver al nombre del original lo deja como siempre
+        job, err = jobs.rename_output(self.jid, "Peli")
+        self.assertIsNone(err)
+        self.assertIsNone(job["out_name"])
+        self.assertTrue(os.path.exists(self.out))
+
+    def test_renombrar_quita_cualquier_extension_de_video(self):
+        nuevo = os.path.join(OUT, "Peliculas", "Nueva.mkv")
+        self._limpia(nuevo)
+        job, err = jobs.rename_output(self.jid, "Nueva.avi")
+        self.assertIsNone(err)
+        self.assertEqual(job["out_name"], "Nueva")          # sin «.avi»
+        self.assertEqual(job["out_path"], nuevo)
+        # un punto que no es extensión de vídeo sigue siendo del nombre
+        v2 = os.path.join(OUT, "Peliculas", "Peli.v2.mkv")
+        self._limpia(v2)
+        job, err = jobs.rename_output(self.jid, "Peli.v2")
+        self.assertIsNone(err)
+        self.assertEqual(job["out_name"], "Peli.v2")
+        self.assertEqual(job["out_path"], v2)
+
+    def test_renombrar_rechaza_nombres_malos_y_choques(self):
+        for malo in ("", "   ", "../Fuera", "a/b", ".oculto", "x" * 300):
+            job, err = jobs.rename_output(self.jid, malo)
+            self.assertIsNone(job, malo)
+            self.assertTrue(err, malo)
+        otro = self.write(os.path.join(LIB, "Peliculas", "Ocupado.mkv"), b"Z")
+        self._limpia(otro)
+        job, err = jobs.rename_output(self.jid, "Ocupado")
+        self.assertIsNone(job)
+        self.assertIn("Ocupado.mkv", err)
+        self.assertTrue(os.path.exists(self.out))
+        self.assertEqual(self.digest(otro), b"Z")
+
+    def test_renombrar_solo_terminados_sin_sustituir(self):
+        jid = self.add_job("Cola.mkv", status="queued")
+        self.assertIsNone(jobs.rename_output(jid, "Nada")[0])
+        self.conn.execute("UPDATE jobs SET replaced = 1 WHERE id = ?", (self.jid,))
+        self.conn.commit()
+        self.assertIsNone(jobs.rename_output(self.jid, "Nada")[0])
+
+    def test_sustituir_renombrado_borra_el_original(self):
+        settings.update({"keep_originals": False})
+        jobs.rename_output(self.jid, "Peli Buena")
+        final = os.path.join(LIB, "Peliculas", "Peli Buena.mkv")
+        self._limpia(final)
+        self.run_replace(self.jid)
+        self.assertFalse(os.path.exists(self.orig), "el original se borra")
+        self.assertEqual(self.digest(final), b"B" * 1024)
+        self.assertFalse(os.path.exists(os.path.join(OUT, "Peliculas", "Peli Buena.mkv")))
+        self.assertTrue(self.job(self.jid)["replaced"])
+
+    def test_sustituir_renombrado_con_copia_y_deshacer(self):
+        settings.update({"keep_originals": True})
+        jobs.rename_output(self.jid, "Peli Buena")
+        final = os.path.join(LIB, "Peliculas", "Peli Buena.mkv")
+        salida = os.path.join(OUT, "Peliculas", "Peli Buena.mkv")
+        self._limpia(final, salida)
+        self.addCleanup(shutil.rmtree, os.path.join(LIB, jobs.ORIGINALS_NAME), True)
+        self.run_replace(self.jid)
+        self.assertFalse(os.path.exists(self.orig))
+        self.assertEqual(self.digest(final), b"B" * 1024)
+        ok, err = jobs.undo_replace(self.jid)
+        self.assertTrue(ok, err)
+        self.assertEqual(self.digest(self.orig), b"A" * 2048)
+        self.assertFalse(os.path.exists(final))
+        self.assertEqual(self.digest(salida), b"B" * 1024)
+        self.assertEqual(jobs.validate_replace([self.jid])[1], [])   # se puede repetir
+
+    def test_ver_video_de_un_renombrado_ya_sustituido(self):
+        settings.update({"keep_originals": False})
+        jobs.rename_output(self.jid, "Peli Buena")
+        final = os.path.join(LIB, "Peliculas", "Peli Buena.mkv")
+        self._limpia(final)
+        self.run_replace(self.jid)
+        self.assertEqual(jobs.playable_file(self.job(self.jid)), os.path.realpath(final))
+
+    def test_sustituir_no_pisa_otro_fichero_de_la_biblioteca(self):
+        jobs.rename_output(self.jid, "Peli Buena")
+        self._limpia(os.path.join(OUT, "Peliculas", "Peli Buena.mkv"))
+        # aparece después de renombrar: se comprueba otra vez al sustituir
+        otro = self.write(os.path.join(LIB, "Peliculas", "Peli Buena.mkv"), b"Z")
+        self._limpia(otro)
+        ids, errors = jobs.replace_many([self.jid])
+        self.assertEqual(ids, [])
+        self.assertIn("Peli Buena.mkv", errors[0]["error"])
+        self.assertEqual(self.digest(otro), b"Z")
+        self.assertEqual(self.digest(self.orig), b"A" * 2048)
 
     def test_dry_run_no_toca_nada(self):
         antes = (self.digest(self.orig), self.digest(self.out))
@@ -1837,11 +1940,11 @@ class TestSsimEnElAviso(Base):
 
     def test_linea_de_calidad_y_umbral(self):
         settings.update({"ssim_min": 0.95})
-        self.assertIn("Calidad (SSIM) 0.9871", jobs._linea_ssim(0.9871))
+        self.assertIn("Calidad visual (SSIM) 98,71 %", jobs._linea_ssim(0.9871))
         self.assertNotIn("⚠", jobs._linea_ssim(0.9871))
         bajo = jobs._linea_ssim(0.9)
-        self.assertIn("0.9000", bajo)
-        self.assertIn("umbral 0.95", bajo)
+        self.assertIn("90,00 %", bajo)
+        self.assertIn("umbral 95 %", bajo)
         self.assertEqual(jobs._linea_ssim(None), "")
 
     def test_al_guardar_el_ssim_se_edita_el_aviso(self):
@@ -1858,7 +1961,7 @@ class TestSsimEnElAviso(Base):
         self.assertEqual(mid, 555)
         self.assertIn("Conversión terminada", texto)
         self.assertIn("Peli.mkv", texto)
-        self.assertIn("Calidad (SSIM) 0.9871", texto)
+        self.assertIn("Calidad visual (SSIM) 98,71 %", texto)
 
     def test_sin_mensaje_guardado_no_se_edita_nada(self):
         jid = self.add_job("Otra.mkv", status="done", out_size=1024)
@@ -2142,9 +2245,11 @@ class TestBorrarPerfil(Base):
     def setUp(self):
         super().setUp()
         jobs._clear_imported()
+        jobs.restore_hidden_presets()
 
     def tearDown(self):
         jobs._clear_imported()
+        jobs.restore_hidden_presets()
         super().tearDown()
 
     def nombres(self):
@@ -2167,11 +2272,38 @@ class TestBorrarPerfil(Base):
         self.assertNotIn("Importados/AV1 Prueba (editado)", quedan)
         self.assertIn("Importados/H265 Prueba (editado)", quedan)
 
-    def test_no_borra_los_de_la_gui(self):
+    def visibles(self):
+        return [p["full"] for p in jobs.visible_presets()]
+
+    def test_los_de_la_gui_se_quitan_de_la_lista_sin_tocar_el_fichero(self):
+        with open(jobs.PRESETS_FILE, "rb") as fh:
+            antes = fh.read()
+        ok, err = jobs.delete_preset("AV1 Prueba")
+        self.assertTrue(ok, err)
+        self.assertNotIn("AV1 Prueba", self.visibles())
+        self.assertIn("AV1 Prueba", self.nombres())         # HandBrake lo sigue viendo
+        with open(jobs.PRESETS_FILE, "rb") as fh:
+            self.assertEqual(fh.read(), antes)
+        self.assertEqual(jobs.restore_hidden_presets(), 1)
+        self.assertIn("AV1 Prueba", self.visibles())
+
+    def test_no_quita_el_ultimo_ni_uno_en_cola(self):
+        self.add_job("peli.mkv", status="queued", preset_full="H265 Prueba")
+        ok, err = jobs.delete_preset("H265 Prueba")
+        self.assertFalse(ok)
+        self.assertIn("en cola", err)
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        self.assertTrue(jobs.delete_preset("H265 Prueba")[0])
         ok, err = jobs.delete_preset("AV1 Prueba")
         self.assertFalse(ok)
-        self.assertIn("Importados", err)
-        self.assertIn("AV1 Prueba", self.nombres())
+        self.assertIn("único", err)
+        self.assertEqual(self.visibles(), ["AV1 Prueba"])
+
+    def test_quitar_el_perfil_por_defecto_lo_desmarca(self):
+        settings.update({"default_preset": "AV1 Prueba"})
+        self.assertTrue(jobs.delete_preset("AV1 Prueba")[0])
+        self.assertEqual(settings.get("default_preset"), "")
 
     def test_no_borra_si_esta_en_cola_o_en_marcha(self):
         jobs.edit_preset("AV1 Prueba", quality=28)
@@ -4148,7 +4280,7 @@ class TestRevision150(Base):
         settings.update({"ssim_min": 0})
         linea = jobs._linea_ssim(0.5)
         self.assertNotIn("por debajo", linea)
-        self.assertIn("Calidad (SSIM)", linea)
+        self.assertIn("Calidad visual (SSIM)", linea)
 
     def test_afinar_saltos_progresivos_de_rf(self):
         # muy lejos del objetivo: salto de 5; cerca: salto de 2; si ya hay
@@ -4727,3 +4859,181 @@ class TestPistasBiblioteca(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPistasElegidas(Base):
+    """Pistas elegidas a mano al encolar: mandan sobre el perfil en ese trabajo."""
+
+    AUDIO = [
+        {"n": 1, "lang": "spa", "channels": 6, "codec": "dts", "profile": "DTS-HD MA",
+         "br": 3000, "title": "", "default": True, "comment": False},
+        {"n": 2, "lang": "eng", "channels": 6, "codec": "ac3", "profile": "",
+         "br": 448, "title": "", "default": False, "comment": False},
+        {"n": 3, "lang": "eng", "channels": 2, "codec": "aac", "profile": "",
+         "br": 128, "title": "Commentary", "default": False, "comment": True},
+    ]
+    SUBS = [
+        {"n": 1, "lang": "spa", "codec": "subrip", "forced": True, "default": False, "title": ""},
+        {"n": 2, "lang": "spa", "codec": "hdmv_pgs_subtitle", "forced": False,
+         "default": False, "title": ""},
+    ]
+
+    def setUp(self):
+        super().setUp()
+        self.ruta = os.path.join(LIB, "Peliculas", "Pistas.mkv")
+        for nombre, valor in (("_audio_tracks", self.AUDIO), ("_sub_tracks", self.SUBS)):
+            p = mock.patch.object(jobs, nombre, side_effect=lambda _p, v=valor: [dict(t) for t in v])
+            p.start()
+            self.addCleanup(p.stop)
+
+    def limpia(self, sel, preset=PRESET):
+        return jobs.clean_selection(sel, self.ruta, preset)
+
+    def test_completa_mezcla_y_bitrate_por_defecto(self):
+        sel, err = self.limpia({"audio": [{"n": 1, "enc": "opus"}, {"n": 2, "enc": "copy"}]})
+        self.assertIsNone(err)
+        self.assertEqual(sel["audio"][0], {"n": 1, "enc": "opus", "br": 256, "mix": "5point1"})
+        self.assertEqual(sel["audio"][1], {"n": 2, "enc": "copy", "br": None, "mix": "none"})
+        self.assertEqual(sel["subs"], [])
+
+    def test_rechaza_lo_que_no_cabe(self):
+        malos = [
+            {"audio": [{"n": 9, "enc": "copy"}]},
+            {"audio": [{"n": 1, "enc": "wav"}]},
+            {"audio": [{"n": 1, "enc": "ac3", "mix": "7point1"}]},
+            {"audio": [{"n": 1, "enc": "mp3", "mix": "5point1"}]},
+            {"audio": [{"n": 1, "enc": "opus", "br": 5000}]},
+            {"subs": [{"n": 1, "burn": True}, {"n": 2, "burn": True}]},
+            {"subs": [{"n": 1, "default": True}, {"n": 2, "default": True}]},
+            {"subs": [{"n": 1, "forced": True}]},          # SRT: «solo forzados» saldría vacío
+        ]
+        for m in malos:
+            sel, err = self.limpia(m)
+            self.assertIsNone(sel, m)
+            self.assertTrue(err, m)
+
+    def test_mp4_no_admite_dts_ni_subtitulos_de_imagen(self):
+        with mock.patch.object(jobs, "_preset_audio_cfg", return_value={"format": "av_mp4"}):
+            self.assertIn("MP4", self.limpia({"audio": [{"n": 1, "enc": "copy"}]})[1])
+            self.assertIn("MP4", self.limpia({"subs": [{"n": 2}]})[1])
+            # quemado sí vale
+            self.assertIsNone(self.limpia({"subs": [{"n": 2, "burn": True}]})[1])
+
+    def test_argumentos_de_handbrake(self):
+        sel, _ = self.limpia({
+            "audio": [{"n": 2, "enc": "copy"}, {"n": 1, "enc": "eac3", "br": 640, "mix": "5point1"},
+                      {"n": 1, "enc": "av_aac", "mix": "stereo"}],
+            "subs": [{"n": 1, "default": True}, {"n": 2, "forced": True, "burn": True}]})
+        args = jobs._sel_args(sel, self.ruta, PRESET)
+        val = lambda op: args[args.index(op) + 1]   # noqa: E731
+        self.assertEqual(val("--audio"), "2,1,1")              # el orden manda: la 1.ª es la principal
+        self.assertEqual(val("-E"), "copy:ac3,eac3,av_aac")
+        self.assertEqual(val("-B"), "0,640,160")
+        self.assertEqual(val("--mixdown"), "none,5point1,stereo")
+        self.assertEqual(val("--subtitle"), "1,2")
+        self.assertIn("--subtitle-burned=2", args)
+        self.assertIn("--subtitle-default=1", args)
+        self.assertIn("--subtitle-forced=2", args)
+
+    def test_copiar_dts_hd(self):
+        sel, _ = self.limpia({"audio": [{"n": 1, "enc": "copy"}]})
+        args = jobs._sel_args(sel, self.ruta, PRESET)
+        self.assertEqual(args[args.index("-E") + 1], "copy:dtshd")
+        self.assertIn("dtshd", args[args.index("--audio-copy-mask") + 1])
+
+    def test_sin_pistas_quita_audio_y_subtitulos(self):
+        sel, _ = self.limpia({"audio": [], "subs": []})
+        args = jobs._sel_args(sel, self.ruta, PRESET)
+        self.assertEqual(args[args.index("--audio") + 1], "none")
+        self.assertEqual(args[args.index("--subtitle") + 1], "none")
+
+    def test_subtitulos_se_ordenan_por_pista(self):
+        # aunque lleguen al revés (llamada por API), quemar y por defecto
+        # apuntan a la pista que toca: el índice es el de la salida ordenada
+        sel, err = self.limpia({"subs": [{"n": 2, "forced": True, "burn": True},
+                                         {"n": 1, "default": True}]})
+        self.assertIsNone(err)
+        self.assertEqual([x["n"] for x in sel["subs"]], [1, 2])
+        args = jobs._sel_args(sel, self.ruta, PRESET)
+        self.assertEqual(args[args.index("--subtitle") + 1], "1,2")
+        self.assertIn("--subtitle-burned=2", args)
+        self.assertIn("--subtitle-default=1", args)
+
+    def test_se_guarda_al_encolar_y_manda_en_el_comando(self):
+        self.write(self.ruta, b"x")
+        self.addCleanup(lambda: os.path.exists(self.ruta) and os.unlink(self.ruta))
+        with mock.patch.object(jobs, "start_worker"):
+            ids, _ = jobs.enqueue([self.ruta], PRESET, sels={
+                self.ruta: {"audio": [{"n": 2, "enc": "copy"}], "subs": []}})
+        job = self.job(ids[0])
+        self.assertEqual(jobs.job_selection(job)["audio"][0]["n"], 2)
+        cmd, _out, nota = jobs._build_cmd(job)
+        self.assertEqual(cmd[cmd.index("--audio") + 1], "2")
+        self.assertNotIn("--audio-lang-list", cmd)
+        self.assertIn("a mano", nota)
+        # la verificación espera lo elegido, no lo del perfil
+        prev = jobs.preview_tracks(self.ruta, PRESET, sel=jobs.job_selection(job))
+        self.assertEqual([a["n"] for a in prev["audio_out"]], [2])
+        self.assertTrue(prev["manual"])
+
+    def test_seleccion_mala_no_encola_nada(self):
+        with self.assertRaises(ValueError):
+            jobs.enqueue([self.ruta], PRESET, sels={self.ruta: {"audio": [{"n": 7}]}})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+
+    def test_cambiar_pistas_solo_en_cola(self):
+        jid = self.add_job("Pistas.mkv", status="queued")
+        sel, err = jobs.set_job_tracks(jid, {"audio": [{"n": 1, "enc": "opus"}]})
+        self.assertIsNone(err)
+        self.assertEqual(jobs.job_selection(self.job(jid))["audio"][0]["enc"], "opus")
+        self.assertIsNone(jobs.set_job_tracks(jid, None)[1])              # vuelve al perfil
+        self.assertIsNone(self.job(jid)["track_sel"])
+        hecho = self.add_job("Otra.mkv", status="done")
+        self.assertTrue(jobs.set_job_tracks(hecho, {"audio": []})[1])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe")
+                     and (os.path.exists(jobs.HANDBRAKE) or shutil.which(jobs.HANDBRAKE)),
+                     "necesita ffmpeg y HandBrakeCLI de verdad")
+class TestCodificarDeVerdad(Base):
+    """Una conversión real con HandBrakeCLI: los argumentos de las pistas
+    elegidas a mano tienen que hacer lo que dicen, no solo estar bien escritos.
+    Se salta sola donde no hay HandBrakeCLI (CI, un portátil sin él)."""
+
+    def test_copia_la_pista_elegida_y_descarta_las_demas(self):
+        d = tempfile.mkdtemp(prefix="encode-real-", dir=OUT)
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        src = os.path.join(d, "entrada.mkv")
+        r = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-y",
+             "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10",
+             "-f", "lavfi", "-i", "sine=frequency=440",
+             "-f", "lavfi", "-i", "sine=frequency=880",
+             "-t", "1",
+             "-map", "0:v", "-map", "1:a", "-map", "2:a",
+             "-c:v", "libx264", "-preset", "ultrafast",
+             "-c:a:0", "aac", "-ac:a:0", "2",
+             "-c:a:1", "ac3", "-ac:a:1", "6",
+             "-metadata:s:a:0", "language=spa", "-metadata:s:a:1", "language=eng",
+             src],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual([t["codec"] for t in jobs._audio_tracks(src)], ["aac", "ac3"])
+        sel, err = jobs.clean_selection({"audio": [{"n": 2, "enc": "copy"}], "subs": []},
+                                        src, "My Presets/H265 Prueba")
+        self.assertIsNone(err)
+        out_path = os.path.join(d, "salida.mkv")
+        # los presets de prueba son mínimos y HandBrake real no los importa;
+        # aquí se pasa el vídeo a pelo y se prueban los args de las pistas
+        cmd = ([shutil.which(jobs.HANDBRAKE) or jobs.HANDBRAKE, "-i", src,
+                "-o", out_path, "--format", "av_mkv", "-e", "x265", "-q", "24",
+                "--encoder-preset", "ultrafast", "--no-markers"]
+               + jobs._sel_args(sel, src, "My Presets/H265 Prueba"))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, repr(cmd) + (r.stderr or r.stdout)[-500:])
+        self.assertTrue(os.path.exists(out_path))
+        salida = scanner._probe(out_path)
+        self.assertTrue(salida["probe_ok"])
+        pistas = json.loads(salida["audios"])
+        self.assertEqual([(t["codec"], t["lang"]) for t in pistas], [("ac3", "eng")])
+        self.assertEqual(pistas[0]["channels"], 6)

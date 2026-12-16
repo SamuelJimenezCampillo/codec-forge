@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import json
@@ -5,7 +6,7 @@ import time
 import os
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -314,6 +315,9 @@ def browse(
         for r in frows:
             d = dict(r)
             d["acodecs"] = json.loads(d.get("acodecs") or "[]")
+            # sin el detalle de pistas (fila de antes de la 1.5.3): la web lo
+            # pide al abrir el fichero en vez de enseñar «sin subtítulos»
+            d["tracks_ok"] = d.get("audios") is not None and d.get("subs") is not None
             d["audios"] = json.loads(d.get("audios") or "[]")
             d["subs"] = json.loads(d.get("subs") or "[]")
             d["vcodec"] = d.get("vcodec") or "desconocido"
@@ -379,6 +383,8 @@ class JobRequest(BaseModel):
     paths: list[str]
     preset: str
     worker: str = jobs.LOCAL_WORKER
+    # pistas elegidas a mano: {ruta: {"audio": [...], "subs": [...]}}
+    tracks: dict[str, dict] | None = None
 
 
 class WorkerReq(BaseModel):
@@ -558,12 +564,20 @@ def settings_put(body: SettingsIn):
             "notes": [{"key": n["key"], "text": jobs._T(n["es"], n["en"])} for n in notas]}
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    """Los navegadores lo piden siempre en la raíz: el mismo icono que la web."""
+    return FileResponse(os.path.join(os.path.dirname(os.path.dirname(__file__)), "static", "favicon.svg"),
+                        media_type="image/svg+xml")
+
+
 @app.get("/api/presets")
 def presets():
-    data = jobs.load_presets()
+    data = jobs.visible_presets()
     elegido = (settings.get("default_preset") or "").strip()
     return {
         "presets": data,
+        "hidden": len(jobs.hidden_presets()),
         # el de Ajustes → Conversión si sigue existiendo; si no, el primero propio
         "default": next((p["full"] for p in data if p["full"] == elegido), None)
         or next((p["full"] for p in data if p["mine"]), None)
@@ -637,13 +651,41 @@ def presets_order(body: PresetOrder):
     return {"order": jobs.set_preset_order(body.order)}
 
 
+class FilePath(BaseModel):
+    path: str
+
+
+@app.post("/api/files/tracks")
+def file_tracks(body: FilePath):
+    """Vuelve a leer las pistas de un fichero de la biblioteca y actualiza la caché."""
+    full = jobs.library_path(body.path)
+    if not full:
+        raise HTTPException(400, jobs._T("ruta fuera de la biblioteca", "path outside the library"))
+    row = scanner.probe_one(full)
+    if not row:
+        raise HTTPException(404, jobs._T("no encuentro ese fichero", "file not found"))
+    if not row.get("probe_ok"):
+        raise HTTPException(409, row.get("probe_error") or jobs._T("ffprobe no pudo leerlo",
+                                                                  "ffprobe could not read it"))
+    return {"audios": json.loads(row.get("audios") or "[]"),
+            "subs": json.loads(row.get("subs") or "[]"),
+            "acodecs": json.loads(row.get("acodecs") or "[]"),
+            "acount": row.get("acount") or 0}
+
+
 class PresetDelete(BaseModel):
     full: str = ""
 
 
+@app.post("/api/presets/restore")
+def presets_restore():
+    """Vuelve a enseñar los perfiles de fábrica que se quitaron."""
+    return {"restored": jobs.restore_hidden_presets()}
+
+
 @app.post("/api/presets/delete")
 def presets_delete(body: PresetDelete):
-    """Borra un perfil de «Importados» (los de presets.json son de solo lectura)."""
+    """Borra un perfil importado, o quita de la lista uno de presets.json."""
     ok, err = jobs.delete_preset(body.full)
     if err:
         raise HTTPException(400, err)
@@ -720,7 +762,7 @@ def job_create(req: JobRequest):
     if not req.paths:
         raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
     try:
-        ids, skipped = jobs.enqueue(req.paths, req.preset, req.worker)
+        ids, skipped = jobs.enqueue(req.paths, req.preset, req.worker, sels=req.tracks)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"created": len(ids), "ids": ids, "skipped": skipped}
@@ -839,6 +881,52 @@ def job_video(job_id: int):
                         headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/jobs/{job_id}/audio-tracks")
+def job_audio_tracks(job_id: int):
+    """Pistas de audio del vídeo convertido (para elegir cuál oír al verlo)."""
+    job = jobs.get_job(job_id)
+    if not job or job.get("status") != "done":
+        raise HTTPException(404, jobs._T("no existe ese trabajo terminado", "no such finished job"))
+    pistas = jobs.video_audio_tracks(job)
+    if pistas is None:
+        raise HTTPException(404, jobs._T("el vídeo convertido ya no está", "the converted video is gone"))
+    return {"tracks": pistas}
+
+
+@app.get("/api/jobs/{job_id}/audio")
+async def job_audio(job_id: int, track: int = 1, t: float = 0.0):
+    """Una pista de audio del vídeo convertido, pasada al vuelo a AAC estéreo
+    desde el segundo `t`: el navegador no decodifica AC3, E-AC3, DTS ni TrueHD."""
+    job = jobs.get_job(job_id)
+    f = jobs.playable_file(job) if job and job.get("status") == "done" else None
+    if not f:
+        raise HTTPException(404, jobs._T("el vídeo convertido ya no está", "the converted video is gone"))
+    if track < 1 or track > 64 or not 0 <= t < 10 * 24 * 3600:
+        raise HTTPException(400, jobs._T("pista o segundo no válidos", "invalid track or time"))
+    proc = await asyncio.create_subprocess_exec(
+        *jobs.audio_preview_cmd(f, track, t),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+
+    async def chorro():
+        try:
+            while True:
+                buf = await proc.stdout.read(64 * 1024)
+                if not buf:
+                    break
+                yield buf
+        finally:
+            # el navegador corta al avanzar o al cerrar: ffmpeg no se queda colgado
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.wait()
+
+    return StreamingResponse(chorro(), media_type="audio/aac",
+                             headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/jobs/preview")
 def job_preview(req: JobRequest):
     """Pistas de audio y subtítulos que tendrá cada salida, antes de encolar."""
@@ -948,6 +1036,40 @@ def job_replace(job_id: int, body: Confirm):
     if not ok:
         raise HTTPException(409, err or jobs._T("no se pudo sustituir", "could not replace"))
     return {"ok": True}
+
+
+class TracksIn(BaseModel):
+    sel: dict | None = None
+
+
+@app.get("/api/jobs/{job_id}/tracks")
+def job_tracks_get(job_id: int):
+    info, err = jobs.job_tracks_info(job_id)
+    if err:
+        raise HTTPException(404, err)
+    return info
+
+
+@app.post("/api/jobs/{job_id}/tracks")
+def job_tracks_set(job_id: int, body: TracksIn):
+    """Elige a mano las pistas de un trabajo en cola (sel = null: las del perfil)."""
+    sel, err = jobs.set_job_tracks(job_id, body.sel)
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": True, "sel": sel}
+
+
+class RenameIn(BaseModel):
+    name: str
+
+
+@app.post("/api/jobs/{job_id}/rename")
+def job_rename(job_id: int, body: RenameIn):
+    """Renombra la conversión: al sustituir, el definitivo se llamará así."""
+    job, err = jobs.rename_output(job_id, body.name)
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": True, "out_path": job.get("out_path"), "out_name": job.get("out_name")}
 
 
 @app.post("/api/jobs/{job_id}/undo-replace")

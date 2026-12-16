@@ -515,3 +515,85 @@ class TestFiltroConvertidos(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPistasAlAbrir(Base):
+    """Filas de la caché de antes de guardar las pistas: el detalle de la
+    biblioteca las pide y se leen en el momento (antes salía «—» en subtítulos)."""
+
+    def setUp(self):
+        super().setUp()
+        self.ruta = self.write(os.path.join(LIB, "Peliculas", "Vieja.mkv"), b"x" * 10)
+        self.addCleanup(lambda: os.path.exists(self.ruta) and os.unlink(self.ruta))
+        st = os.stat(self.ruta)
+        self.conn.execute(
+            "INSERT INTO files (path, name, dir, size, vcodec, mtime, ctime, probe_ok, acodecs)"
+            " VALUES (?,?,?,?,?,?,?,1,'[\"aac\"]')",
+            (self.ruta, "Vieja.mkv", os.path.dirname(self.ruta), st.st_size, "h264",
+             st.st_mtime, st.st_ctime))
+        self.conn.commit()
+        self.c = TestClient(main.app, base_url=URL)
+
+    def test_la_lista_avisa_de_que_faltan_las_pistas(self):
+        d = self.c.get("/api/browse", params={"path": "Peliculas"}).json()
+        f = next(x for x in d["files"] if x["name"] == "Vieja.mkv")
+        self.assertFalse(f["tracks_ok"])
+        # y el escaneo normal también la vuelve a sondear
+        self.assertFalse(main.scanner._cached(self.conn, f["size"], f["mtime"], self.ruta))
+
+    def test_leer_pistas_actualiza_la_cache(self):
+        sondeo = {"probe_ok": 1, "probe_error": None, "acodecs": '["aac"]', "acount": 1,
+                  "audios": '[{"lang": "spa", "codec": "aac", "channels": 2, "bitrate": null}]',
+                  "subs": '[{"lang": "eng", "codec": "subrip", "forced": true}]'}
+        with mock.patch.object(main.scanner, "_probe", return_value=sondeo):
+            r = self.c.post("/api/files/tracks", json={"path": self.ruta})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["subs"][0]["lang"], "eng")
+        fila = self.conn.execute("SELECT subs FROM files WHERE path = ?", (self.ruta,)).fetchone()
+        self.assertIn("subrip", fila["subs"])
+
+    def test_no_sale_de_la_biblioteca(self):
+        r = self.c.post("/api/files/tracks", json={"path": "/etc/passwd"})
+        self.assertEqual(r.status_code, 400)
+
+
+class TestAudioAlVerVideo(Base):
+    """«Ver vídeo» con cualquier pista: el servidor la pasa a AAC estéreo."""
+
+    def test_orden_de_ffmpeg(self):
+        cmd = jobs.audio_preview_cmd("/output/x.mkv", 2, 12.5)
+        self.assertEqual(cmd[cmd.index("-ss") + 1], "12.500")
+        self.assertLess(cmd.index("-ss"), cmd.index("-i"))          # salto rápido, antes de -i
+        self.assertEqual(cmd[cmd.index("-map") + 1], "0:a:1")
+        self.assertEqual(cmd[-3:], ["-f", "adts", "pipe:1"])
+
+    def test_pistas_y_si_el_navegador_las_entiende(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "Ver.mkv"), b"x")
+        self.addCleanup(os.unlink, out)
+        jid = self.add_job("Ver.mkv", status="done", out_path=out)
+        pistas = [{"n": 1, "lang": "spa", "codec": "eac3", "channels": 6, "br": None},
+                  {"n": 2, "lang": "eng", "codec": "aac", "channels": 2, "br": None}]
+        c = TestClient(main.app, base_url=URL)
+        with mock.patch.object(jobs, "_audio_tracks", return_value=pistas):
+            d = c.get(f"/api/jobs/{jid}/audio-tracks").json()["tracks"]
+        self.assertEqual([t["browser"] for t in d], [False, True])
+
+    def test_rechaza_pista_o_segundo_raros(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "Ver2.mkv"), b"x")
+        self.addCleanup(os.unlink, out)
+        jid = self.add_job("Ver2.mkv", status="done", out_path=out)
+        c = TestClient(main.app, base_url=URL)
+        self.assertEqual(c.get(f"/api/jobs/{jid}/audio?track=0").status_code, 400)
+        self.assertEqual(c.get(f"/api/jobs/{jid}/audio?track=1&t=-5").status_code, 400)
+        self.assertEqual(c.get("/api/jobs/999999/audio").status_code, 404)
+
+
+class TestTemas(Base):
+    def test_acepta_los_temas_y_rechaza_otros(self):
+        c = TestClient(main.app, base_url=URL)
+        for t in ("auto", "oled", "papel", "contraste"):
+            d = c.put("/api/settings", json={"values": {"theme": t}}).json()
+            self.assertEqual(d["settings"]["theme"], t)
+        d = c.put("/api/settings", json={"values": {"theme": "rosa-chicle"}}).json()
+        self.assertEqual(d["settings"]["theme"], "contraste")      # se queda el que había
+        settings.update({"theme": "dark"})

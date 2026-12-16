@@ -284,11 +284,62 @@ def _row(path):
 
 def _cached(conn, size, mtime, path):
     row = conn.execute(
-        "SELECT size, mtime, audios FROM files WHERE path = ? AND probe_ok = 1", (path,)
+        "SELECT size, mtime, audios, subs FROM files WHERE path = ? AND probe_ok = 1", (path,)
     ).fetchone()
-    # audios NULL = fila antigua sin pistas detalladas: hay que volver a sondear
+    # audios o subs NULL = fila antigua sin pistas detalladas: hay que volver a sondear
     return (bool(row) and row["size"] == size
-            and abs((row["mtime"] or 0) - mtime) < 1 and row["audios"] is not None)
+            and abs((row["mtime"] or 0) - mtime) < 1
+            and row["audios"] is not None and row["subs"] is not None)
+
+
+def _upsert(conn, row):
+    """Guarda (o actualiza) la fila de un fichero sondeado en la caché."""
+    conn.execute(
+        """INSERT INTO files (path, dir, name, ext, size, mtime, ctime,
+               duration, bitrate, container, vcodec, vcodec_raw, vprofile,
+               pix_fmt, bit_depth, width, height, hdr, fps, acodecs, acount,
+               audios, subs, probe_ok, probe_error, scanned_at)
+           VALUES (:path, :dir, :name, :ext, :size, :mtime, :ctime,
+               :duration, :bitrate, :container, :vcodec, :vcodec_raw, :vprofile,
+               :pix_fmt, :bit_depth, :width, :height, :hdr, :fps, :acodecs, :acount,
+               :audios, :subs, :probe_ok, :probe_error, :scanned_at)
+           ON CONFLICT(path) DO UPDATE SET
+               dir=excluded.dir, name=excluded.name, ext=excluded.ext,
+               size=excluded.size, mtime=excluded.mtime, ctime=excluded.ctime,
+               duration=excluded.duration, bitrate=excluded.bitrate,
+               container=excluded.container, vcodec=excluded.vcodec,
+               vcodec_raw=excluded.vcodec_raw, vprofile=excluded.vprofile,
+               pix_fmt=excluded.pix_fmt, bit_depth=excluded.bit_depth,
+               width=excluded.width, height=excluded.height, hdr=excluded.hdr,
+               fps=excluded.fps, acodecs=excluded.acodecs, acount=excluded.acount,
+               audios=excluded.audios, subs=excluded.subs,
+               probe_ok=excluded.probe_ok, probe_error=excluded.probe_error,
+               scanned_at=excluded.scanned_at""",
+        {k: row.get(k) for k in (
+            "path", "dir", "name", "ext", "size", "mtime", "ctime",
+            "duration", "bitrate", "container", "vcodec", "vcodec_raw",
+            "vprofile", "pix_fmt", "bit_depth", "width", "height", "hdr",
+            "fps", "acodecs", "acount", "audios", "subs",
+            "probe_ok", "probe_error", "scanned_at")},
+    )
+
+
+def probe_one(path):
+    """Sondea UN fichero ya y actualiza su fila de la caché. Devuelve la fila
+    (dict) o None si el fichero no existe. Sirve para filas antiguas sin el
+    detalle de pistas: la web las pide al abrir el detalle."""
+    row = _row(path)
+    if not row:
+        return None
+    row.update(_probe(path))
+    row["scanned_at"] = time.time()
+    conn = db.connect()
+    try:
+        _upsert(conn, row)
+        conn.commit()
+    finally:
+        conn.close()
+    return row
 
 
 def scan(force=False):
@@ -337,34 +388,7 @@ def scan(force=False):
                         _set(errors=state["errors"] + 1, done=state["done"] + 1)
                         state["current"] = str(e)[:120]
                         continue
-                    conn.execute(
-                        """INSERT INTO files (path, dir, name, ext, size, mtime, ctime,
-                               duration, bitrate, container, vcodec, vcodec_raw, vprofile,
-                               pix_fmt, bit_depth, width, height, hdr, fps, acodecs, acount,
-                               audios, subs, probe_ok, probe_error, scanned_at)
-                           VALUES (:path, :dir, :name, :ext, :size, :mtime, :ctime,
-                               :duration, :bitrate, :container, :vcodec, :vcodec_raw, :vprofile,
-                               :pix_fmt, :bit_depth, :width, :height, :hdr, :fps, :acodecs, :acount,
-                               :audios, :subs, :probe_ok, :probe_error, :scanned_at)
-                           ON CONFLICT(path) DO UPDATE SET
-                               dir=excluded.dir, name=excluded.name, ext=excluded.ext,
-                               size=excluded.size, mtime=excluded.mtime, ctime=excluded.ctime,
-                               duration=excluded.duration, bitrate=excluded.bitrate,
-                               container=excluded.container, vcodec=excluded.vcodec,
-                               vcodec_raw=excluded.vcodec_raw, vprofile=excluded.vprofile,
-                               pix_fmt=excluded.pix_fmt, bit_depth=excluded.bit_depth,
-                               width=excluded.width, height=excluded.height, hdr=excluded.hdr,
-                               fps=excluded.fps, acodecs=excluded.acodecs, acount=excluded.acount,
-                               audios=excluded.audios, subs=excluded.subs,
-                               probe_ok=excluded.probe_ok, probe_error=excluded.probe_error,
-                               scanned_at=excluded.scanned_at""",
-                        {k: row.get(k) for k in (
-                            "path", "dir", "name", "ext", "size", "mtime", "ctime",
-                            "duration", "bitrate", "container", "vcodec", "vcodec_raw",
-                            "vprofile", "pix_fmt", "bit_depth", "width", "height", "hdr",
-                            "fps", "acodecs", "acount", "audios", "subs",
-                            "probe_ok", "probe_error", "scanned_at")},
-                    )
+                    _upsert(conn, row)
                     if not row.get("probe_ok"):
                         _set(errors=state["errors"] + 1)
                     _set(done=state["done"] + 1, current=row["name"][:120])

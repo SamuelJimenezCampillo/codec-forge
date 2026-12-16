@@ -1740,9 +1740,11 @@ def _clear_imported():
 
 
 def delete_preset(full):
-    """Borra UN perfil de «Importados». Devuelve (ok, error).
+    """Borra UN perfil. Devuelve (ok, error).
 
-    Los de `presets.json` (los de la GUI) son de solo lectura y no se tocan.
+    Los de «Importados» se borran del fichero. Los de `presets.json` (los de
+    fábrica y los de la GUI) no se pueden tocar en disco: se quitan de la
+    lista (se ocultan) y se pueden recuperar.
     Si hay trabajos en cola o en marcha con ese perfil no se borra: se
     quedarían sin perfil al arrancar. Se llevan también sus medidas (tabla
     `stats`), que con el perfil fuera ya no valen para nada.
@@ -1751,9 +1753,7 @@ def delete_preset(full):
     if not full:
         return False, _T("sin perfil", "no profile")
     if not full.startswith("Importados/"):
-        return False, _T(
-            "solo se pueden borrar los perfiles de «Importados» (los de presets.json son de solo lectura)",
-            "only profiles under «Importados» can be deleted (presets.json ones are read-only)")
+        return _hide_preset(full)
     nombre = full.split("/", 1)[1]
     importados = {p.get("PresetName"): p for p in imported_nodes()}
     if nombre not in importados:
@@ -1786,6 +1786,74 @@ def delete_preset(full):
     except Exception:  # noqa: BLE001
         pass
     return True, None
+
+
+def _jobs_using(full):
+    conn = db.connect()
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE preset_full = ? AND status IN ('queued','running')",
+            (full,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def hidden_presets():
+    """Perfiles de presets.json que el usuario ha quitado de la lista."""
+    try:
+        conn = db.connect()
+        try:
+            raw = db.get_meta(conn, "hidden_presets")
+        finally:
+            conn.close()
+        data = json.loads(raw) if raw else []
+        return [str(x) for x in data] if isinstance(data, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _set_hidden_presets(lista):
+    conn = db.connect()
+    try:
+        db.set_meta(conn, "hidden_presets", json.dumps(sorted(set(lista)), ensure_ascii=False))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def visible_presets():
+    """Los perfiles que se enseñan en la web (sin los quitados). HandBrake y
+    los trabajos ya hechos siguen viéndolos todos: el fichero no se toca."""
+    ocultos = set(hidden_presets())
+    return [p for p in load_presets() if p["full"] not in ocultos]
+
+
+def _hide_preset(full):
+    """Quita de la lista un perfil de presets.json (no se borra del fichero)."""
+    visibles = visible_presets()
+    if not any(p["full"] == full for p in visibles):
+        return False, _T("no existe ese perfil", "no such profile")
+    if len(visibles) <= 1:
+        return False, _T("es el único perfil que queda: no se puede quitar",
+                         "it is the only profile left: it cannot be removed")
+    n = _jobs_using(full)
+    if n:
+        return False, _T(
+            f"hay {n} trabajo{'s' if n != 1 else ''} en cola o en marcha con ese perfil: "
+            "espera a que termine o cámbialos de perfil antes de borrarlo",
+            f"{n} job{'s' if n != 1 else ''} queued or running use that profile: "
+            "wait for it to finish or switch them before deleting it")
+    _set_hidden_presets(hidden_presets() + [full])
+    if (cfg.get("default_preset") or "").strip() == full:
+        cfg.update({"default_preset": ""})
+    return True, None
+
+
+def restore_hidden_presets():
+    """Vuelve a enseñar todos los perfiles quitados. Devuelve cuántos eran."""
+    n = len(hidden_presets())
+    _set_hidden_presets([])
+    return n
 
 
 def _preset_order():
@@ -1952,6 +2020,14 @@ def set_request_lang(cabecera):
         _LANG_PETICION.set((str(cabecera or "").strip().lower()[:2]) or None)
     except Exception:  # noqa: BLE001
         pass
+
+
+def ssim_pct(v, dec=2):
+    """SSIM (0–1) como porcentaje legible: 0.9832 → «98,32 %» (en inglés
+    «98.32%»). Con dec=None, sin ceros de sobra (umbrales: 0.95 → «95 %»)."""
+    n = float(v) * 100
+    txt = f"{round(n, 3):g}" if dec is None else f"{n:.{dec}f}"
+    return _T(txt.replace(".", ",") + " %", txt + "%")
 
 
 def _T(es, en):
@@ -2657,7 +2733,8 @@ def _read_audio_tracks(path):
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "a",
              "-show_entries",
-             "stream=index,codec_type,codec_name,channels,bit_rate:stream_tags=language,BPS",
+             "stream=index,codec_type,codec_name,profile,channels,bit_rate"
+             ":stream_tags=language,BPS,title:stream_disposition=default,comment",
              "-of", "json", path],
             capture_output=True, text=True, timeout=90,
         )
@@ -2680,12 +2757,17 @@ def _read_audio_tracks(path):
             if val > 0:
                 br = int(val / 1000)
                 break
+        disp = s.get("disposition") or {}
         tracks.append({
             "n": len(tracks) + 1,
             "lang": lang,
             "channels": int(s.get("channels") or 0),
             "codec": (s.get("codec_name") or "").lower(),
+            "profile": s.get("profile") or "",
             "br": br,
+            "title": (tags.get("title") or "").strip(),
+            "default": bool(disp.get("default")),
+            "comment": bool(disp.get("comment")),
         })
     return tracks
 
@@ -2819,7 +2901,8 @@ def _read_sub_tracks(path):
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "s",
-             "-show_entries", "stream=index,codec_name:stream_tags=language:stream_disposition=forced",
+             "-show_entries", "stream=index,codec_name:stream_tags=language,title"
+             ":stream_disposition=forced,default",
              "-of", "json", path],
             capture_output=True, text=True, timeout=90,
         )
@@ -2831,7 +2914,9 @@ def _read_sub_tracks(path):
         lang = ((st.get("tags") or {}).get("language") or "").strip().lower()
         out.append({"n": len(out) + 1, "lang": _LANG_ALIAS.get(lang, lang) or "und",
                     "codec": (st.get("codec_name") or "").lower(),
-                    "forced": bool((st.get("disposition") or {}).get("forced"))})
+                    "forced": bool((st.get("disposition") or {}).get("forced")),
+                    "default": bool((st.get("disposition") or {}).get("default")),
+                    "title": ((st.get("tags") or {}).get("title") or "").strip()})
     return out
 
 
@@ -2901,11 +2986,247 @@ def _sub_args(preset_full):
             "--all-subtitles" if behavior == "all" else "--first-subtitle"]
 
 
-def preview_tracks(path, preset_full):
+# ------------------------------------------------ pistas elegidas a mano
+# Al encolar se pueden elegir las pistas de cada fichero y, para cada pista de
+# audio, cómo sale (como en la pestaña de audio de HandBrake): copiarla o
+# recodificarla con un códec, bitrate y mezcla. Se guarda en jobs.track_sel y
+# manda sobre las reglas del perfil y de Ajustes solo en ese trabajo.
+#
+#   {"audio": [{"n": 1, "enc": "copy"|"opus"|…, "br": 384|None, "mix": "5point1"|…}],
+#    "subs":  [{"n": 2, "burn": False, "forced": False, "default": False}]}
+#
+# El orden de "audio" es el de la salida: la primera es la principal (HandBrake
+# marca como predeterminada la primera pista de audio). Una misma pista puede
+# salir dos veces (p. ej. copiada y en estéreo).
+SEL_AUDIO_ENC = ("copy", "opus", "av_aac", "eac3", "ac3", "flac24", "mp3", "vorbis")
+SEL_MIXDOWN = ("mono", "stereo", "dpl2", "5point1", "6point1", "7point1")
+SEL_MAX_AUDIO = 16
+SEL_MAX_SUBS = 32
+# en MP4 no caben ni TrueHD ni DTS (ni copiados ni de ninguna forma: se recodifican)
+_SEL_NO_MP4 = {"truehd", "dts", "dtshd"}
+_SEL_NO_MP4_ENC = {"vorbis", "flac24"}
+
+
+def _copy_target(t):
+    """«copy:xxx» de HandBrake para copiar esa pista tal cual, o None si no se puede."""
+    codec = (t.get("codec") or "").lower()
+    if codec == "dts" and re.search(r"HD|MA|X", t.get("profile") or "", re.I):
+        return "copy:dtshd"
+    hb = _HB_COPY.get(codec)
+    return f"copy:{hb}" if hb else None
+
+
+def sel_default_mix(enc, channels):
+    """Mezcla por defecto al recodificar: la del original, hasta lo que admite el códec."""
+    tope = {"ac3": 6, "eac3": 8, "opus": 8, "av_aac": 6, "flac24": 8, "vorbis": 8, "mp3": 2}.get(enc, 2)
+    ch = min(int(channels or 2), tope)
+    if ch >= 8:
+        return "7point1"
+    if ch >= 6:
+        return "5point1"
+    return "mono" if ch == 1 else "stereo"
+
+
+def sel_default_bitrate(enc, mix):
+    """kbps por defecto de cada códec según la mezcla (los de HandBrake, redondeados)."""
+    canales = {"mono": 1, "stereo": 2, "dpl2": 2, "5point1": 6, "6point1": 7, "7point1": 8}.get(mix, 2)
+    tabla = {"opus": {1: 96, 2: 128, 6: 256, 7: 320, 8: 384},
+             "av_aac": {1: 96, 2: 160, 6: 384, 7: 448, 8: 512},
+             "ac3": {1: 96, 2: 192, 6: 448},
+             "eac3": {1: 96, 2: 224, 6: 640, 7: 768, 8: 768},
+             "mp3": {1: 128, 2: 192}, "vorbis": {1: 96, 2: 160, 6: 384, 7: 448, 8: 512}}
+    filas = tabla.get(enc)
+    if not filas:
+        return None                     # copia o sin pérdida: no se fija
+    return filas.get(canales) or filas[max(k for k in filas if k <= canales)]
+
+
+def clean_selection(sel, path, preset_full):
+    """Valida y completa una selección de pistas para ese fichero y perfil.
+
+    Devuelve (selección limpia, None) o (None, error). None/{} = usar el perfil.
+    """
+    if not sel:
+        return None, None
+    if not isinstance(sel, dict):
+        return None, _T("selección de pistas no válida", "invalid track selection")
+    a_src = _audio_tracks(path)
+    if a_src is None:
+        return None, _T("no se pudieron leer las pistas del fichero", "could not read the file's tracks")
+    s_src = _sub_tracks(path) or []
+    pcfg = _preset_audio_cfg(preset_full) or {}
+    mp4 = (pcfg.get("format") or "").endswith("mp4")
+    audio, subs = [], []
+    for a in (sel.get("audio") or [])[:SEL_MAX_AUDIO]:
+        try:
+            n = int(a.get("n"))
+        except (TypeError, ValueError, AttributeError):
+            return None, _T("pista de audio no válida", "invalid audio track")
+        if not 1 <= n <= len(a_src):
+            return None, _T(f"el fichero no tiene la pista de audio {n}",
+                            f"the file has no audio track {n}")
+        t = a_src[n - 1]
+        enc = str(a.get("enc") or "copy").lower()
+        if enc not in SEL_AUDIO_ENC:
+            return None, _T(f"códec de audio no válido: {enc}", f"invalid audio codec: {enc}")
+        if enc == "copy":
+            destino = _copy_target(t)
+            if not destino:
+                return None, _T(f"la pista {n} ({t['codec']}) no se puede copiar: elige un códec",
+                                f"track {n} ({t['codec']}) cannot be copied: pick a codec")
+            if mp4 and destino.split(":", 1)[1] in _SEL_NO_MP4:
+                return None, _T(f"MP4 no admite {t['codec'].upper()}: recodifica la pista {n}",
+                                f"MP4 cannot hold {t['codec'].upper()}: re-encode track {n}")
+            audio.append({"n": n, "enc": "copy", "br": None, "mix": "none"})
+            continue
+        if mp4 and enc in _SEL_NO_MP4_ENC:
+            return None, _T(f"MP4 no admite {enc}", f"MP4 cannot hold {enc}")
+        mix = str(a.get("mix") or "").lower() or sel_default_mix(enc, t["channels"])
+        if mix not in SEL_MIXDOWN:
+            return None, _T(f"mezcla no válida: {mix}", f"invalid mixdown: {mix}")
+        if enc == "mp3" and mix not in ("mono", "stereo", "dpl2"):
+            return None, _T("MP3 solo admite mono o estéreo", "MP3 only supports mono or stereo")
+        if enc == "ac3" and mix in ("6point1", "7point1"):
+            return None, _T("AC3 llega como mucho a 5.1", "AC3 goes up to 5.1")
+        br = a.get("br")
+        if enc == "flac24":
+            br = None
+        elif br in (None, "", 0):
+            br = sel_default_bitrate(enc, mix)
+        else:
+            try:
+                br = int(br)
+            except (TypeError, ValueError):
+                return None, _T("bitrate no válido", "invalid bitrate")
+            if not 32 <= br <= 1536:
+                return None, _T("el bitrate va de 32 a 1536 kbps", "bitrate must be 32–1536 kbps")
+        audio.append({"n": n, "enc": enc, "br": br, "mix": mix})
+    quemadas = 0
+    por_defecto = 0
+    vistos = set()
+    for x in (sel.get("subs") or [])[:SEL_MAX_SUBS]:
+        try:
+            n = int(x.get("n"))
+        except (TypeError, ValueError, AttributeError):
+            return None, _T("pista de subtítulos no válida", "invalid subtitle track")
+        if not 1 <= n <= len(s_src) or n in vistos:
+            return None, _T(f"pista de subtítulos {n} no válida", f"invalid subtitle track {n}")
+        vistos.add(n)
+        burn, forced, default = bool(x.get("burn")), bool(x.get("forced")), bool(x.get("default"))
+        quemadas += burn
+        por_defecto += default and not burn
+        if forced and s_src[n - 1]["codec"] not in _BITMAP_SUBS:
+            # HandBrake filtra los forzados frase a frase, y eso solo existe en
+            # los de imagen (PGS, VobSub): un SRT saldría vacío
+            return None, _T(f"«solo los forzados» solo vale para subtítulos de imagen (pista {n})",
+                            f"“forced only” only works with image subtitles (track {n})")
+        if mp4 and not burn and s_src[n - 1]["codec"] in _BITMAP_SUBS:
+            return None, _T(f"MP4 no admite subtítulos de imagen: quema o quita la pista {n}",
+                            f"MP4 cannot hold image subtitles: burn or drop track {n}")
+        subs.append({"n": n, "burn": burn, "forced": forced, "default": default and not burn})
+    if quemadas > 1:
+        return None, _T("solo se puede quemar una pista de subtítulos",
+                        "only one subtitle track can be burned in")
+    if por_defecto > 1:
+        return None, _T("solo una pista de subtítulos puede ir por defecto",
+                        "only one subtitle track can be the default")
+    # ordenadas por pista: --subtitle-burned/default/forced numeran la lista
+    # de salida, y HandBrake la saca en el orden del fichero, no en el que se
+    # envíe. Así una llamada por API con las pistas al revés quema la misma.
+    subs.sort(key=lambda x: x["n"])
+    return {"audio": audio, "subs": subs}, None
+
+
+def _sel_args(sel, path, preset_full):
+    """Argumentos de HandBrakeCLI para una selección ya validada."""
+    a_src = _audio_tracks(path) or []
+    pcfg = _preset_audio_cfg(preset_full) or {}
+    args = []
+    audio = sel.get("audio") or []
+    if not audio:
+        args += ["--audio", "none"]
+    else:
+        encs = []
+        for a in audio:
+            if a["enc"] == "copy":
+                t = a_src[a["n"] - 1] if a["n"] <= len(a_src) else {}
+                encs.append(_copy_target(t) or "copy")
+            else:
+                encs.append(a["enc"])
+        fb = (pcfg.get("audio_fallback") or "").lower()
+        args += ["--audio", ",".join(str(a["n"]) for a in audio),
+                 "-E", ",".join(encs),
+                 "-B", ",".join(str(a["br"] or 0) for a in audio),
+                 "--mixdown", ",".join(a["mix"] or "none" for a in audio),
+                 # «copy:xxx» explícito: la máscara del perfil no debe impedirlo
+                 "--audio-copy-mask", ",".join(sorted({e.split(":", 1)[1] for e in encs
+                                                       if e.startswith("copy:")}) or ["aac"]),
+                 "--audio-fallback", fb if fb and fb != "none" else "av_aac"]
+    subs = sel.get("subs") or []
+    if not subs:
+        args += ["--subtitle", "none"]
+    else:
+        args += ["--subtitle", ",".join(str(x["n"]) for x in subs)]
+        quema = next((i for i, x in enumerate(subs, 1) if x.get("burn")), None)
+        args += ["--subtitle-burned=%s" % (quema or "none")]
+        defecto = next((i for i, x in enumerate(subs, 1) if x.get("default")), None)
+        args += ["--subtitle-default=%s" % (defecto or "none")]
+        forzadas = [str(i) for i, x in enumerate(subs, 1) if x.get("forced")]
+        if forzadas:
+            args += ["--subtitle-forced=%s" % ",".join(forzadas)]
+    return args
+
+
+_MIX_CH = {"mono": 1, "stereo": 2, "dpl2": 2, "5point1": 6, "6point1": 7, "7point1": 8}
+
+
+def _preview_sel(res, sel, a_src, s_src, pcfg):
+    """preview_tracks con pistas elegidas a mano: sale exactamente lo elegido."""
+    for a in sel.get("audio") or []:
+        if not 1 <= a["n"] <= len(a_src):
+            continue
+        t = a_src[a["n"] - 1]
+        if a["enc"] == "copy":
+            how = "copia " + (_copy_target(t) or "copy").split(":")[-1]
+            ch = t["channels"]
+        else:
+            how = a["enc"]
+            ch = _MIX_CH.get(a.get("mix"), t["channels"])
+        res["audio_out"].append({"n": a["n"], "lang": t["lang"], "codec": t["codec"],
+                                 "how": how, "channels": ch, "enc": a["enc"],
+                                 "br": a.get("br"), "mix": a.get("mix")})
+    if a_src and not res["audio_out"]:
+        res["warnings"].insert(0, _T("la salida NO tendrá audio", "the output will have NO audio"))
+    for x in sel.get("subs") or []:
+        if not 1 <= x["n"] <= len(s_src):
+            continue
+        t = s_src[x["n"] - 1]
+        res["subs_out"].append({"n": x["n"], "lang": t["lang"], "codec": t["codec"],
+                                "how": "quemado" if x.get("burn") else "copia"})
+    res["note"] = _T("pistas elegidas a mano", "tracks picked by hand")
+    res["manual"] = True
+    return res
+
+
+def job_selection(job):
+    """La selección de pistas guardada en un trabajo (dict) o None."""
+    raw = job.get("track_sel") if job else None
+    if not raw:
+        return None
+    try:
+        d = json.loads(raw)
+        return d if isinstance(d, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def preview_tracks(path, preset_full, sel=None):
     """Pistas de audio y subtítulos previstas para la salida. No toca nada.
 
-    Devuelve {audio_in, audio_out, subs_in, subs_out, warnings, note}. Cada pista de
-    salida: {lang, codec, how}. `how` dice si se copia, se recodifica o se quema.
+    Devuelve {audio_in, audio_out, subs_in, subs_out, audio_src, subs_src,
+    warnings, note}. Cada pista de salida: {n, lang, codec, how, enc, br, mix};
+    `how` dice si se copia, se recodifica o se quema y `n` es la pista de
+    origen. Con `sel` (pistas elegidas a mano) sale lo elegido, no lo del perfil.
     """
     pcfg = _preset_audio_cfg(preset_full)
     if not pcfg:
@@ -2913,10 +3234,13 @@ def preview_tracks(path, preset_full):
     a_src = _audio_tracks(path)
     s_src = _sub_tracks(path)
     res = {"audio_in": len(a_src or []), "audio_out": [], "subs_in": len(s_src or []),
-           "subs_out": [], "warnings": [], "note": ""}
+           "subs_out": [], "warnings": [], "note": "",
+           "audio_src": a_src or [], "subs_src": s_src or []}
     if a_src is None:
         res["warnings"].append(_T("ffprobe no pudo leer el fichero", "ffprobe could not read the file"))
         return res
+    if sel:
+        return _preview_sel(res, sel, a_src, s_src or [], pcfg)
 
     mask = pcfg.get("audio_copy_mask") or []
     fallback = pcfg.get("audio_fallback")
@@ -2951,9 +3275,13 @@ def preview_tracks(path, preset_full):
     solo_primero = bool(pcfg.get("audio_secondary_first", True))
     for n, t in enumerate(chosen):
         for enc in (encoders if n == 0 or not solo_primero else encoders[:1]):
-            res["audio_out"].append({"lang": t["lang"], "codec": t["codec"],
-                                     "how": _hb_encode(enc, t["codec"], mask, fb),
-                                     "channels": t["channels"]})
+            how = _hb_encode(enc, t["codec"], mask, fb)
+            copia = how.startswith("copia")
+            res["audio_out"].append({"n": t["n"], "lang": t["lang"], "codec": t["codec"],
+                                     "how": how, "channels": t["channels"],
+                                     "enc": "copy" if copia else how,
+                                     "br": None if copia else pcfg.get("audio_bitrate"),
+                                     "mix": "none" if copia else (pcfg.get("audio_mixdown") or "")})
     if a_src and not res["audio_out"]:
         res["warnings"].insert(0, _T("la salida NO tendrá audio", "the output will have NO audio"))
 
@@ -2966,11 +3294,13 @@ def preview_tracks(path, preset_full):
         sin_sitio = []
         for t in subs:
             if t is quemar:
-                res["subs_out"].append({"lang": t["lang"], "codec": t["codec"], "how": "quemado"})
+                res["subs_out"].append({"n": t["n"], "lang": t["lang"], "codec": t["codec"],
+                                        "how": "quemado"})
             elif mp4 and t["codec"] in _BITMAP_SUBS:
                 sin_sitio.append(t)
             else:
-                res["subs_out"].append({"lang": t["lang"], "codec": t["codec"], "how": "copia"})
+                res["subs_out"].append({"n": t["n"], "lang": t["lang"], "codec": t["codec"],
+                                        "how": "copia"})
         if sin_sitio:
             res["warnings"].append(_T(
                 "MP4 no admite subtítulos de imagen: se pierden %d" % len(sin_sitio),
@@ -3020,7 +3350,31 @@ def preview_many(paths, preset_full, limit=PREVIEW_MAX, worker=None):
     ctx = contextvars.copy_context()
     with ThreadPoolExecutor(max_workers=PREVIEW_THREADS) as pool:
         out = list(pool.map(lambda r: ctx.copy().run(uno, r), rutas))
-    return {"items": out, "unchecked": max(0, len(paths) - limit), "machine_problem": problema}
+    return {"items": out, "unchecked": max(0, len(paths) - limit), "machine_problem": problema,
+            "track_options": track_options(preset_full)}
+
+
+def track_options(preset_full):
+    """Lo que necesita el selector de pistas de la web: códecs, mezclas, kbps
+    por defecto y el formato de salida (MP4 no admite algunas cosas)."""
+    pcfg = _preset_audio_cfg(preset_full) or {}
+    fmt = pcfg.get("format") or "av_mkv"
+    mp4 = fmt.endswith("mp4")
+    enc0 = (pcfg.get("audio_encoder") or "").lower()
+    return {
+        "format": fmt,
+        # lo que copia el perfil: para que una regla «para todos» trate igual
+        # una pista que añade que las que ya elegía el perfil
+        "copy_mask": ([m.split(":", 1)[1] for m in (pcfg.get("audio_copy_mask") or []) if ":" in m]
+                      if enc0 == "copy" else ([enc0.split(":", 1)[1]] if enc0.startswith("copy:") else [])),
+        "profile_copies": enc0.startswith("copy"),
+        "encoders": [e for e in SEL_AUDIO_ENC if not (mp4 and e in _SEL_NO_MP4_ENC)],
+        "mixdowns": list(SEL_MIXDOWN),
+        "bitrates": {e: {m: sel_default_bitrate(e, m) for m in SEL_MIXDOWN}
+                     for e in SEL_AUDIO_ENC},
+        "no_copy_mp4": sorted(_SEL_NO_MP4) if mp4 else [],
+        "bitmap_subs": sorted(_BITMAP_SUBS),
+    }
 
 
 # ISO 639-1 -> 639-2/B: HandBrake compara con los códigos B, así que una pista
@@ -3184,7 +3538,7 @@ def _simulated_tracks(prev, dref):
     return audio, subs
 
 
-def verify_output(src, out, preset_full, size_src=None, tracks_ref=None):
+def verify_output(src, out, preset_full, size_src=None, tracks_ref=None, sel=None):
     """Comprobaciones baratas tras convertir: estructura, duración, pistas y decodificación."""
     checks = []
 
@@ -3289,7 +3643,7 @@ def verify_output(src, out, preset_full, size_src=None, tracks_ref=None):
     # lo previsto con el perfil y los ajustes de audio (mismo cálculo que la
     # previsualización de antes de encolar): una pista de menos es un aviso
     try:
-        prev = preview_tracks(tracks_ref if sim else src, preset_full)
+        prev = preview_tracks(tracks_ref if sim else src, preset_full, sel=sel)
     except Exception:  # noqa: BLE001
         prev = None
 
@@ -3800,11 +4154,11 @@ def save_ssim(job_id, value, error=None, frags=None):
         raw_min = cfg.get("ssim_min")
         umbral = 0.95 if raw_min is None else float(raw_min)
         if value < umbral:
-            notify_event("quality", _T(f"⚠ <b>Calidad baja</b>\n<i>{_tg(name[:80])}</i>\n"
-                                       f"SSIM {value:.4f} (umbral {umbral:.2f})",
-                                       f"⚠ <b>Low quality</b>\n<i>{_tg(name[:80])}</i>\n"
-                                       f"SSIM {value:.4f} (threshold {umbral:.2f})"),
-                         {"name": f"{name[:60]} (SSIM {value:.3f})"})
+            notify_event("quality", _T(f"⚠ <b>Calidad visual baja</b>\n<i>{_tg(name[:80])}</i>\n"
+                                       f"SSIM {ssim_pct(value)} (umbral {ssim_pct(umbral, None)})",
+                                       f"⚠ <b>Low visual quality</b>\n<i>{_tg(name[:80])}</i>\n"
+                                       f"SSIM {ssim_pct(value)} (threshold {ssim_pct(umbral, None)})"),
+                         {"name": f"{name[:60]} (SSIM {ssim_pct(value, 1)})"})
     except Exception:  # noqa: BLE001
         pass
     # autosustitución: solo si esta conversión quedó pendiente de SSIM y lo pasó
@@ -4389,12 +4743,19 @@ def _build_cmd(job):
         # del mismo vídeo pueden salir con anchos distintos. Un píxel menos
         # desalinea el SSIM y lo hunde aunque el encode sea bueno.
         cmd += ["--crop", "0:0:0:0"]
-    audio_args, note = _audio_plan(origen, job["preset_full"] or "")
+    sel = None if es_prueba else job_selection(job)
+    if sel is not None:
+        # pistas elegidas a mano al encolar: mandan sobre el perfil y Ajustes
+        audio_args, note = _sel_args(sel, origen, job["preset_full"] or ""), \
+            _T(" (pistas elegidas a mano)", " (tracks picked by hand)")
+    else:
+        audio_args, note = _audio_plan(origen, job["preset_full"] or "")
     if job.get("tune_q") is not None:
         # afinado de perfil: el RF de esa iteración manda sobre el del perfil
         cmd += ["-q", f"{float(job['tune_q']):g}"]
     cmd += audio_args
-    cmd += _sub_args(job["preset_full"] or "")
+    if sel is None:
+        cmd += _sub_args(job["preset_full"] or "")
     return cmd, out_base + ext, note
 
 
@@ -4542,13 +4903,13 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep, job=None):
             if val is None:
                 continue
             try:
-                _update(conn, job_id, message="SSIM al %g%%: %.4f" % (pct_m, val))
+                _update(conn, job_id, message="SSIM al %g%%: %s" % (pct_m, ssim_pct(val)))
             except Exception:  # noqa: BLE001
                 pass
-            keep("SSIM al %g%%: %.4f (umbral %.2f)" % (pct_m, val, mid["ssim_min"]))
+            keep("SSIM al %g%%: %s (umbral %s)" % (pct_m, ssim_pct(val), ssim_pct(mid["ssim_min"], None)))
             if val < mid["ssim_min"]:
-                aviso = ("SSIM al %g%% %.4f por debajo del umbral %.2f"
-                         % (pct_m, val, mid["ssim_min"]))
+                aviso = ("SSIM al %g%% %s por debajo del umbral %s"
+                         % (pct_m, ssim_pct(val), ssim_pct(mid["ssim_min"], None)))
                 if mid["retry"] and not mid["retried"]:
                     outcome = "retry"
                     mid["retry_requested"] = True
@@ -4935,7 +5296,8 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             size = None
         _fix_owner(final)
         try:
-            checks = verify_output(job["path"], final, job["preset_full"] or "")
+            checks = verify_output(job["path"], final, job["preset_full"] or "",
+                                   sel=job_selection(job))
         except Exception as e:  # noqa: BLE001
             checks = [{"label": "verificación", "ok": False, "detail": str(e)[:160]}]
         ok = bool(checks) and all(c["ok"] for c in checks)
@@ -5159,9 +5521,9 @@ def _linea_ssim(valor):
     except (TypeError, ValueError):
         return ""
     if v < umbral:
-        return _T(f"\n⚠️ Calidad (SSIM) {v:.4f}, por debajo del umbral {umbral:.2f}",
-                  f"\n⚠️ Quality (SSIM) {v:.4f}, below the {umbral:.2f} threshold")
-    return _T(f"\n🎚️ Calidad (SSIM) {v:.4f}", f"\n🎚️ Quality (SSIM) {v:.4f}")
+        return _T(f"\n⚠️ Calidad visual (SSIM) {ssim_pct(v)}, por debajo del umbral {ssim_pct(umbral, None)}",
+                  f"\n⚠️ Visual quality (SSIM) {ssim_pct(v)}, below the {ssim_pct(umbral, None)} threshold")
+    return _T(f"\n🎚️ Calidad visual (SSIM) {ssim_pct(v)}", f"\n🎚️ Visual quality (SSIM) {ssim_pct(v)}")
 
 
 def _done_message_con_ssim(job, valor):
@@ -6366,15 +6728,15 @@ def _tune_verify_finish(job_id):
         if abs(s - objetivo) <= margen + 1e-9:
             tune_ssim = (entrada or {}).get("tune_ssim")
             if tune_ssim is None:
-                msg = _T(f"prueba independiente {s:.4f} dentro del objetivo "
-                         f"({objetivo:g} ± {margen:g})",
-                         f"independent test {s:.4f} within the target "
-                         f"({objetivo:g} ± {margen:g})")
+                msg = _T(f"prueba independiente {ssim_pct(s)} dentro del objetivo "
+                         f"({ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)})",
+                         f"independent test {ssim_pct(s)} within the target "
+                         f"({ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)})")
             else:
-                msg = _T(f"afinado {float(tune_ssim):.4f} (3×10 s); prueba independiente "
-                         f"{s:.4f} (3×20 s) dentro de {objetivo:g} ± {margen:g}",
-                         f"tuned {float(tune_ssim):.4f} (3×10 s); independent test "
-                         f"{s:.4f} (3×20 s) within {objetivo:g} ± {margen:g}")
+                msg = _T(f"afinado {ssim_pct(tune_ssim)} (3×10 s); prueba independiente "
+                         f"{ssim_pct(s)} (3×20 s) dentro de {ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)}",
+                         f"tuned {ssim_pct(tune_ssim)} (3×10 s); independent test "
+                         f"{ssim_pct(s)} (3×20 s) within {ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)}")
             conn = db.connect()
             try:
                 conn.execute("UPDATE tunes SET verify_job = NULL, history = ? WHERE id = ?",
@@ -6607,8 +6969,8 @@ def _tune_advance_locked(tune_id):
             conn.commit()
             conn.close()
             msg = _T(
-                f"no se llegó a {objetivo:g} ± {margen:g}; se guarda el RF más cercano ({best['ssim']:.4f})",
-                f"could not reach {objetivo:g} ± {margen:g}; saving the closest RF ({best['ssim']:.4f})")
+                f"no se llegó a {ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)}; se guarda el RF más cercano ({ssim_pct(best['ssim'])})",
+                f"could not reach {ssim_pct(objetivo, None)} ± {ssim_pct(margen, None)}; saving the closest RF ({ssim_pct(best['ssim'])})")
             _tune_finish(tune_id, float(best["quality"]), float(best["ssim"]), history, "failed", msg)
             return
         tune["iteration"] = it + 1
@@ -6769,7 +7131,9 @@ def _resume_stale_test_pause(worker=None):
 
 
 # ---------------------------------------------------------------- api helpers
-def enqueue(paths, preset, worker=LOCAL_WORKER):
+def enqueue(paths, preset, worker=LOCAL_WORKER, sels=None):
+    """Encola conversiones. `sels` ({ruta: selección}) son las pistas elegidas
+    a mano para algunos ficheros; se validan todas antes de encolar nada."""
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
         raise ValueError(_T("perfil desconocido", "unknown profile"))
@@ -6777,6 +7141,16 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     problema = encoder_problem(worker or LOCAL_WORKER, preset)
     if problema:
         raise ValueError(problema)
+    limpias = {}
+    for raw, sel in (sels or {}).items():
+        ruta = library_path(raw)
+        if not ruta or not sel:
+            continue
+        limpia, err = clean_selection(sel, ruta, preset)
+        if err:
+            raise ValueError(f"{os.path.basename(ruta)}: {err}")
+        if limpia is not None:
+            limpias[ruta] = json.dumps(limpia, ensure_ascii=False)
 
     conn = db.connect()
     created = []
@@ -6815,8 +7189,10 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
         prio += 10
         cur = conn.execute(
             "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
-            " status, created, worker, priority) VALUES (?,?,?,?,?,?,?,'queued',?,?,?)",
-            (p, rel, name, size, dur, leaf, preset, now, worker or LOCAL_WORKER, prio),
+            " status, created, worker, priority, track_sel)"
+            " VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?)",
+            (p, rel, name, size, dur, leaf, preset, now, worker or LOCAL_WORKER, prio,
+             limpias.get(p)),
         )
         created.append(cur.lastrowid)
     conn.commit()
@@ -6824,6 +7200,43 @@ def enqueue(paths, preset, worker=LOCAL_WORKER):
     if created and (worker or LOCAL_WORKER) == LOCAL_WORKER:
         start_worker()
     return created, skipped
+
+
+def set_job_tracks(job_id, sel):
+    """Cambia (o quita, con None) las pistas elegidas de un trabajo en cola."""
+    job = get_job(job_id)
+    if not job:
+        return None, _T("no existe ese trabajo", "no such job")
+    if job.get("status") != "queued" or (job.get("kind") or "") in ("bench", "test"):
+        return None, _T("solo se pueden cambiar las pistas de un trabajo en cola",
+                        "tracks can only be changed for a queued job")
+    limpia, err = clean_selection(sel, job["path"], job.get("preset_full") or "")
+    if err:
+        return None, err
+    conn = db.connect()
+    try:
+        # condición en el UPDATE: si justo ha arrancado, no se cambia a medias
+        cur = conn.execute("UPDATE jobs SET track_sel = ? WHERE id = ? AND status = 'queued'",
+                           (json.dumps(limpia, ensure_ascii=False) if limpia else None, job_id))
+        conn.commit()
+    finally:
+        conn.close()
+    if not cur.rowcount:
+        return None, _T("el trabajo ya ha empezado", "the job has already started")
+    return limpia, None
+
+
+def job_tracks_info(job_id):
+    """Pistas del fichero de un trabajo, lo que haría el perfil y lo elegido."""
+    job = get_job(job_id)
+    if not job:
+        return None, _T("no existe ese trabajo", "no such job")
+    perfil = preview_tracks(job["path"], job.get("preset_full") or "")
+    sel = job_selection(job)
+    return {"profile": perfil, "sel": sel,
+            "manual": preview_tracks(job["path"], job.get("preset_full") or "", sel=sel) if sel else None,
+            "track_options": track_options(job.get("preset_full") or ""),
+            "editable": job.get("status") == "queued"}, None
 
 
 def get_job(job_id):
@@ -7557,13 +7970,39 @@ def playable_file(job):
     if job.get("replaced") and out:
         src = (job.get("path") or "").strip()
         if src:
-            same_ext = os.path.splitext(src)[1].lower() == os.path.splitext(out)[1].lower()
-            dest = src if same_ext else os.path.splitext(src)[0] + os.path.splitext(out)[1]
+            # el mismo cálculo que al sustituir (extensión nueva o nombre
+            # cambiado desde la cola), pero sobre el montaje de lectura
+            dest = _replace_dest(job, src)
             real = os.path.realpath(dest)
             root = os.path.realpath(LIBRARY_ROOT)
             if real.startswith(root + os.sep) and os.path.isfile(real):
                 return real
     return output_file(job)
+
+
+# ------------------------------------------------ audio para «Ver vídeo»
+# Los navegadores no decodifican AC3, E-AC3, DTS ni TrueHD (y con varias
+# pistas eligen la primera que entienden). Para oír cualquier pista, el
+# servidor la pasa al vuelo a AAC estéreo y la web la reproduce junto al vídeo.
+BROWSER_AUDIO = {"aac", "opus", "mp3", "flac", "vorbis"}
+
+
+def video_audio_tracks(job):
+    """Pistas de audio del vídeo de un trabajo terminado, para el reproductor."""
+    f = playable_file(job)
+    if not f:
+        return None
+    pistas = _audio_tracks(f) or []
+    return [{"n": t["n"], "lang": t["lang"], "codec": t["codec"], "channels": t["channels"],
+             "title": t.get("title") or "", "browser": t["codec"] in BROWSER_AUDIO}
+            for t in pistas]
+
+
+def audio_preview_cmd(path, n, start=0.0):
+    """ffmpeg que saca la pista de audio n (1-based) desde `start` en AAC estéreo."""
+    return ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{max(0.0, float(start)):.3f}",
+            "-i", path, "-map", f"0:a:{int(n) - 1}", "-vn", "-sn", "-dn",
+            "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-f", "adts", "pipe:1"]
 
 
 def _remove_output(job):
@@ -8183,6 +8622,107 @@ def _move_with_progress(src, dst, prog):
     os.unlink(src)
 
 
+def _replace_dest(job, src_rw):
+    """Dónde queda la conversión en la biblioteca al sustituir.
+
+    Sin renombrar y con la misma extensión, en el sitio exacto del original; si
+    cambia la extensión (mp4 → mkv), junto a él con la nueva; si se renombró
+    desde la cola (out_name), en la misma carpeta con ese nombre.
+    """
+    ext_out = os.path.splitext(job.get("out_path") or "")[1]
+    nombre = (job.get("out_name") or "").strip()
+    if not nombre and os.path.splitext(src_rw)[1].lower() == ext_out.lower():
+        return src_rw
+    stem = nombre or os.path.splitext(os.path.basename(src_rw))[0]
+    return os.path.join(os.path.dirname(src_rw), stem + ext_out)
+
+
+_OUT_NAME_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".mts",
+                  ".webm", ".mpg", ".mpeg", ".wmv", ".flv"}
+
+
+def _clean_out_name(raw, ext):
+    """Nombre de fichero (sin extensión) válido para renombrar una conversión,
+    o (None, error). Si traen una extensión de vídeo (la de la salida u otra),
+    se quita."""
+    nombre = " ".join(str(raw or "").split())
+    # la extensión de salida (o la de otro vídeo: «Peli.avi» con salida mkv)
+    # no es parte del nombre; si no, quedaría «Peli.avi.mkv»
+    base, suyo = os.path.splitext(nombre)
+    if suyo and (ext and suyo.lower() == ext.lower()
+                 or suyo.lower() in _OUT_NAME_EXTS):
+        nombre = base.rstrip()
+    if not nombre:
+        return None, _T("el nombre no puede estar vacío", "the name cannot be empty")
+    if any(c in nombre for c in "/\\\0") or nombre in (".", "..") or nombre.startswith("."):
+        return None, _T("ese nombre no vale: sin «/», «\\» ni punto al principio",
+                        "invalid name: no «/», «\\» or leading dot")
+    if len((nombre + ext).encode("utf-8")) > 240:
+        return None, _T("el nombre es demasiado largo", "the name is too long")
+    return nombre, None
+
+
+def rename_output(job_id, raw_name):
+    """Renombra el fichero convertido de un trabajo terminado y sin sustituir.
+
+    Se renombra en la carpeta de salida y se apunta el nombre: al sustituir, el
+    definitivo de la biblioteca se llama así (y el original se borra o va a
+    _Originales como siempre). Poner el nombre del original lo deja como antes.
+    Devuelve (trabajo, None) o (None, error).
+    """
+    job = get_job(job_id)
+    if not job:
+        return None, _T("no existe ese trabajo", "no such job")
+    if (job.get("kind") or "") in ("bench", "test"):
+        return None, _T("las pruebas no se renombran", "tests cannot be renamed")
+    if job.get("status") != "done":
+        return None, _T("solo se renombran conversiones terminadas",
+                        "only finished conversions can be renamed")
+    if job.get("replaced"):
+        return None, _T("ya está sustituido: renómbralo en la biblioteca",
+                        "already replaced: rename it in the library")
+    out = job.get("out_path") or ""
+    if not out or not os.path.exists(out):
+        return None, _T("la conversión ya no está en disco", "the conversion is no longer on disk")
+    ext = os.path.splitext(out)[1]
+    nombre, err = _clean_out_name(raw_name, ext)
+    if err:
+        return None, err
+    try:
+        _rel, src_rw = _swap_paths(job)
+    except ValueError as e:
+        return None, str(e)
+    stem_orig = os.path.splitext(os.path.basename(job["path"]))[0]
+    guardar = None if nombre == stem_orig else nombre
+    nuevo = os.path.join(os.path.dirname(out), nombre + ext)
+    if not _inside(OUTPUT_ROOT, nuevo):
+        return None, _T("ruta de salida fuera de la carpeta de convertidos",
+                        "output path outside the output folder")
+    # en la biblioteca no se pisa nunca otro fichero: se avisa ya, no al sustituir
+    destino = _replace_dest(dict(job, out_name=guardar), src_rw)
+    if destino != src_rw and os.path.exists(destino) and not (
+            os.path.exists(src_rw) and os.path.samefile(destino, src_rw)):
+        return None, _T(f"en la biblioteca ya hay un «{os.path.basename(destino)}»",
+                        f"the library already has a «{os.path.basename(destino)}»")
+    with _lock:
+        cur = _state.get("replacing")
+        if isinstance(cur, dict) and job_id in (cur.get("ids") or []):
+            return None, _T("se está sustituyendo: espera a que termine",
+                            "it is being replaced: wait until it finishes")
+        if nuevo != out:
+            if os.path.exists(nuevo) and not os.path.samefile(nuevo, out):
+                return None, _T(f"en la carpeta de salida ya hay un «{os.path.basename(nuevo)}»",
+                                f"the output folder already has a «{os.path.basename(nuevo)}»")
+            os.rename(out, nuevo)
+        conn = db.connect()
+        try:
+            _update(conn, job_id, out_path=nuevo, out_name=guardar)
+            conn.commit()
+        finally:
+            conn.close()
+    return get_job(job_id), None
+
+
 def _prepare_replace(job_id):
     """Comprueba que el trabajo se puede sustituir y calcula rutas. (item, error)."""
     conn = db.connect()
@@ -8212,6 +8752,14 @@ def _prepare_replace(job_id):
     if not os.path.exists(src_rw):
         return None, _T("no encuentro el original en el montaje de escritura",
                         "cannot find the original in the writable mount")
+    dest = _replace_dest(job, src_rw)
+    if not _inside(LIBRARY_RW, dest):
+        return None, _T("ruta fuera de la biblioteca", "path outside the library")
+    # el destino es otro fichero que ya existe (nombre nuevo, o la misma
+    # película con la otra extensión): nunca se pisa
+    if dest != src_rw and os.path.exists(dest) and not os.path.samefile(dest, src_rw):
+        return None, _T(f"en la biblioteca ya hay un «{os.path.basename(dest)}»",
+                        f"the library already has a «{os.path.basename(dest)}»")
 
     backup = None
     if keep_originals():
@@ -8223,7 +8771,7 @@ def _prepare_replace(job_id):
         while os.path.exists(backup):
             backup = os.path.join(dest_dir, f"{os.path.splitext(rel)[0]} ({n}){os.path.splitext(rel)[1]}")
             n += 1
-    return {"job": job, "backup": backup, "src_rw": src_rw}, None
+    return {"job": job, "backup": backup, "src_rw": src_rw, "dest": dest}, None
 
 
 def replace_original(job_id):
@@ -8421,6 +8969,8 @@ def _do_replace_batch(items):
             fail_n += 0 if ok else 1
             if ok:
                 cambiados.append(job.get("rel") or job["path"][len(LIBRARY_ROOT) + 1:])
+                if item.get("dest") and item["dest"] != item["src_rw"]:
+                    cambiados.append(os.path.relpath(item["dest"], LIBRARY_RW))
         if not notify_each:
             notify_event("replace", _T(f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
                                        + (f", {fail_n} con error" if fail_n else "")
@@ -8441,10 +8991,12 @@ def _replace_one(item, notify_item=True):
     """Mueve la conversión al sitio del original. Devuelve (ok, error)."""
     job, backup, src_rw = item["job"], item["backup"], item["src_rw"]
     out = job["out_path"]
-    same_ext = os.path.splitext(job["path"])[1].lower() == os.path.splitext(out)[1].lower()
-    dest = src_rw if same_ext else os.path.splitext(src_rw)[0] + os.path.splitext(out)[1]
+    dest = item.get("dest") or _replace_dest(job, src_rw)
+    # el mismo fichero con otro nombre solo en mayúsculas (sistema de ficheros
+    # que no las distingue): el original no se borra aparte, sería el nuevo
+    alias = dest != src_rw and os.path.exists(dest) and os.path.samefile(dest, src_rw)
     rel = job["path"][len(LIBRARY_ROOT) + 1:] if job.get("path", "").startswith(LIBRARY_ROOT + "/") else ""
-    rel_new = rel if dest == src_rw else os.path.splitext(rel)[0] + os.path.splitext(out)[1]
+    rel_new = rel if dest == src_rw else os.path.relpath(dest, LIBRARY_RW)
     # antes de mover nada: qué tenía visto cada usuario en el ítem de Jellyfin
     # (si el fichero cambia de extensión, Jellyfin lo verá como uno nuevo)
     watch = None
@@ -8489,14 +9041,14 @@ def _replace_one(item, notify_item=True):
                 os.replace(out, dest)
                 prog.add(total)
                 prog.finish_file()
-                if dest != src_rw:
-                    os.unlink(src_rw)                   # extensión distinta: fuera el original
+                if dest != src_rw and not alias:
+                    os.unlink(src_rw)                   # otro nombre o extensión: fuera el original
             except OSError as e:
                 if e.errno != errno.EXDEV:
                     raise
                 _copy_file_progress(out, tmp, prog, total)
                 os.replace(tmp, dest)                   # sustituye el original de golpe
-                if dest != src_rw:
+                if dest != src_rw and not alias:
                     os.unlink(src_rw)
                 os.unlink(out)                          # la conversión ya vive en la biblioteca
         _fix_owner(dest)
@@ -8590,7 +9142,9 @@ def undo_replace(job_id):
     # la conversión puede tener otra extensión que el original (mp4 → mkv): se
     # devuelve a SU ruta de salida, no a la del original, o el trabajo se queda
     # sin fichero y ya no se puede volver a sustituir
-    cur = src_rw if os.path.exists(src_rw) else os.path.splitext(src_rw)[0] + os.path.splitext(job["out_path"] or "")[1]
+    # y con el nombre que se le dio desde la cola, si se renombró
+    dest = _replace_dest(job, src_rw)
+    cur = dest if os.path.exists(dest) else src_rw
     salida = job.get("out_path") or ""
     raiz = OUTPUT_ROOT.rstrip("/") + "/"
     if not salida.startswith(raiz):
@@ -8619,7 +9173,7 @@ def undo_replace(job_id):
         return False, f"{type(e).__name__}: {e}"
     _update(conn, job_id, replaced=0, replaced_at=None, backup_path=None,
             message="sustitución deshecha")
-    _media_refresh_async([rel])
+    _media_refresh_async([rel] + ([os.path.relpath(cur, LIBRARY_RW)] if cur != src_rw else []))
     conn.commit()
     conn.close()
     # la biblioteca cambió (vuelve el original y desaparece el .mkv): sin esto

@@ -710,8 +710,8 @@ con un reproductor para verlo y escucharlo.
 ### Afinar el RF de un perfil (SSIM objetivo) <a id="afinar-perfil"></a>
 
 En **Perfiles**, cada perfil tiene un botón **Afinar perfil**. Se elige un vídeo
-de la biblioteca, la máquina, un **SSIM objetivo** (por defecto 0,98) y un
-**margen** (por defecto ±0,005). La app corta tres fragmentos de 10 s en huecos
+de la biblioteca, la máquina, un **SSIM objetivo** (por defecto 98 %) y un
+**margen** (por defecto ±0,5 %). La app corta tres fragmentos de 10 s en huecos
 distintos de los que usa la prueba (para no medir dos veces las mismas
 escenas), los convierte con el perfil (un trabajo de prueba por fragmento) y
 calcula la media del SSIM.
@@ -738,8 +738,8 @@ calcula la media del SSIM.
 ### Autosustituir tras convertir <a id="autosustituir"></a>
 
 En **Ajustes → Calidad** se puede activar **«Sustituir el original automáticamente
-tras convertir»** y fijar el **SSIM mínimo para sustituir** (0,5–1; por defecto
-0,98). Una conversión se sustituye sola solo si se cumplen las dos cosas:
+tras convertir»** y fijar el **SSIM mínimo para sustituir** (50–100 %; por defecto
+98 %). Una conversión se sustituye sola solo si se cumplen las dos cosas:
 
 - Han pasado **todas** las comprobaciones (las 10: codec, duración, audio,
   decodificación, marcas de tiempo, ahorro…). Si falla alguna, no se sustituye.
@@ -1022,8 +1022,8 @@ bot está configurado o falta algo.
 
 Si tienes activado **analizar la calidad (SSIM) automáticamente**, cuando
 termina el análisis el mismo mensaje de «conversión terminada» se **edita** para
-añadir al final la línea de calidad: `🎚️ Calidad (SSIM) 0.9871`, o
-`⚠️ Calidad (SSIM) 0.9000, por debajo del umbral 0.95` si no llega al mínimo de
+añadir al final la línea de calidad: `🎚️ Calidad visual (SSIM) 98,71 %`, o
+`⚠️ Calidad visual (SSIM) 90,00 %, por debajo del umbral 95 %` si no llega al mínimo de
 Ajustes. No llega un segundo mensaje: se reescribe el que ya tenías, así que no
 se duplica el aviso.
 
