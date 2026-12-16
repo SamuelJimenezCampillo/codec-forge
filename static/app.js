@@ -2,6 +2,8 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
 const state = {
+  jobDetails: new Set(),     // tarjetas de la cola con «Detalles» abiertos
+  jobMenu: null,             // tarjeta con el menú «⋯» abierto
   path: "",
   codecs: new Set(),
   q: "",
@@ -2493,89 +2495,92 @@ function renderJobs() {
       tiempo = `<div class="dim small">⏱ ${L("lleva", "running")} <b>${fmtDur(seg)}</b>${pausedNow ? L(" (en pausa)", " (paused)") : ""}${luzTxt}</div>`;
     }
     const canCancel = j.status === "running" || j.status === "queued";
-    let verifyHtml = "";
-    if (j.status === "done") {
-      let checks = [];
-      try { checks = j.verify ? JSON.parse(j.verify) : []; } catch (e) { checks = []; }
-      const okAll = j.verify_ok === 1;
-      const passed = checks.filter((c) => c.ok).length;
-      verifyHtml = `<div class="verify ${okAll ? "ok" : "warn"}">
-        <button class="vbtn" data-act="checks" data-id="${j.id}">
-          ${okAll ? L("✓ verificado", "✓ verified") : L("⚠ revisar", "⚠ check")} ${checks.length ? `(${passed}/${checks.length})` : ""}
-        </button>
-        ${j.ssim != null
-          ? qualityBadge(j.ssim, L(
-              "Calidad visual (SSIM): similitud entre el original y la conversión (100 % = idénticos). Media de cinco tramos repartidos por la película. Por encima del 98 % no se nota; entre el 95 y el 98 % la pérdida es fina; por debajo del 95 % conviene revisar el perfil.",
-              "Visual quality (SSIM): similarity between the original and the conversion (100% = identical). Average of five windows spread across the film. Above 98% you won't notice a thing; 95–98% is fine loss; below 95% it is worth reviewing the profile.") + ssimFragsTip(j.ssim_frags, "queue"))
-          : (j.ssim_requested
-            ? `<span class="tag tipper tip-up" data-tip="${esc(L(
-                "El análisis de calidad está pedido: lo hace la máquina que convirtió el fichero en cuanto puede.",
-                "The quality check is requested: the machine that converted the file runs it as soon as it can."))}">${L("calidad visual: en cola", "visual quality: queued")}</span>`
-            : (j.replaced || !j.out_path ? "" : `<button class="btn tiny ghost tip-up" data-tip="${esc(L(
-              "Compara el original con la conversión en cinco tramos repartidos por la duración (60 s en total) y calcula su similitud (SSIM). Lo hace la máquina que convirtió el fichero, en cuanto queda libre.",
-              "Compares the original with the conversion in five windows spread across the runtime (60 s in total) and scores their similarity (SSIM). It runs on the machine that converted the file, as soon as it is free."))}" data-act="ssim" data-id="${j.id}">${L("Analizar calidad visual", "Check visual quality")}</button>`))}
-      </div>
-      <div class="checks" id="checks-${j.id}"${state.checksOpen.has(j.id) ? "" : " hidden"}>
+    // ---- primera línea: lo que importa de un vistazo ----
+    // ahorro: para lo que existe la app, bien grande
+    const ahorro = j.size && j.out_size ? Math.round((1 - j.out_size / j.size) * 100) : null;
+    const ahorroHtml = ahorro == null || j.status === "queued" ? "" : `<span class="jsave ${ahorro >= 0 ? "ok" : "bad"}" title="${esc(`${fmtSize(j.size)} → ${fmtSize(j.out_size)}`)}">${ahorro >= 0 ? "−" : "+"}${Math.abs(ahorro)} %</span>`;
+    let checks = [];
+    try { checks = j.status === "done" && j.verify ? JSON.parse(j.verify) : []; } catch (e) { checks = []; }
+    const okAll = j.verify_ok === 1;
+    const passed = checks.filter((c) => c.ok).length;
+    const verifChip = j.status === "done"
+      ? `<button class="vchip ${okAll ? "ok" : "warn"}" data-act="checks" data-id="${j.id}" title="${esc(okAll ? L("Verificado: pulsa para ver las comprobaciones", "Verified: click to see the checks") : L("Alguna comprobación no pasó: pulsa para verlas", "Some check failed: click to see them"))}">${okAll ? "✓" : "⚠"}${checks.length ? ` ${passed}/${checks.length}` : ""}</button>` : "";
+    const calidad = j.status !== "done" ? "" : (j.ssim != null
+      ? qualityBadge(j.ssim, L(
+          "Calidad visual (SSIM): similitud entre el original y la conversión (100 % = idénticos). Media de cinco tramos repartidos por la película. Por encima del 98 % no se nota; entre el 95 y el 98 % la pérdida es fina; por debajo del 95 % conviene revisar el perfil.",
+          "Visual quality (SSIM): similarity between the original and the conversion (100% = identical). Average of five windows spread across the film. Above 98% you won't notice a thing; 95–98% is fine loss; below 95% it is worth reviewing the profile.") + ssimFragsTip(j.ssim_frags, "queue"))
+      : (j.ssim_requested
+        ? `<span class="tag tipper tip-up" data-tip="${esc(L(
+            "El análisis de calidad está pedido: lo hace la máquina que convirtió el fichero en cuanto puede.",
+            "The quality check is requested: the machine that converted the file runs it as soon as it can."))}">${L("calidad visual: en cola", "visual quality: queued")}</span>` : ""));
+    const checksHtml = j.status !== "done" ? "" : `<div class="checks" id="checks-${j.id}"${state.checksOpen.has(j.id) ? "" : " hidden"}>
         ${tracksCompareHtml(checks)}
         ${checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
             <span class="cico">${c.ok ? "✓" : "✗"}</span>
             <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
             <small>${esc(tdetail(c.detail || ""))}${chkTracksHtml(c)}</small></div>`).join("")}
       </div>`;
-    }
-    const buttons = [
-      (j.status === "done" && j.out_path)
-        ? `<button class="btn tiny" data-act="video" data-id="${j.id}" title="${esc(L("Abrir el vídeo convertido para ver el resultado", "Open the converted video to check the result"))}">▶ ${L("Ver vídeo", "Play")}</button>` : "",
-      canCancel ? `<button class="btn tiny ghost" data-act="cancel" data-id="${j.id}">${L("Cancelar", "Cancel")}</button>` : "",
-      (j.status === "running" && pausedNow)
-        ? `<button class="btn tiny" data-act="resume" data-id="${j.id}">${L("Reanudar", "Resume")}</button>`
-        : "",
-      (j.status === "running" && !pausedNow)
-        ? `<button class="btn tiny ghost" data-act="pause" data-id="${j.id}">${L("Pausar", "Pause")}</button>`
-        : "",
-      JOB_CAN.retry(j) ? `<button class="btn tiny ghost" data-act="retry" data-id="${j.id}">${L("Reintentar", "Retry")}</button>` : "",
-      (j.status === "queued" && !["bench", "test"].includes(j.kind || ""))
-        ? `<button class="btn tiny ghost" data-act="tracks" data-id="${j.id}" title="${esc(L("Elegir pistas de audio y subtítulos y cómo sale cada una", "Choose audio and subtitle tracks and how each comes out"))}">🎚 ${L("Pistas", "Tracks")}</button>` : "",
-      (j.status === "done" && j.verify_ok === 1)
-        ? (j.replaced
-          ? (j.has_backup !== false
-            ? `<button class="btn tiny ghost" data-act="undo" data-id="${j.id}">${L("Deshacer sustitución", "Undo replace")}</button>`
-            : "")
-          : `<button class="btn tiny" data-act="replace" data-id="${j.id}"${rep ? " disabled" : ""}>${L("Sustituir original", "Replace original")}</button>`)
-        : "",
-      !canCancel ? `<button class="btn tiny ghost" data-act="dequeue" data-id="${j.id}" title="${esc(L("Saca el trabajo de la lista sin borrar ningún fichero", "Removes the job from the list without deleting any file"))}">${L("Quitar de la cola", "Remove from queue")}</button>` : "",
-      (!canCancel && hasOutput(j)) ? `<button class="btn tiny ghost danger" data-act="del" data-id="${j.id}" title="${esc(L("Borra el fichero convertido de la carpeta de salida y saca el trabajo de la lista", "Deletes the converted file from the output folder and removes the job from the list"))}">${L("Borrar convertido", "Delete conversion")}</button>` : "",
-      j.log ? `<button class="btn tiny ghost" data-act="log" data-id="${j.id}">Log</button>` : "",
-    ].join(" ");
+    // ---- acciones: a la vista solo las del estado; el resto en «⋯» ----
+    const b = (act, txt, extra = "", cls = "btn tiny ghost") =>
+      `<button class="${cls}" data-act="${act}" data-id="${j.id}"${extra}>${txt}</button>`;
+    const vistos = [];
+    const menu = [];
+    if (j.status === "done" && j.verify_ok === 1 && !j.replaced)
+      vistos.push(b("replace", L("Sustituir original", "Replace original"), rep ? " disabled" : "", "btn tiny"));
+    if (j.status === "running") vistos.push(pausedNow ? b("resume", L("Reanudar", "Resume"), "", "btn tiny") : b("pause", L("Pausar", "Pause")));
+    if (JOB_CAN.retry(j)) vistos.push(b("retry", L("Reintentar", "Retry"), "", j.status === "done" ? "btn tiny ghost" : "btn tiny"));
+    if (j.status === "done" && j.out_path) vistos.push(b("video", `▶ ${L("Ver vídeo", "Play")}`, ` title="${esc(L("Abrir el vídeo convertido para ver el resultado", "Open the converted video to check the result"))}"`));
+    if (j.status === "done" && j.verify_ok === 1 && j.replaced && j.has_backup !== false)
+      vistos.push(b("undo", L("Deshacer sustitución", "Undo replace")));
+    if (j.status === "queued" && !["bench", "test"].includes(j.kind || ""))
+      vistos.push(b("tracks", `🎚 ${L("Pistas", "Tracks")}`, ` title="${esc(L("Elegir pistas de audio y subtítulos y cómo sale cada una", "Choose audio and subtitle tracks and how each comes out"))}"`));
+    if (j.status === "running") vistos.push(b("cancel", L("Cancelar", "Cancel")));
+    if (j.status === "queued") menu.push(b("cancel", L("Cancelar", "Cancel")));
+    if (j.status === "done" && j.ssim == null && !j.ssim_requested && !j.replaced && j.out_path)
+      menu.push(b("ssim", L("Analizar calidad visual", "Check visual quality")));
+    if (j.log) menu.push(b("log", state.logOpen.has(j.id) ? L("Ocultar log", "Hide log") : L("Ver log", "Show log")));
+    if (!canCancel) menu.push(b("dequeue", L("Quitar de la cola", "Remove from queue"), ` title="${esc(L("Saca el trabajo de la lista sin borrar ningún fichero", "Removes the job from the list without deleting any file"))}"`));
+    if (!canCancel && hasOutput(j)) menu.push(b("del", L("Borrar convertido…", "Delete conversion…"), ` title="${esc(L("Borra el fichero convertido de la carpeta de salida y saca el trabajo de la lista", "Deletes the converted file from the output folder and removes the job from the list"))}"`, "btn tiny ghost danger"));
+    const abiertos = state.jobDetails.has(j.id);
+    const hayDetalles = !!(msg || tiempo || out);
+    const buttons = vistos.join(" ")
+      + `<span class="jspacer"></span>`
+      + (hayDetalles ? `<button class="btn tiny ghost jdet${abiertos ? " on" : ""}" data-det="${j.id}">${L("Detalles", "Details")} ${abiertos ? "▴" : "▾"}</button>` : "")
+      + (menu.length ? `<span class="jmore"><button class="btn tiny ghost jmorebtn${state.jobMenu === j.id ? " on" : ""}" data-more="${j.id}" title="${esc(L("Más acciones", "More actions"))}">⋯</button>
+          <span class="jmenu"${state.jobMenu === j.id ? "" : " hidden"}>${menu.join("")}</span></span>` : "");
+    // el motivo de un error o una cancelación no se esconde
+    const msgFuera = (j.status === "error" || j.status === "canceled") ? msg : "";
+    const enCurso = j.status === "running" || isReplacing;
     return `<div class="job ${j.status}${isReplacing ? " replacing" : ""}">
       <div class="jobtop">
         <label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" class="jpickbox" data-id="${j.id}"${state.jobSel.has(j.id) ? " checked" : ""}></label>
         <div class="jobname${canRenameJob(j) ? " renamable" : ""}${j.out_name ? " renamed" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc((j.out_name ? `${j.out_name}${jobOutExt(j)}\n${L("antes", "was")}: ${j.name}` : j.name) + (canRenameJob(j) ? "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : ""))}">${j.out_name
           ? `<span class="jnew">${esc(j.out_name + jobOutExt(j))}</span><s class="jold">${esc(j.name)}</s>`
           : esc(j.name)}</div>
+        <span class="jbadges">${ahorroHtml}${calidad}${verifChip}</span>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
       <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")}${j.track_sel ? ` <span class="tagsel" title="${esc(L("Pistas elegidas a mano al encolar: mandan sobre el perfil", "Tracks picked by hand when queuing: they override the profile"))}">🎚 ${L("pistas a mano", "custom tracks")}</span>` : ""} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : esc(localName("este servidor", "this server"))}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
-      <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
+      ${enCurso ? `<div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>` : ""}
       ${j.status === "queued" ? `<div class="qmove">
         <button class="btn tiny ghost" data-act="jup" data-id="${j.id}" title="${L("Subir en la cola", "Move up")}">↑</button>
         <button class="btn tiny ghost" data-act="jdown" data-id="${j.id}" title="${L("Bajar en la cola", "Move down")}">↓</button>
         <span class="dim small">${L("máquina:", "machine:")}</span>
         <select data-act="jworker" data-id="${j.id}">${(state.workers.length ? state.workers : [{ name: "local" }]).map((w) =>
           `<option value="${esc(w.name)}" ${w.name === (j.worker || "local") ? "selected" : ""}>${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}</option>`).join("")}</select>
+        <span class="dim small"${` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"`}>${queuedEstimate(j)}</span>
       </div>` : ""}
-      <div class="jobmeta dim small"${j.status === "queued" ? ` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"` : ""}>${j.status === "queued"
-        ? queuedEstimate(j)
-        : ""}${j.status === "running" && !isReplacing
+      ${(j.status === "running" && !isReplacing) || isReplacing || inBatch ? `<div class="jobmeta dim small">${j.status === "running" && !isReplacing
           ? `${pausedNow ? L("En pausa", "Paused") : L("Progreso", "Progress")}: <b>${pct.toFixed(1)} %</b>${(!pausedNow && hbTask) ? ` · ${L("tarea", "task")} ${hbTask}` : ""}${pausedNow ? "" : fps}${hbAvg && !pausedNow ? L(` (media ${hbAvg.toFixed(1)})`, ` (avg ${hbAvg.toFixed(1)})`) : ""}${pausedNow ? "" : " " + eta}`
             + (j.duration ? L(` · ${fmtDur((j.duration * pct) / 100)} de ${fmtDur(j.duration)}`, ` · ${fmtDur((j.duration * pct) / 100)} of ${fmtDur(j.duration)}`) : "")
           : ""}${isReplacing
         ? L("sustituyendo", "replacing") + ` ${fmtNum((rep.pct || 0).toFixed(1))} %` +
           (rep.speed ? ` · ${fmtSize(rep.speed)}/s` : "") +
           (rep.eta ? L(` · quedan ${fmtDur(rep.eta)}`, ` · ${fmtDur(rep.eta)} left`) : "")
-        : (inBatch ? L("sustitución en espera…", "replacement waiting…") : "")}</div>
-      ${msg}${tiempo}${out}
-      ${verifyHtml}
+        : (inBatch ? L("sustitución en espera…", "replacement waiting…") : "")}</div>` : ""}
+      ${msgFuera}
+      <div class="jdetails"${abiertos ? "" : " hidden"}>${msgFuera ? "" : msg}${tiempo}${out}</div>
+      ${checksHtml}
       <div class="jobactions">${buttons}</div>
       <pre class="joblog" id="log-${j.id}"${state.logOpen.has(j.id) ? "" : " hidden"}>${esc(j.log === "…" ? L("cargando…", "loading…") : (j.log || ""))}</pre>
     </div>`;
@@ -2600,8 +2605,21 @@ function renderJobs() {
     });
   });
 
+  box.querySelectorAll("button[data-det]").forEach((b) => b.addEventListener("click", () => {
+    const id = Number(b.dataset.det);
+    if (state.jobDetails.has(id)) state.jobDetails.delete(id); else state.jobDetails.add(id);
+    renderJobs();
+  }));
+  box.querySelectorAll("button[data-more]").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const id = Number(b.dataset.more);
+    state.jobMenu = state.jobMenu === id ? null : id;
+    renderJobs();
+  }));
+
   box.querySelectorAll("button[data-act]").forEach((b) => {
     b.addEventListener("click", async () => {
+      if (b.closest(".jmenu")) { state.jobMenu = null; b.closest(".jmenu").hidden = true; }
       const id = b.dataset.id;
       const act = b.dataset.act;
       if (act === "video") {
@@ -3777,6 +3795,13 @@ function setFavicon() {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${acc}"/><stop offset="1" stop-color="${av1}"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#g)"/><text x="32" y="45" font-size="38" text-anchor="middle" fill="${tono}" font-family="'Apple Symbols','Segoe UI Symbol','DejaVu Sans',sans-serif">⚒</text></svg>`;
   link.href = "data:image/svg+xml," + encodeURIComponent(svg);
 }
+document.addEventListener("click", (e) => {
+  if (state.jobMenu == null || e.target.closest(".jmore")) return;
+  state.jobMenu = null;
+  document.querySelectorAll(".jmenu").forEach((m) => { m.hidden = true; });
+  document.querySelectorAll(".jmorebtn.on").forEach((m) => m.classList.remove("on"));
+});
+
 // «Automático» sigue al sistema también si cambia con la web abierta
 if (_themeMedia && _themeMedia.addEventListener) {
   _themeMedia.addEventListener("change", () => {
