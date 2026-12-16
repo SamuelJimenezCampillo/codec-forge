@@ -1,5 +1,34 @@
 # Cambios
 
+## 1.5.5 — 2026-12-16
+
+- **Cola y elección de pistas**: al convertir se eligen las pistas de audio
+  (copiar, Opus, AAC, E-AC3, AC3, FLAC, MP3, Vorbis, con mezcla y bitrate) y
+  subtítulos (copiar, quemar, por defecto, solo forzados en subtítulos de
+  imagen), con la barra «Para todos». El servidor arma el comando
+  (`jobs.track_sel`) y las pistas se pueden cambiar en la cola con «🎚 Pistas».
+- **Renombrar antes de sustituir**: doble toque en el nombre de la conversión;
+  nunca pisa otro fichero y el original se borra o va a `_Originales`. Sin
+  extensión doble al renombrar («Peli.avi» con salida mkv queda «Peli.mkv»).
+- **Ver el vídeo antes de sustituir**: «Ver vídeo» con selector de pista de
+  audio y transcodificación al vuelo a AAC estéreo (solo audio, sincronía
+  < 0,2 s).
+- **Calidad**: el SSIM se muestra en porcentaje (verde ≥ 98 %, ámbar 95–98 %,
+  rojo < 95 %) en la web y en los avisos.
+- **Biblioteca**: los subtítulos de ficheros escaneados antes de la 1.5.3 ya no
+  salen «—»; se guarda su idioma, codec y si son forzados.
+- **Perfiles**: se quitan y recuperan los perfiles de fábrica sin tocar
+  `presets.json`, y «Perfiles» pasa a ser una pestaña.
+- **Interfaz**: 11 temas, favicon propio, tarjetas compactas, menú «⋯» y
+  «Detalles», confirmaciones propias, «Ficheros de subcarpetas» junto a los
+  filtros, índice lateral y buscador en Ajustes, animación al cambiar de
+  pestaña y ajustes generales de texto y contraste.
+
+## Agente 1.5.5 — 2026-12-16
+
+- **Mensajes**: el SSIM se escribe en porcentaje (98,32 %) igual que en la web,
+  también en el umbral y en el aviso de reintento. El cálculo no cambia.
+
 ## 1.5.4 — 2026-12-16
 
 - **Pruebas**: la búsqueda del trozo con más movimiento ya no se rinde en
