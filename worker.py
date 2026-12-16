@@ -395,21 +395,82 @@ def _midcheck_ssim(src, tmp, si, total, pct, skip_start=0.0, skip_end=0.0):
     return valores[len(valores) // 2]
 
 
+def _remux_text_subs(tmp):
+    """Índices de subtítulos de texto que MP4 puede llevar como mov_text.
+
+    Los PGS/VobSub (imagen) no se pueden convertir a mov_text: si se mapean,
+    ffmpeg aborta el remux y se pierde un encode que ya había terminado. Se
+    omiten a propósito; el resto de subtítulos (srt/ass) se conserva.
+    """
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-print_format", "json",
+             "-show_streams", "-select_streams", "s", tmp],
+            capture_output=True, text=True, timeout=60)
+        datos = json.loads(r.stdout or "{}")
+    except Exception:  # noqa: BLE001
+        return []
+    texto = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+    return [int(s["index"]) for s in datos.get("streams") or []
+            if str(s.get("codec_name") or "").lower() in texto]
+
+
 def _remux_mkv(tmp, salida):
-    """Pasa el MKV temporal al formato final sin recodificar el vídeo."""
-    if salida.lower().endswith(".mkv"):
-        os.replace(tmp, salida)
-        return True
-    r = subprocess.run(
-        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-         "-i", tmp, "-map", "0:v", "-map", "0:a?", "-map", "0:s?",
-         "-c", "copy", "-c:s", "mov_text", "-movflags", "+faststart",
-         salida],
-        capture_output=True, text=True, timeout=7200)
-    if r.returncode != 0:
-        log("remux falló:", (r.stderr or "")[-300:])
+    """Pasa el MKV temporal al formato final sin recodificar el vídeo.
+
+    Nunca escribe directamente sobre la salida definitiva: si ffmpeg falla o
+    se agota el tiempo, el MP4 a medias no sustituye a un fichero bueno. Si un
+    subtítulo no se puede convertir, se reintenta sin subtítulos antes de
+    rendirse.
+    """
+    if not tmp or not os.path.isfile(tmp):
+        log("remux: no existe el MKV temporal %s" % tmp)
         return False
-    return True
+    if salida.lower().endswith(".mkv"):
+        try:
+            os.replace(tmp, salida)
+            return True
+        except OSError as e:
+            log("remux falló al mover el MKV:", e)
+            return False
+    video = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+             "-i", tmp, "-map", "0:v", "-map", "0:a?"]
+    subs = _remux_text_subs(tmp)
+    base = list(video)
+    if subs:
+        base += [arg for idx in subs for arg in ("-map", "0:%d" % idx)]
+    final = salida + ".remux.mp4"
+    intentos = []
+    if subs:
+        intentos.append(base + ["-c", "copy", "-c:s", "mov_text",
+                                "-movflags", "+faststart", final])
+    intentos.append(video + ["-c", "copy", "-movflags", "+faststart", final])
+    ultimo = ""
+    for cmd in intentos:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
+        except subprocess.TimeoutExpired:
+            ultimo = "timeout"
+            log("remux: ffmpeg agotó el tiempo")
+            continue
+        except Exception as e:  # noqa: BLE001
+            ultimo = str(e)
+            continue
+        if r.returncode == 0 and os.path.isfile(final):
+            try:
+                os.replace(final, salida)
+                return True
+            except OSError as e:
+                ultimo = str(e)
+                continue
+        ultimo = (r.stderr or "")[-300:]
+    try:
+        if os.path.exists(final):
+            os.remove(final)
+    except OSError:
+        pass
+    log("remux falló:", ultimo)
+    return False
 
 
 def run_job(job):
@@ -864,14 +925,21 @@ def run_ssim_detail(task):
     out_w, out_h = oi["w"] or w, oi["h"] or h
     fmt = "yuv420p10le" if si["diez"] else "yuv420p"
     n, presupuesto = 5, 60.0
-    if total <= 0 or total <= presupuesto:
-        tramos = [(0.0, total if total > 0 else presupuesto)]
+    ss = max(0.0, float(task.get("ssim_skip_start") or 0))
+    se = max(0.0, float(task.get("ssim_skip_end") or 0))
+    ini_util = max(0.0, min(ss, total * 0.45)) if total > 0 else 0.0
+    fin_util = total - se
+    if total > 0 and fin_util <= ini_util + 1.0:
+        ini_util, fin_util = 0.0, total
+    disponible = max(0.0, fin_util - ini_util)
+    if total <= 0 or disponible <= presupuesto:
+        tramos = [(ini_util, disponible if disponible > 0 else presupuesto)]
     else:
         trozo = presupuesto / n
         tramos = []
         for i in range(n):
-            centro = total * (i + 0.5) / n
-            ini = min(max(0.0, centro - trozo / 2), total - trozo)
+            centro = ini_util + disponible * (i + 0.5) / n
+            ini = min(max(ini_util, centro - trozo / 2), fin_util - trozo)
             tramos.append((ini, trozo))
     valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur,
                              out_w, out_h, si["off"], oi["off"])

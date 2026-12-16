@@ -3417,14 +3417,127 @@ def _ssim_ventana(src, out, w, h, fmt, inicio, duracion,
     return float(m[-1])
 
 
-def compute_ssim_detail(src, out, seconds=60, ventanas=5, partes=None):
+def _ssim_info(path):
+    """Resolución, duración, profundidad y desfase de inicio de un vídeo."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height,pix_fmt,start_time:format=duration",
+             "-of", "json", path],
+            capture_output=True, text=True, timeout=180)
+        d = json.loads(r.stdout or "{}")
+        v = (d.get("streams") or [{}])[0]
+        w = int(v.get("width") or 0) or None
+        h = int(v.get("height") or 0) or None
+        dur = float((d.get("format") or {}).get("duration") or 0)
+        diez = "10" in str(v.get("pix_fmt") or "")
+        try:
+            off = float(v.get("start_time") or 0)
+        except (TypeError, ValueError):
+            off = 0.0
+        return {"w": w, "h": h, "dur": dur, "diez": diez, "off": off}
+    except Exception:  # noqa: BLE001
+        return {"w": None, "h": None, "dur": 0.0, "diez": False, "off": 0.0}
+
+
+def _midcheck_ssim(src, tmp, si, total, pct, skip_start=0.0, skip_end=0.0):
+    """SSIM de la salida parcial: mediana de 5 ventanas antes del hito.
+
+    Misma lógica que `_midcheck_ssim` de worker.py: se salta cabecera y
+    créditos para que texto o negros no arrastren el resultado.
+    """
+    oi = _ssim_info(tmp)
+    w, h = si["w"], si["h"]
+    out_w, out_h = oi["w"] or w, oi["h"] or h
+    fmt = "yuv420p10le" if (si["diez"] or oi["diez"]) else "yuv420p"
+    ini_rango = max(0.0, min(float(skip_start), total * 0.45))
+    fin_rango = total * pct / 100.0 - max(45.0, total * 0.04)
+    fin_rango = min(fin_rango, total - max(0.0, float(skip_end)) - 2.0)
+    if fin_rango <= ini_rango + 8.0:
+        raise RuntimeError("SSIM parcial no disponible: tramo demasiado corto")
+    n = 5
+    valores = []
+    errores = []
+    for i in range(n):
+        centro = ini_rango + (fin_rango - ini_rango) * (i + 0.5) / n
+        try:
+            valores.append(_ssim_ventana(src, tmp, w, h, fmt, centro - 2.0, 4.0,
+                                         out_w, out_h, si["off"], oi["off"]))
+        except Exception as e:  # noqa: BLE001
+            errores.append(str(e))
+            continue
+    if len(valores) < 3:
+        raise RuntimeError("SSIM parcial no disponible: " + (errores[-1] if errores else ""))
+    valores.sort()
+    return valores[len(valores) // 2]
+
+
+def _remux_text_subs(tmp):
+    """Índices de subtítulos de texto convertibles a mov_text."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-print_format", "json",
+             "-show_streams", "-select_streams", "s", tmp],
+            capture_output=True, text=True, timeout=60)
+        datos = json.loads(r.stdout or "{}")
+    except Exception:  # noqa: BLE001
+        return []
+    texto = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+    return [int(s["index"]) for s in datos.get("streams") or []
+            if str(s.get("codec_name") or "").lower() in texto]
+
+
+def _remux_mkv(tmp, salida):
+    """Pasa el MKV temporal a la salida final sin recodificar (igual que el agente)."""
+    if not tmp or not os.path.isfile(tmp):
+        return False
+    if salida.lower().endswith(".mkv"):
+        try:
+            os.replace(tmp, salida)
+            return True
+        except OSError:
+            return False
+    video = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+             "-i", tmp, "-map", "0:v", "-map", "0:a?"]
+    subs = _remux_text_subs(tmp)
+    base = list(video)
+    if subs:
+        base += [arg for idx in subs for arg in ("-map", "0:%d" % idx)]
+    final = salida + ".remux.mp4"
+    intentos = []
+    if subs:
+        intentos.append(base + ["-c", "copy", "-c:s", "mov_text",
+                                "-movflags", "+faststart", final])
+    intentos.append(video + ["-c", "copy", "-movflags", "+faststart", final])
+    for cmd in intentos:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
+        except Exception:  # noqa: BLE001
+            continue
+        if r.returncode == 0 and os.path.isfile(final):
+            try:
+                os.replace(final, salida)
+                return True
+            except OSError:
+                continue
+    try:
+        if os.path.exists(final):
+            os.remove(final)
+    except OSError:
+        pass
+    return False
+
+
+def compute_ssim_detail(src, out, seconds=60, ventanas=5, partes=None,
+                        skip_start=0.0, skip_end=0.0):
     """SSIM entre el original y la salida, con el detalle de cada tramo.
 
     Devuelve (media, [{"i", "t", "dur", "ssim"}, ...]). Si se pasa `partes`,
     se mide el vídeo en esa cantidad de fragmentos iguales (pruebas: 3
     fragmentos de 20 s); si no, en `ventanas` tramos repartidos que suman
-    `seconds`. El formato conserva la profundidad del original: bajar un
-    10-bit a 8-bit para medir penaliza el número sin motivo.
+    `seconds` dentro del margen útil (saltando cabecera y créditos).
+    El formato conserva la profundidad del original: bajar un 10-bit a 8-bit
+    para medir penaliza el número sin motivo.
     """
     d = _probe(src)
     v = _vstream(d)
@@ -3452,14 +3565,19 @@ def compute_ssim_detail(src, out, seconds=60, ventanas=5, partes=None):
         tramos = [(i * trozo, trozo) for i in range(n)]
     else:
         n = max(1, int(ventanas))
-        if total <= 0 or total <= seconds:
-            tramos = [(0.0, total if total > 0 else float(seconds))]
+        ini_util = max(0.0, min(float(skip_start or 0), total * 0.45)) if total > 0 else 0.0
+        fin_util = total - max(0.0, float(skip_end or 0))
+        if total > 0 and fin_util <= ini_util + 1.0:
+            ini_util, fin_util = 0.0, total
+        disponible = max(0.0, fin_util - ini_util)
+        if total <= 0 or disponible <= seconds:
+            tramos = [(ini_util, disponible if disponible > 0 else float(seconds))]
         else:
             trozo = seconds / n
             tramos = []
             for i in range(n):
-                centro = total * (i + 0.5) / n
-                ini = min(max(0.0, centro - trozo / 2), total - trozo)
+                centro = ini_util + disponible * (i + 0.5) / n
+                ini = min(max(ini_util, centro - trozo / 2), fin_util - trozo)
                 tramos.append((ini, trozo))
     valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur,
                              out_w, out_h, src_off, out_off)
@@ -3613,7 +3731,10 @@ def save_ssim(job_id, value, error=None, frags=None):
         src, out = fila.get("path"), fila.get("out_path")
         if src and out and os.path.isfile(src) and os.path.isfile(out):
             try:
-                _, computed = compute_ssim_detail(src, out)
+                _, computed = compute_ssim_detail(
+                    src, out,
+                    skip_start=float(cfg.get("ssim_skip_start") if cfg.get("ssim_skip_start") is not None else 90),
+                    skip_end=float(cfg.get("ssim_skip_end") if cfg.get("ssim_skip_end") is not None else 90))
             except Exception:  # noqa: BLE001
                 computed = None
             if computed:
@@ -3657,7 +3778,10 @@ def _ssim_job(job):
     try:
         if (job.get("kind") or "") in ("bench", "test"):
             raise ValueError("test job")
-        val, frags = compute_ssim_detail(job["path"], job["out_path"])
+        val, frags = compute_ssim_detail(
+            job["path"], job["out_path"],
+            skip_start=float(cfg.get("ssim_skip_start") if cfg.get("ssim_skip_start") is not None else 90),
+            skip_end=float(cfg.get("ssim_skip_end") if cfg.get("ssim_skip_end") is not None else 90))
         save_ssim(job["id"], val, frags=frags)
     except Exception as e:  # noqa: BLE001
         save_ssim(job["id"], None, f"{type(e).__name__}: {e}")
@@ -3727,7 +3851,15 @@ def pending_ssim(worker, limit=3):
             " ORDER BY id LIMIT ?", (LOCAL_WORKER, worker, limit)).fetchall()
     finally:
         conn.close()
-    return [dict(r) for r in rows]
+    out = []
+    ss = float(cfg.get("ssim_skip_start") if cfg.get("ssim_skip_start") is not None else 90)
+    se = float(cfg.get("ssim_skip_end") if cfg.get("ssim_skip_end") is not None else 90)
+    for r in rows:
+        d = dict(r)
+        d["ssim_skip_start"] = ss
+        d["ssim_skip_end"] = se
+        out.append(d)
+    return out
 
 
 def _local_busy_for_ssim():
@@ -4110,6 +4242,71 @@ def _jellyfin_auto_loop(interval=15):
             pass
 
 
+def _cleanup_temp_preset(job):
+    ruta = (job or {}).get("_temp_preset")
+    if not ruta:
+        return
+    try:
+        if os.path.exists(ruta):
+            os.remove(ruta)
+    except OSError:
+        pass
+
+
+def _find_quality_node_app(node, preset_name):
+    if not isinstance(node, dict):
+        return None
+    if (node.get("PresetName") == preset_name
+            and isinstance(node.get("VideoQualitySlider"), (int, float))):
+        return node
+    for child in node.get("ChildrenArray") or []:
+        got = _find_quality_node_app(child, preset_name)
+        if got is not None:
+            return got
+    return None
+
+
+def _lower_preset_file(preset_name, drop):
+    """JSON temporal con el mismo perfil y el RF/ICQ bajado (reintento local)."""
+    if not preset_name:
+        return None
+    try:
+        with open(presets_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict):
+        raices = [data] + list(data.get("PresetList") or [])
+    elif isinstance(data, list):
+        raices = list(data)
+    else:
+        return None
+    nodo = None
+    for raiz in raices:
+        nodo = _find_quality_node_app(raiz, preset_name)
+        if nodo is not None:
+            break
+    if nodo is None:
+        return None
+    try:
+        antes = float(nodo.get("VideoQualitySlider"))
+        despues = max(0.0, antes - float(drop))
+    except (TypeError, ValueError):
+        return None
+    if despues >= antes:
+        return None
+    nodo["VideoQualitySlider"] = int(despues) if float(despues).is_integer() else despues
+    base = tempfile.gettempdir()
+    ruta = os.path.join(base, ".retry-%d-%d.json" % (
+        int(time.time() * 1000), threading.get_ident()))
+    try:
+        with open(ruta, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+    except OSError:
+        return None
+    return antes, despues, ruta
+
+
 def _build_cmd(job):
     """(argv, ruta_salida, nota) de un trabajo: preset + plan de audio resueltos.
 
@@ -4141,7 +4338,7 @@ def _build_cmd(job):
         HANDBRAKE,
         "-i", origen,
         "-o", out_base + ext,
-        "--preset-import-file", presets_path(),
+        "--preset-import-file", job.get("_preset_file") or presets_path(),
         "--preset", job["preset"],
         "--no-markers",
     ]
@@ -4159,10 +4356,42 @@ def _build_cmd(job):
     return cmd, out_base + ext, note
 
 
-def _run(job):
+def _run(job, retry=False):
     """Prepara y lanza la conversión en un proceso desacoplado de la app."""
     job_id = job["id"]
     cmd, out_path, note = _build_cmd(job)
+    if job.get("_retry_note"):
+        note = (note or "") + job["_retry_note"]
+    mid = None
+    if (cfg.get("ssim_midcheck") and (job.get("kind") or "") not in ("test", "bench")
+            and not job.get("_ssim_retried")):
+        src = job.get("path")
+        si = _ssim_info(src) if src else {}
+        if si.get("w") and si.get("h") and si.get("dur", 0) > 2:
+            tmp = os.path.splitext(out_path)[0] + ".mid.mkv"
+            try:
+                i_out = cmd.index("-o") + 1
+                cmd[i_out] = tmp
+            except (ValueError, IndexError):
+                pass
+            if "--format" not in cmd:
+                cmd += ["--format", "av_mkv"]
+            mid = {
+                "src": src, "tmp": tmp, "si": si, "pendientes": [25, 50],
+                "skip_start": float(cfg.get("ssim_skip_start") if cfg.get("ssim_skip_start") is not None else 90),
+                "skip_end": float(cfg.get("ssim_skip_end") if cfg.get("ssim_skip_end") is not None else 90),
+                "ssim_min": float(cfg.get("ssim_min") if cfg.get("ssim_min") is not None else 0.95),
+                "retry": bool(cfg.get("ssim_retry")),
+                "step": float(cfg.get("ssim_retry_step") or 5),
+                "complete": bool(cfg.get("ssim_complete")),
+                "retried": bool(job.get("_ssim_retried")),
+            }
+            job["_mid"] = mid
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
 
     log_path, exit_path, script_path = _job_files(job_id)
     for p in (log_path, exit_path, _cancel_flag(job_id)):
@@ -4181,10 +4410,21 @@ def _run(job):
     # preparar el comando lleva su rato (lee las pistas): si entretanto lo han
     # cancelado, quitado o movido a otra máquina, no se arranca. Antes un
     # «cancelar todo» dejaba uno convirtiendo.
-    if not _update_if(conn, job_id, "queued", status="running", started=time.time(),
-                      progress=0.0, out_path=out_path, pid=None, fps=None, eta=None,
-                      message="arrancando HandBrakeCLI", cancel_requested=0):
+    if retry:
+        fila = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not fila or fila["status"] != "running":
+            conn.close()
+            _cleanup_temp_preset(job)
+            return False
+        _update(conn, job_id, status="running", started=time.time(),
+                progress=0.0, out_path=out_path, pid=None, fps=None, eta=None,
+                ssim=None, ssim_frags="",
+                message="reintentando con RF/ICQ menor", cancel_requested=0)
+    elif not _update_if(conn, job_id, "queued", status="running", started=time.time(),
+                        progress=0.0, out_path=out_path, pid=None, fps=None, eta=None,
+                        message="arrancando HandBrakeCLI", cancel_requested=0):
         conn.close()
+        _cleanup_temp_preset(job)
         return False
     try:
         logf = open(log_path, "wb")
@@ -4200,6 +4440,7 @@ def _run(job):
         _update(conn, job_id, status="error", finished=time.time(),
                 message=f"no se pudo arrancar HandBrakeCLI: {type(e).__name__}: {e}"[:200])
         conn.close()
+        _cleanup_temp_preset(job)
         return False
 
     _update(conn, job_id, pid=proc.pid)
@@ -4210,30 +4451,92 @@ def _run(job):
     return True
 
 
-def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
-    """Sigue el log del trabajo (progreso, fps, ETA) y devuelve el código de salida.
+def _tail_log(job_id, pid, log_path, exit_path, conn, keep, job=None):
+    """Sigue el log del trabajo (progreso, fps, ETA) y devuelve (código, aviso).
 
     Lee el fichero en vez del pipe: HandBrake escribe con \r sin \n y el proceso
     ya no es hijo de la app, así que hay que poder reanudar la lectura.
+    `aviso` es None, "retry" o "mid_fail" si tocó cortar por el SSIM intermedio.
     """
     pos = 0
     buf = ""
     grace = 0
     last_save = 0.0
     last_jf_check = time.time()
+    mid = (job or {}).get("_mid")
+    outcome = None
+    last_pct = 0.0
+
+    def cortar(sig=signal.SIGTERM):
+        try:
+            _signal_group(pid, signal.SIGCONT)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            _signal_group(pid, sig)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def mid_at(pct):
+        nonlocal outcome
+        if not mid or outcome:
+            return
+        while mid["pendientes"] and pct >= mid["pendientes"][0]:
+            pct_m = mid["pendientes"].pop(0)
+            val = None
+            try:
+                _signal_group(pid, signal.SIGSTOP)
+                time.sleep(0.8)
+                try:
+                    val = _midcheck_ssim(
+                        mid["src"], mid["tmp"], mid["si"], mid["si"]["dur"], pct_m,
+                        mid["skip_start"], mid["skip_end"])
+                finally:
+                    _signal_group(pid, signal.SIGCONT)
+            except Exception as e:  # noqa: BLE001
+                keep(f"SSIM al %g%%: no disponible (%s)" % (pct_m, e))
+            if val is None:
+                continue
+            try:
+                _update(conn, job_id, message="SSIM al %g%%: %.4f" % (pct_m, val))
+            except Exception:  # noqa: BLE001
+                pass
+            keep("SSIM al %g%%: %.4f (umbral %.2f)" % (pct_m, val, mid["ssim_min"]))
+            if val < mid["ssim_min"]:
+                aviso = ("SSIM al %g%% %.4f por debajo del umbral %.2f"
+                         % (pct_m, val, mid["ssim_min"]))
+                if mid["retry"] and not mid["retried"]:
+                    outcome = "retry"
+                    mid["retry_requested"] = True
+                    keep(aviso + "; reintentando con RF/ICQ menor")
+                    cortar()
+                    mid["pendientes"] = []
+                    return
+                if mid["complete"]:
+                    keep(aviso + "; continúo la conversión")
+                    continue
+                outcome = "mid_fail"
+                mid["fail"] = aviso + "; conversión detenida"
+                keep(mid["fail"])
+                cortar()
+                mid["pendientes"] = []
+                return
 
     def parse(line):
-        nonlocal last_save
+        nonlocal last_save, last_pct
         keep(line[:300])
         m = RE_PROGRESS.search(line)
         if not (m and "Encoding:" in line):
             return
+        last_pct = min(100.0, float(m.group(1)))
+        if mid:
+            mid_at(last_pct)
         now = time.time()
         if now - last_save < 2:
             return
         fps = RE_FPS.search(line)
         try:
-            _update(conn, job_id, progress=min(100.0, float(m.group(1))),
+            _update(conn, job_id, progress=last_pct,
                     fps=float(fps.group(1)) if fps else None,
                     eta=_parse_eta(line), message=line[:200])
         except Exception:  # noqa: BLE001
@@ -4272,12 +4575,12 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
             except OSError:
                 txt = ""
             try:
-                return int(txt)
+                return int(txt), outcome
             except ValueError:
-                return None
+                return None, outcome
 
         if os.path.exists(_cancel_flag(job_id)):
-            return None
+            return None, outcome
 
         if jf_action() == "requeue" and pause_hits(LOCAL_WORKER) and \
                 time.time() - last_jf_check > 60:
@@ -4292,7 +4595,7 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep):
         else:
             grace += 1
             if grace > 20:           # 10 s muerto y sin código: se da por fallido
-                return None
+                return None, outcome
         time.sleep(0.5)
 
 
@@ -4718,12 +5021,67 @@ def _watch(job_id, job, pid, out_path, note=""):
         threading.Thread(target=_pause_monitor, args=(pid, job_id),
                          daemon=True, name="pause-monitor").start()
 
-    rc = _tail_log(job_id, pid, log_path, exit_path, conn, keep)
+    rc, outcome = _tail_log(job_id, pid, log_path, exit_path, conn, keep, job=job)
     if _state.get("shutting"):
         return              # se para el contenedor: lo reencola on_shutdown
+    mid = job.get("_mid") or {}
+    if (outcome == "retry" or outcome == "mid_fail") and mid.get("tmp"):
+        try:
+            if os.path.exists(mid["tmp"]):
+                os.remove(mid["tmp"])
+        except OSError:
+            pass
+        # el intento cortado no dejó salida válida; se borra lo parcial
+        _drop_outputs(os.path.splitext(out_path)[0])
+    if outcome == "retry" and (os.path.exists(_cancel_flag(job_id))
+                                or _state.get("shutting")):
+        outcome = None       # cancelado justo al reintentar: se cierra como cancelado
+    if outcome == "retry":
+        with _lock:
+            _local.pop(job_id, None)
+        info = _lower_preset_file(job.get("preset"), mid.get("step") or 5)
+        if info:
+            antes, despues, ruta = info
+            nuevo = dict(job)
+            nuevo.update({
+                "_ssim_retried": True,
+                "_preset_file": ruta,
+                "_temp_preset": ruta,
+                "_retry_from": antes,
+                "_retry_to": despues,
+                "_retry_note": _T(
+                    f" · RF/ICQ bajado de {antes:g} a {despues:g} (reintento)",
+                    f" · RF/ICQ lowered from {antes:g} to {despues:g} (retry)"),
+            })
+            for clave in ("_mid",):
+                nuevo.pop(clave, None)
+            _run(nuevo, retry=True)
+            conn.close()
+            return
+        outcome = "mid_fail"
+        mid["fail"] = _T("no se pudo bajar el RF/ICQ para el reintento",
+                         "could not lower RF/ICQ for the retry") + "; " + str(mid.get("fail") or "")
+        keep(mid["fail"])
+    if outcome is None and rc == 0 and mid.get("tmp"):
+        if not _remux_mkv(mid["tmp"], out_path):
+            rc = 1
+            note = (note or "") + " · " + _T("falló el remux del MKV temporal",
+                                              "temporary MKV remux failed")
+            keep(_T("remux del MKV temporal falló", "temporary MKV remux failed"))
+    if mid.get("tmp"):
+        try:
+            if os.path.exists(mid["tmp"]):
+                os.remove(mid["tmp"])
+        except OSError:
+            pass
+    if outcome == "mid_fail":
+        rc = 1
+        if mid.get("fail"):
+            note = (note or "") + " · " + mid["fail"]
     pausado = round(_paused_seconds(job_id), 1)
     with _lock:
         st = _local.pop(job_id, None) or {}      # el hueco queda libre ya
+    _cleanup_temp_preset(job)
 
     canceled = st.get("stop") or os.path.exists(_cancel_flag(job_id))
     _close_job(conn, job, rc, out_path, note, log_lines, canceled,

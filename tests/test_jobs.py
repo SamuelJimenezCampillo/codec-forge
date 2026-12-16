@@ -2087,6 +2087,35 @@ class TestSsimMuestreo(unittest.TestCase):
                 jobs.compute_ssim("orig.mkv", "out.mkv")
         self.assertIn("SSIM no disponible", str(ctx.exception))
 
+    def test_ssim_final_salta_cabecera_y_creditos(self):
+        datos = {"format": {"duration": "1000"},
+                 "streams": [{"codec_type": "video", "width": 1920,
+                              "height": 1080, "pix_fmt": "yuv420p"}]}
+        llamadas = []
+
+        def falso_run(cmd, **kw):
+            llamadas.append(cmd)
+            return mock.Mock(stderr="SSIM Y:0.9 All:0.99 (12.0)\n", returncode=0)
+
+        with mock.patch.object(jobs, "_probe", return_value=datos), \
+             mock.patch.object(jobs.subprocess, "run", side_effect=falso_run):
+            _, frags = jobs.compute_ssim_detail(
+                "orig.mkv", "out.mkv", skip_start=90, skip_end=90)
+        self.assertEqual(len(frags), 5)
+        self.assertGreaterEqual(frags[0]["t"], 90.0)
+        self.assertLessEqual(frags[-1]["t"] + frags[-1]["dur"], 910.01)
+
+    def test_remux_solo_mapea_subtitulos_de_texto(self):
+        salida = {"streams": [
+            {"index": 2, "codec_name": "subrip"},
+            {"index": 3, "codec_name": "hdmv_pgs_subtitle"},
+            {"index": 4, "codec_name": "ass"},
+        ]}
+        with mock.patch.object(jobs.subprocess, "run",
+                               return_value=mock.Mock(stdout=json.dumps(salida),
+                                                       returncode=0)):
+            self.assertEqual(jobs._remux_text_subs("x.mkv"), [2, 4])
+
 
 class TestBorrarPerfil(Base):
     """Borrar un perfil concreto de «Importados» sin tocar los de la GUI."""
