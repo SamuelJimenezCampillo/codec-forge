@@ -273,8 +273,9 @@ def local_running():
         return sorted(_local)
 
 
-def _register_local(job, pid):
+def _register_local(job, pid, token=None):
     """Apunta un trabajo local recién lanzado (o reenganchado tras reiniciar)."""
+    token = token if token is not None else object()
     suspended = _pid_suspended(pid) if pid else False
     # Si el proceso está congelado hay que saber por qué: una pausa manual se
     # queda (la pidió el usuario), una de Jellyfin se reanuda sola en cuanto
@@ -288,7 +289,7 @@ def _register_local(job, pid):
             "paused": _recover_pause_text(job, suspended),
             "paused_total": float(job.get("paused_sec") or 0.0),
             "pause_since": (float(job.get("pause_since") or time.time()) if suspended else None),
-            "jf_interrupt": False,
+            "jf_interrupt": False, "token": token,
         }
     return suspended, manual
 
@@ -2437,6 +2438,26 @@ def _recover():
                 pid = _find_pid(job["id"])
             _log, exit_path, _script = _job_files(job["id"])
             if pid:
+                base_out = os.path.splitext(job.get("out_path") or "")[0]
+                mid_tmp = base_out + ".mid.mkv" if base_out else ""
+                if mid_tmp and os.path.isfile(mid_tmp):
+                    si = _ssim_info(job.get("path"))
+                    if si.get("w") and si.get("h") and si.get("dur", 0) > 2:
+                        prog = float(job.get("progress") or 0.0)
+                        job["_mid"] = {
+                            "src": job.get("path"), "tmp": mid_tmp, "si": si,
+                            "pendientes": [p for p in (25.0, 50.0) if p > prog],
+                            "skip_start": float(cfg.get("ssim_skip_start")
+                                                if cfg.get("ssim_skip_start") is not None else 90),
+                            "skip_end": float(cfg.get("ssim_skip_end")
+                                              if cfg.get("ssim_skip_end") is not None else 90),
+                            "ssim_min": float(cfg.get("ssim_min")
+                                              if cfg.get("ssim_min") is not None else 0.95),
+                            "retry": bool(cfg.get("ssim_retry")),
+                            "step": float(cfg.get("ssim_retry_step") or 5),
+                            "complete": bool(cfg.get("ssim_complete")),
+                            "retried": False,
+                        }
                 _update(conn, job["id"], pid=pid,
                         message="reenganchado tras reiniciar la app")
                 vivos.append((job, pid))
@@ -2458,7 +2479,9 @@ def _recover():
 
 def _spawn_watch(job, pid, out_path, note=""):
     """Apunta el trabajo y lo vigila en su hilo (uno por conversión)."""
-    _register_local(job, pid)
+    token = object()
+    _register_local(job, pid, token)
+    job["_token"] = token
 
     def run():
         try:
@@ -2473,7 +2496,9 @@ def _spawn_watch(job, pid, out_path, note=""):
                 pass
         finally:
             with _lock:
-                _local.pop(job["id"], None)
+                st = _local.get(job["id"])
+                if st is not None and st.get("token") is token:
+                    _local.pop(job["id"], None)
     threading.Thread(target=run, daemon=True, name="job-%s" % job["id"]).start()
 
 
@@ -3697,6 +3722,33 @@ def _clean_ssim_frags(frags):
     return json.dumps(out, ensure_ascii=False) if out else ""
 
 
+def _fill_ssim_frags(job_id, src, out):
+    """Mide los tramos de SSIM fuera de la petición (agentes antiguos)."""
+    try:
+        _, computed = compute_ssim_detail(
+            src, out,
+            skip_start=float(cfg.get("ssim_skip_start")
+                             if cfg.get("ssim_skip_start") is not None else 90),
+            skip_end=float(cfg.get("ssim_skip_end")
+                           if cfg.get("ssim_skip_end") is not None else 90))
+    except Exception:  # noqa: BLE001
+        return
+    if not computed:
+        return
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT ssim, message FROM jobs WHERE id = ?",
+                           (job_id,)).fetchone()
+        if (row and row["ssim"] is not None
+                and not (row["message"] or "").startswith("SSIM: ")):
+            _update(conn, job_id, ssim_frags=_clean_ssim_frags(computed))
+            conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        conn.close()
+
+
 def save_ssim(job_id, value, error=None, frags=None):
     """Guarda el resultado (lo use este servidor o un agente) y avisa si es bajo."""
     conn = db.connect()
@@ -3724,26 +3776,16 @@ def save_ssim(job_id, value, error=None, frags=None):
         conn.commit()
     finally:
         conn.close()
-    # Si el agente aún no manda el detalle (versiones antiguas), se mide aquí
-    # sobre la misma salida compartida para que el tooltip tenga los tramos.
+    # Si el agente aún no manda el detalle (versiones antiguas), se mide en
+    # segundo plano sobre la misma salida compartida: la petición del agente
+    # vuelve enseguida y no choca con su timeout de 30 s.
     if (not error and fila and (fila.get("kind") or "") not in ("bench", "test")
             and not _clean_ssim_frags(frags)):
         src, out = fila.get("path"), fila.get("out_path")
         if src and out and os.path.isfile(src) and os.path.isfile(out):
-            try:
-                _, computed = compute_ssim_detail(
-                    src, out,
-                    skip_start=float(cfg.get("ssim_skip_start") if cfg.get("ssim_skip_start") is not None else 90),
-                    skip_end=float(cfg.get("ssim_skip_end") if cfg.get("ssim_skip_end") is not None else 90))
-            except Exception:  # noqa: BLE001
-                computed = None
-            if computed:
-                conn2 = db.connect()
-                try:
-                    _update(conn2, job_id, ssim_frags=_clean_ssim_frags(computed))
-                    conn2.commit()
-                finally:
-                    conn2.close()
+            threading.Thread(
+                target=_fill_ssim_frags, args=(job_id, src, out),
+                daemon=True, name="ssim-frags-%s" % job_id).start()
     if fila and (fila["kind"] or "") == "test" and not fila["tune_id"]:
         _rm_file(fila["test_src"])     # el trozo solo hacía falta para medir el SSIM
     # el aviso de fin ya enviado: se edita para que lleve la calidad al final
@@ -4476,6 +4518,8 @@ def _tail_log(job_id, pid, log_path, exit_path, conn, keep, job=None):
             _signal_group(pid, sig)
         except Exception:  # noqa: BLE001
             pass
+        if sig != signal.SIGKILL:
+            threading.Timer(8, lambda: _signal_group(pid, signal.SIGKILL)).start()
 
     def mid_at(pct):
         nonlocal outcome
@@ -4699,7 +4743,7 @@ def on_shutdown():
 
 def _drop_outputs(out_base):
     """Borra la salida parcial (y sus extensiones habituales) de un trabajo."""
-    for suffix in ("", ".mkv", ".mp4", ".m4v", ".webm"):
+    for suffix in ("", ".mkv", ".mp4", ".m4v", ".webm", ".mid.mkv"):
         try:
             if out_base and os.path.exists(out_base + suffix):
                 os.remove(out_base + suffix)
@@ -5037,8 +5081,6 @@ def _watch(job_id, job, pid, out_path, note=""):
                                 or _state.get("shutting")):
         outcome = None       # cancelado justo al reintentar: se cierra como cancelado
     if outcome == "retry":
-        with _lock:
-            _local.pop(job_id, None)
         info = _lower_preset_file(job.get("preset"), mid.get("step") or 5)
         if info:
             antes, despues, ruta = info
@@ -5080,7 +5122,12 @@ def _watch(job_id, job, pid, out_path, note=""):
             note = (note or "") + " · " + mid["fail"]
     pausado = round(_paused_seconds(job_id), 1)
     with _lock:
-        st = _local.pop(job_id, None) or {}      # el hueco queda libre ya
+        st_actual = _local.get(job_id)
+        token = job.get("_token")
+        if st_actual is not None and (token is None or st_actual.get("token") is token):
+            st = _local.pop(job_id, None) or {}
+        else:
+            st = {}
     _cleanup_temp_preset(job)
 
     canceled = st.get("stop") or os.path.exists(_cancel_flag(job_id))
@@ -9070,6 +9117,7 @@ def worker_finish(job_id, rc, log_text="", requeue=False, wait=False):
 
 def _finish_close(job_id, fin=None):
     """Cierra un trabajo ya entregado por su agente (ver worker_finish)."""
+    procesado = False
     try:
         conn = db.connect()
         try:
@@ -9091,6 +9139,7 @@ def _finish_close(job_id, fin=None):
             _close_job(conn, job, rc, job.get("out_path"), nota, logs, canceled,
                        bool(job.get("requeue_after_jf")), _sum_paused(job),
                        finished=fin or time.time())
+            procesado = True
         finally:
             try:
                 conn.close()
@@ -9106,9 +9155,10 @@ def _finish_close(job_id, fin=None):
             pass
     finally:
         try:
-            conn = db.connect()
-            _update(conn, job_id, finish_rc=None)
-            conn.close()
+            if procesado:
+                conn = db.connect()
+                _update(conn, job_id, finish_rc=None)
+                conn.close()
         except Exception:  # noqa: BLE001
             pass
         with _closing_lock:

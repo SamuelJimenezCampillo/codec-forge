@@ -474,6 +474,10 @@ class TestCalidad(Base):
                 mock.patch.object(jobs, "compute_ssim_detail",
                                   return_value=(0.985, frags)) as cs:
             jobs.save_ssim(jid, 0.985)
+        for _ in range(100):                 # el detalle se mide en segundo plano
+            if self.job(jid)["ssim_frags"]:
+                break
+            time.sleep(0.02)
         self.assertEqual(cs.call_count, 1)
         self.assertEqual(json.loads(self.job(jid)["ssim_frags"]), frags)
 
