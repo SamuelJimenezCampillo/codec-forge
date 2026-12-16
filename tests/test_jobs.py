@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import time
@@ -539,6 +540,21 @@ class TestSustitucion(Base):
         self.assertIsNone(err)
         self.assertIsNone(job["out_name"])
         self.assertTrue(os.path.exists(self.out))
+
+    def test_renombrar_quita_cualquier_extension_de_video(self):
+        nuevo = os.path.join(OUT, "Peliculas", "Nueva.mkv")
+        self._limpia(nuevo)
+        job, err = jobs.rename_output(self.jid, "Nueva.avi")
+        self.assertIsNone(err)
+        self.assertEqual(job["out_name"], "Nueva")          # sin «.avi»
+        self.assertEqual(job["out_path"], nuevo)
+        # un punto que no es extensión de vídeo sigue siendo del nombre
+        v2 = os.path.join(OUT, "Peliculas", "Peli.v2.mkv")
+        self._limpia(v2)
+        job, err = jobs.rename_output(self.jid, "Peli.v2")
+        self.assertIsNone(err)
+        self.assertEqual(job["out_name"], "Peli.v2")
+        self.assertEqual(job["out_path"], v2)
 
     def test_renombrar_rechaza_nombres_malos_y_choques(self):
         for malo in ("", "   ", "../Fuera", "a/b", ".oculto", "x" * 300):
@@ -4931,6 +4947,18 @@ class TestPistasElegidas(Base):
         self.assertEqual(args[args.index("--audio") + 1], "none")
         self.assertEqual(args[args.index("--subtitle") + 1], "none")
 
+    def test_subtitulos_se_ordenan_por_pista(self):
+        # aunque lleguen al revés (llamada por API), quemar y por defecto
+        # apuntan a la pista que toca: el índice es el de la salida ordenada
+        sel, err = self.limpia({"subs": [{"n": 2, "forced": True, "burn": True},
+                                         {"n": 1, "default": True}]})
+        self.assertIsNone(err)
+        self.assertEqual([x["n"] for x in sel["subs"]], [1, 2])
+        args = jobs._sel_args(sel, self.ruta, PRESET)
+        self.assertEqual(args[args.index("--subtitle") + 1], "1,2")
+        self.assertIn("--subtitle-burned=2", args)
+        self.assertIn("--subtitle-default=1", args)
+
     def test_se_guarda_al_encolar_y_manda_en_el_comando(self):
         self.write(self.ruta, b"x")
         self.addCleanup(lambda: os.path.exists(self.ruta) and os.unlink(self.ruta))
@@ -4962,3 +4990,50 @@ class TestPistasElegidas(Base):
         self.assertIsNone(self.job(jid)["track_sel"])
         hecho = self.add_job("Otra.mkv", status="done")
         self.assertTrue(jobs.set_job_tracks(hecho, {"audio": []})[1])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe")
+                     and (os.path.exists(jobs.HANDBRAKE) or shutil.which(jobs.HANDBRAKE)),
+                     "necesita ffmpeg y HandBrakeCLI de verdad")
+class TestCodificarDeVerdad(Base):
+    """Una conversión real con HandBrakeCLI: los argumentos de las pistas
+    elegidas a mano tienen que hacer lo que dicen, no solo estar bien escritos.
+    Se salta sola donde no hay HandBrakeCLI (CI, un portátil sin él)."""
+
+    def test_copia_la_pista_elegida_y_descarta_las_demas(self):
+        d = tempfile.mkdtemp(prefix="encode-real-", dir=OUT)
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        src = os.path.join(d, "entrada.mkv")
+        r = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-y",
+             "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10",
+             "-f", "lavfi", "-i", "sine=frequency=440",
+             "-f", "lavfi", "-i", "sine=frequency=880",
+             "-t", "1",
+             "-map", "0:v", "-map", "1:a", "-map", "2:a",
+             "-c:v", "libx264", "-preset", "ultrafast",
+             "-c:a:0", "aac", "-ac:a:0", "2",
+             "-c:a:1", "ac3", "-ac:a:1", "6",
+             "-metadata:s:a:0", "language=spa", "-metadata:s:a:1", "language=eng",
+             src],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual([t["codec"] for t in jobs._audio_tracks(src)], ["aac", "ac3"])
+        sel, err = jobs.clean_selection({"audio": [{"n": 2, "enc": "copy"}], "subs": []},
+                                        src, "My Presets/H265 Prueba")
+        self.assertIsNone(err)
+        out_path = os.path.join(d, "salida.mkv")
+        # los presets de prueba son mínimos y HandBrake real no los importa;
+        # aquí se pasa el vídeo a pelo y se prueban los args de las pistas
+        cmd = ([shutil.which(jobs.HANDBRAKE) or jobs.HANDBRAKE, "-i", src,
+                "-o", out_path, "--format", "av_mkv", "-e", "x265", "-q", "24",
+                "--encoder-preset", "ultrafast", "--no-markers"]
+               + jobs._sel_args(sel, src, "My Presets/H265 Prueba"))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, repr(cmd) + (r.stderr or r.stdout)[-500:])
+        self.assertTrue(os.path.exists(out_path))
+        salida = scanner._probe(out_path)
+        self.assertTrue(salida["probe_ok"])
+        pistas = json.loads(salida["audios"])
+        self.assertEqual([(t["codec"], t["lang"]) for t in pistas], [("ac3", "eng")])
+        self.assertEqual(pistas[0]["channels"], 6)

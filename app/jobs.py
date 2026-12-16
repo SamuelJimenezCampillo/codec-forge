@@ -3130,6 +3130,10 @@ def clean_selection(sel, path, preset_full):
     if por_defecto > 1:
         return None, _T("solo una pista de subtítulos puede ir por defecto",
                         "only one subtitle track can be the default")
+    # ordenadas por pista: --subtitle-burned/default/forced numeran la lista
+    # de salida, y HandBrake la saca en el orden del fichero, no en el que se
+    # envíe. Así una llamada por API con las pistas al revés quema la misma.
+    subs.sort(key=lambda x: x["n"])
     return {"audio": audio, "subs": subs}, None
 
 
@@ -8633,12 +8637,21 @@ def _replace_dest(job, src_rw):
     return os.path.join(os.path.dirname(src_rw), stem + ext_out)
 
 
+_OUT_NAME_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".mts",
+                  ".webm", ".mpg", ".mpeg", ".wmv", ".flv"}
+
+
 def _clean_out_name(raw, ext):
     """Nombre de fichero (sin extensión) válido para renombrar una conversión,
-    o (None, error). Si traen la extensión de la salida, se quita."""
+    o (None, error). Si traen una extensión de vídeo (la de la salida u otra),
+    se quita."""
     nombre = " ".join(str(raw or "").split())
-    if ext and nombre.lower().endswith(ext.lower()):
-        nombre = nombre[: -len(ext)].rstrip()
+    # la extensión de salida (o la de otro vídeo: «Peli.avi» con salida mkv)
+    # no es parte del nombre; si no, quedaría «Peli.avi.mkv»
+    base, suyo = os.path.splitext(nombre)
+    if suyo and (ext and suyo.lower() == ext.lower()
+                 or suyo.lower() in _OUT_NAME_EXTS):
+        nombre = base.rstrip()
     if not nombre:
         return None, _T("el nombre no puede estar vacío", "the name cannot be empty")
     if any(c in nombre for c in "/\\\0") or nombre in (".", "..") or nombre.startswith("."):
