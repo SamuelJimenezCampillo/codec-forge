@@ -1,5 +1,31 @@
 # Cambios
 
+## 1.5.3 — 2026-12-16
+
+- **Biblioteca**: la columna de audio muestra todas las pistas con idioma,
+  codec, canales y bitrate, y se añade una columna de subtítulos con idioma,
+  codec y si son forzados. Al escanear se guardan todas las pistas del fichero.
+- **Antes y después**: las pruebas y las conversiones terminadas muestran en
+  sus comprobaciones las pistas de audio y subtítulos del original y las que
+  quedan en la salida (o las previstas en una prueba).
+- **Perfiles**: el editor de audio ofrece cuatro modos: la primera de cada
+  idioma, la primera de menor tamaño, la primera de mayor tamaño y todas las de
+  esos idiomas. Los perfiles antiguos mantienen la regla global de Ajustes.
+- **Calidad**: se añade el reintento único con RF/ICQ menor y la opción de
+  completar aunque el análisis intermedio no dé el resultado querido.
+
+## Agente 1.5.4 — 2026-12-16
+
+- **Comprobación intermedia**: si el perfil lo pide, mide el SSIM de la salida
+  parcial al 25 % y al 50 %, saltando la cabecera y los créditos configurados.
+- **Reintento único**: si el SSIM intermedio no llega al umbral, repite la
+  conversión una vez con un perfil temporal de RF/ICQ menor y lo indica en la
+  nota final. La opción «completar aunque el análisis intermedio no dé el
+  resultado querido» evita que ese aviso detenga el trabajo.
+- **SSIM final por tramos**: devuelve la media y el detalle de los cinco tramos,
+  con el mismo cálculo que el servidor (incluido el recorte de bandas negras y
+  los desfases de `start_time`).
+
 ## Agente 1.5.2 — 2026-12-15
 
 - **Corrección**: el agente mide el SSIM igual que el servidor también cuando

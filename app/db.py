@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS files (
     fps         REAL,
     acodecs     TEXT,
     acount      INTEGER,
+    audios      TEXT,       -- pistas de audio con idioma/codec/canales/bitrate (JSON)
+    subs        TEXT,       -- pistas de subtítulo con idioma/codec/forzada (JSON)
     probe_ok    INTEGER DEFAULT 0,
     probe_error TEXT,
     scanned_at  REAL
@@ -115,6 +117,8 @@ MIGRATIONS = [
     ("jobs", "verify_ok", "INTEGER"),
     ("jobs", "ssim", "REAL"),
     ("jobs", "ssim_at", "REAL"),
+    # SSIM medido en cada tramo, en JSON: [{"i", "t", "dur", "ssim"}]
+    ("jobs", "ssim_frags", "TEXT DEFAULT ''"),
     ("jobs", "replaced", "INTEGER"),
     ("stats", "worker", "TEXT"),
     ("jobs", "kind", "TEXT"),
@@ -152,6 +156,8 @@ MIGRATIONS = [
     # prueba de conversión: montaje de 3 fragmentos de 20 s que se codifica y de dónde se sacó
     ("jobs", "test_src", "TEXT"),
     ("jobs", "test_at", "REAL"),
+    # prueba hija con el fragmento de 10 s de más movimiento (SSIM aparte)
+    ("jobs", "parent_test", "INTEGER DEFAULT 0"),
     # conversión pausada automáticamente mientras se ejecuta una prueba
     ("jobs", "pause_test", "INTEGER DEFAULT 0"),
     # autosustitución pendiente de conocer el SSIM de una conversión terminada
@@ -167,6 +173,9 @@ MIGRATIONS = [
     ("tunes", "verify_job", "INTEGER"),
     ("jobs", "est_size", "INTEGER"),
     ("jobs", "est_seconds", "REAL"),
+    # pistas completas de audio/subtítulos de la biblioteca (JSON)
+    ("files", "audios", "TEXT"),
+    ("files", "subs", "TEXT"),
 ]
 
 

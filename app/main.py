@@ -314,6 +314,8 @@ def browse(
         for r in frows:
             d = dict(r)
             d["acodecs"] = json.loads(d.get("acodecs") or "[]")
+            d["audios"] = json.loads(d.get("audios") or "[]")
+            d["subs"] = json.loads(d.get("subs") or "[]")
             d["vcodec"] = d.get("vcodec") or "desconocido"
             d["rel"] = d["path"][len(ROOT) + 1:]
             # subcarpeta relativa: la web la muestra cuando se listan subcarpetas
@@ -450,6 +452,7 @@ class SsimIn(BaseModel):
     worker: str = ""
     ssim: float | None = None
     error: str = ""
+    frags: list | None = None
 
 
 @app.post("/api/worker/{job_id}/ssim")
@@ -461,7 +464,7 @@ def worker_ssim(job_id: int, body: SsimIn):
         raise HTTPException(404, "no existe ese trabajo")
     if not dueno:
         raise HTTPException(403, "ese trabajo no es de esa máquina")
-    jobs.save_ssim(job_id, body.ssim, (body.error or None))
+    jobs.save_ssim(job_id, body.ssim, (body.error or None), frags=body.frags)
     return {"ok": True}
 
 

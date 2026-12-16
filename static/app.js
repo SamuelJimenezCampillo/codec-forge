@@ -66,7 +66,7 @@ const I18N = {
     "rescan": "Rescanear", "presets.button": "Perfiles",
     "selectall": "Seleccionar todos los ficheros de esta vista",
     "col.name": "Archivo", "col.codec": "Codec", "col.res": "Resolución", "col.bits": "Bits",
-    "col.hdr": "HDR", "col.audio": "Audio", "col.size": "Tamaño", "col.mtime": "Modificado", "col.ctime": "Creado",
+    "col.hdr": "HDR", "col.audio": "Audio", "col.subs": "Subtítulos", "col.size": "Tamaño", "col.mtime": "Modificado", "col.ctime": "Creado",
     "empty": "No hay ficheros de vídeo que coincidan.", "more": "Cargar más",
     "pending.title": "Pendientes de convertir", "pending.target": "Formato:", "pending.profile": "Perfil:",
     "pending.target.title": "Codec de destino de la conversión", "pending.profile.title": "Perfil de HandBrake que se usará",
@@ -82,6 +82,8 @@ const I18N = {
     "tests.title": "Prueba de conversión",
     "tests.subtitle": "Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
     "tests.empty": "No hay pruebas.",
+    "tests.motion": "Escena muy movida (10 s)",
+    "tests.motion.note": "SSIM de este fragmento aparte: no cuenta en la media de la prueba.",
     "settings.title": "Ajustes",
     "settings.subtitle": "Idioma de la interfaz, audio, valores por defecto y comportamiento del escaneo.",
     "settings.save": "Guardar",
@@ -105,7 +107,7 @@ const I18N = {
     "rescan": "Rescan", "presets.button": "Profiles",
     "selectall": "Select every file in this view",
     "col.name": "File", "col.codec": "Codec", "col.res": "Resolution", "col.bits": "Bits",
-    "col.hdr": "HDR", "col.audio": "Audio", "col.size": "Size", "col.mtime": "Modified", "col.ctime": "Created",
+    "col.hdr": "HDR", "col.audio": "Audio", "col.subs": "Subtitles", "col.size": "Size", "col.mtime": "Modified", "col.ctime": "Created",
     "empty": "No video files match.", "more": "Load more",
     "pending.title": "Pending conversions", "pending.target": "Format:", "pending.profile": "Profile:",
     "pending.target.title": "Target codec", "pending.profile.title": "HandBrake profile to use",
@@ -121,6 +123,8 @@ const I18N = {
     "tests.title": "Conversion test",
     "tests.subtitle": "Converts three 20 s clips from different parts of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
     "tests.empty": "No tests yet.",
+    "tests.motion": "High-motion scene (10 s)",
+    "tests.motion.note": "SSIM for this clip separately: it is not included in the test's average.",
     "settings.title": "Settings",
     "settings.subtitle": "Interface language, audio, defaults and scanning behaviour.",
     "settings.save": "Save",
@@ -376,6 +380,23 @@ function renderFolders(d) {
     f.addEventListener("click", () => go(f.dataset.path)));
 }
 
+function channelsName(n) {
+  return n === 1 ? "mono" : n === 2 ? L("estéreo", "stereo") : n === 6 ? "5.1" : n === 8 ? "7.1"
+    : n ? L(`${n} canales`, `${n} channels`) : "";
+}
+
+function libTracksHtml(tracks, kind) {
+  if (!tracks || !tracks.length) return "—";
+  return tracks.map((t) => {
+    const q = [];
+    if (t.codec) q.push(String(t.codec).toUpperCase());
+    if (kind === "audio" && t.channels) q.push(channelsName(t.channels));
+    if (kind === "audio" && t.bitrate) q.push(`${Math.round(t.bitrate)} kbps`);
+    if (kind === "sub" && t.forced) q.push(L("forzada", "forced"));
+    return `<span class="tag ltrack"><b>${esc(langName(t.lang))}</b> · ${esc(q.join(" "))}</span>`;
+  }).join(" ");
+}
+
 function renderRows(d, append) {
   const tb = $("#rows");
   const labels = d.labels;
@@ -383,7 +404,6 @@ function renderRows(d, append) {
     const res = f.width && f.height ? `${f.width}×${f.height}` : "—";
     const bits = f.bit_depth ? `${f.bit_depth}-bit` : "—";
     const hdr = f.hdr ? `<span class="tag ${f.hdr === "DV" ? "dv" : "hdr"}">${esc(f.hdr)}</span>` : "";
-    const audio = f.acodecs.length ? f.acodecs.map(a => `<span class="tag">${esc(a)}</span>`).join(" ") : "—";
     const on = state.selected.has(f.path) ? "checked" : "";
     return `<tr data-idx="${esc(f.path)}" class="${on ? "sel" : ""}">
       <td class="chk"><input type="checkbox" class="pick" data-path="${esc(f.path)}" ${on}></td>
@@ -393,7 +413,6 @@ function renderRows(d, append) {
       <td class="dim">${res}</td>
       <td class="dim">${bits}</td>
       <td>${hdr || '<span class="dim">SDR</span>'}</td>
-      <td>${audio}</td>
       <td class="num">${fmtSize(f.size)}</td>
       <td class="dim">${fmtDate(f.mtime)}</td>
       <td class="dim">${fmtDate(f.ctime)}</td>
@@ -429,10 +448,16 @@ function renderRows(d, append) {
         (f.bitrate ? ` · ${Math.round(f.bitrate / 1000)} kb/s` : "") +
         (f.duration ? ` · ${Math.floor(f.duration / 60)} min` : "") +
         ` · audio x${f.acount}`;
+      const audio = (f.audios && f.audios.length)
+        ? libTracksHtml(f.audios, "audio")
+        : (f.acodecs.length ? f.acodecs.map(a => `<span class="tag">${esc(a)}</span>`).join(" ") : "—");
+      const subs = libTracksHtml(f.subs, "sub");
       tr.insertAdjacentHTML("afterend",
-        `<tr class="detail"><td colspan="10">
+        `<tr class="detail"><td colspan="9">
           <div><code>${esc(f.rel)}</code></div>
           <div style="margin-top:4px">${extra}</div>
+          <div style="margin-top:5px"><span class="dim">${L("Audio", "Audio")}:</span> ${audio}</div>
+          <div style="margin-top:3px"><span class="dim">${L("Subtítulos", "Subtitles")}:</span> ${subs}</div>
         </td></tr>`);
     });
   });
@@ -845,10 +870,63 @@ function fmtMinSeg(s) {
            : `${m}:${String(ss).padStart(2, "0")}`;
 }
 
+function ssimFrags(x) {
+  if (!x) return [];
+  if (Array.isArray(x)) return x;
+  try { const a = JSON.parse(x); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+}
+// Lista de tramos para el tooltip. En la cola se etiquetan por porcentaje
+// (10 %, 30 %…); en las pruebas, por número de fragmento.
+function ssimFragsTip(x, tipo) {
+  const fs = ssimFrags(x).filter((f) => f && f.ssim != null);
+  if (!fs.length) return "";
+  const n = fs.length;
+  if (tipo === "queue") {
+    return " " + L("Tramos:", "Windows:") + " " + fs.map((f, i) => {
+      const pct = Math.round((Number(f.i || (i + 1)) - 0.5) / n * 100);
+      return `${pct}%: ${Number(f.ssim).toFixed(4)}`;
+    }).join(" · ");
+  }
+  return " " + L("Fragmentos:", "Fragments:") + " " + fs.map((f, i) =>
+    `${Number(f.i || (i + 1))}: ${Number(f.ssim).toFixed(4)}`).join(" · ");
+}
+
 function testSig(t) {
-  return JSON.stringify([t.status, t.verify_ok, t.ssim, t.ssim_requested, t.verify,
+  return JSON.stringify([t.status, t.verify_ok, t.ssim, t.ssim_frags, t.ssim_requested, t.verify,
     t.out_path, t.out_size, t.est_size, t.est_seconds, t.message, t.finished,
-    t.preset_full, t.worker, t.test_at, t.duration, t.video]);
+    t.preset_full, t.worker, t.test_at, t.duration, t.video,
+    t.motion ? [t.motion.status, t.motion.ssim, t.motion.ssim_frags, t.motion.ssim_requested, t.motion.verify,
+      t.motion.out_path, t.motion.message, t.motion.finished, t.motion.video] : null]);
+}
+
+function testMotionHtml(m) {
+  if (!m) return "";
+  const activo = m.status === "queued" || m.status === "running";
+  const pct = Math.max(0, Math.min(100, Number(m.progress) || 0));
+  const barPct = m.status === "done" ? 100 : pct;
+  const pctTxt = m.status === "running"
+    ? `${pct.toFixed(1)} %` + (m.fps ? ` ${Math.round(m.fps)} fps` : "") + (m.eta ? ` · ${fmtDur(m.eta)}` : "") : "";
+  const msg = m.message ? `<div class="jobmeta dim small"><span>${esc(tmsg(m.message))}</span></div>` : "";
+  const ssim = m.ssim != null
+    ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
+        "SSIM de la escena muy movida: se mide aparte y no cuenta en la media de la prueba.",
+        "SSIM for the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))}">SSIM ${Number(m.ssim).toFixed(4)}</span>`
+    : (m.ssim_requested ? `<span class="tag">${L("calidad: analizando…", "quality: analysing…")}</span>` : "");
+  const video = (m.status === "done" && m.video && m.out_path)
+    ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${m.id}/video"></video>` : "";
+  return `<div class="motiontest" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.12)">
+    <div class="jobtop">
+      <div class="jobname">${L("Escena muy movida (10 s)", "High-motion scene (10 s)")}</div>
+      <span class="st ${m.status}">${statusLabel(m.status)}</span>
+    </div>
+    <div class="jobmeta dim small">${L("Fragmento de 10 s desde el minuto", "10 s clip from minute")} ${fmtMinSeg(m.test_at)}</div>
+    <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
+    <div class="jobmeta dim small">${pctTxt}</div>
+    ${msg}
+    <div class="jobmeta dim small">${ssim}</div>
+    ${video}
+    <div class="jobmeta dim small">${L("SSIM de este fragmento aparte: no cuenta en la media de la prueba.", "SSIM for this clip separately: it is not included in the test's average.")}</div>
+  </div>`;
 }
 
 function testChecksHtml(prueba) {
@@ -859,7 +937,7 @@ function testChecksHtml(prueba) {
   const ssim = prueba.ssim != null
     ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
         "Similitud entre el trozo original y el convertido, de 0 a 1: no es un porcentaje. Por encima de 0,98 no se nota; entre 0,95 y 0,98 la pérdida es fina; por debajo de 0,95 conviene revisar el perfil.",
-        "Similarity between the original chunk and the converted one, 0 to 1: not a percentage. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile."))}">SSIM ${Number(prueba.ssim).toFixed(4)}</span>`
+        "Similarity between the original chunk and the converted one, 0 to 1: not a percentage. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile.") + ssimFragsTip(prueba.ssim_frags))}">SSIM ${Number(prueba.ssim).toFixed(4)}</span>`
     : (prueba.ssim_requested ? `<span class="tag">${L("calidad: analizando…", "quality: analysing…")}</span>` : "");
   const rows = checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
       <span class="cico">${c.ok ? "✓" : "✗"}</span>
@@ -869,14 +947,15 @@ function testChecksHtml(prueba) {
       <span class="vbtn" style="cursor:default">${okAll ? L("✓ verificado", "✓ verified") : L("⚠ revisar", "⚠ check")} ${checks.length ? `(${passed}/${checks.length})` : ""}</span>
       ${ssim}
     </div>
-    <div class="checks">${rows}</div>`;
+    <div class="checks">${tracksCompareHtml(checks, true)}${rows}</div>`;
 }
 
 function testCardHtml(t) {
   const maq = (t.worker || "local") === "local" ? esc(localName("este servidor", "this server")) : esc(t.worker);
   const preparando = t.status === "preparing";
   const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
-  const activo = t.status === "queued" || t.status === "running";
+  const activo = t.status === "queued" || t.status === "running"
+    || !!(t.motion && (t.motion.status === "queued" || t.motion.status === "running"));
   const barPct = t.status === "done" ? 100 : (preparando ? 0 : pct);
   const pctTxt = t.status === "running"
     ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "")
@@ -896,7 +975,7 @@ function testCardHtml(t) {
       + `${t.est_seconds ? esc(fmtDur(t.est_seconds)) : "—"}</div>`
     : "";
   const buttons = [
-    (t.status === "done")
+    (t.status === "done" && !activo)
       ? `<button class="btn tiny" data-tact="full" data-id="${t.id}">${L("Convertir completamente", "Convert full video")}</button>` : "",
     activo ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
     !activo && !preparando ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
@@ -913,6 +992,7 @@ function testCardHtml(t) {
     ${checks}
     ${est}
     ${video}
+    ${testMotionHtml(t.motion)}
     <div class="jobactions">${buttons}</div>
   </div>`;
 }
@@ -986,7 +1066,8 @@ async function pollTests() {
     if (seq !== pollTests._seq) return;
     state.tests = d.tests || [];
     renderTests(state.tests);
-    activo = state.tests.some((t) => t.status === "queued" || t.status === "running");
+    activo = state.tests.some((t) => t.status === "queued" || t.status === "running"
+      || (t.motion && (t.motion.status === "queued" || t.motion.status === "running")));
   } catch (e) {
     // red caída o servidor reiniciándose: se reintenta sin perder la vista
   }
@@ -1221,21 +1302,40 @@ function langName(code) {
   }
 }
 
+function trackChipHtml(t, showSrc) {
+  const q = [];
+  if (t.codec) q.push(String(t.codec).toUpperCase());
+  if (t.channels) q.push(channelsName(t.channels));
+  if (t.bitrate) q.push(`${Math.round(t.bitrate / 1000)} kbps`);
+  if (t.forced) q.push(L("forzada", "forced"));
+  const src = t.src === "burn" ? L("quemada en el vídeo", "burned into video")
+    : t.src === "conv" ? L("convertida", "converted") : L("original", "original");
+  return `<span class="ckt"><b>${esc(langName(t.lang))}</b> · ${esc(q.join(" "))}`
+    + (showSrc && t.src ? ` <span class="ckts ${esc(t.src)}">${esc(src)}</span>` : "") + `</span>`;
+}
+
 function chkTracksHtml(c) {
+  if (c.before) return "";             // ya se muestra en el bloque antes/después
   if (!c.tracks || !c.tracks.length) return "";
-  const canales = (n) => (n === 1 ? "mono" : n === 2 ? L("estéreo", "stereo") : n === 6 ? "5.1" : n === 8 ? "7.1"
-    : n ? L(`${n} canales`, `${n} channels`) : "");
-  const filas = c.tracks.map((t) => {
-    const q = [];
-    if (t.codec) q.push(String(t.codec).toUpperCase());
-    if (t.channels) q.push(canales(t.channels));
-    if (t.bitrate) q.push(`${Math.round(t.bitrate / 1000)} kbps`);
-    if (t.forced) q.push(L("forzada", "forced"));
-    const src = t.src === "burn" ? L("quemada en el vídeo", "burned into video")
-      : t.src === "conv" ? L("convertida", "converted") : L("original", "original");
-    return `<span class="ckt"><b>${esc(langName(t.lang))}</b> · ${esc(q.join(" "))} <span class="ckts ${esc(t.src || "orig")}">${esc(src)}</span></span>`;
-  }).join("");
-  return `<span class="cktrks">${filas}</span>`;
+  return `<span class="cktrks">${c.tracks.map((t) => trackChipHtml(t, true)).join("")}</span>`;
+}
+
+function tracksCompareHtml(checks, previsto) {
+  const defs = [["audio", L("Audio", "Audio")], ["subs", L("Subtítulos", "Subtitles")]];
+  const blocks = [];
+  for (const [key, label] of defs) {
+    const c = (checks || []).find((x) => x.key === key && Array.isArray(x.before));
+    if (!c) continue;
+    const antes = (c.before || []).map((t) => trackChipHtml(t, false)).join("") || `<span class="dim">${L("ninguno", "none")}</span>`;
+    const despues = (c.tracks || []).map((t) => trackChipHtml(t, true)).join("") || `<span class="dim">${L("ninguno", "none")}</span>`;
+    const lbl = previsto ? L("Después (previsto)", "After (expected)") : L("Después", "After");
+    blocks.push(`<div class="ckcmp">
+      <div class="ckcmptitle">${esc(label)}</div>
+      <div class="ckcmprow"><span class="ckcmplbl">${L("Antes (original)", "Before (original)")}</span>${antes}</div>
+      <div class="ckcmprow"><span class="ckcmplbl">${esc(lbl)}</span>${despues}</div>
+    </div>`);
+  }
+  return blocks.length ? `<div class="ckcmpbox">${blocks.join("")}</div>` : "";
 }
 
 // Nombre de esta máquina en la interfaz: el de Ajustes si se ha puesto, o
@@ -1716,7 +1816,7 @@ function renderJobs() {
         ${j.ssim != null
           ? `<span class="tag ssim tipper tip-up" data-tip="${esc(L(
               "Similitud entre el original y la conversión, de 0 a 1: no es un porcentaje. Media de cinco tramos repartidos por la película. Por encima de 0,98 no se nota; entre 0,95 y 0,98 la pérdida es fina; por debajo de 0,95 conviene revisar el perfil.",
-              "Similarity between the original and the conversion, 0 to 1: it is not a percentage. Average of five windows spread across the film. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile."))}">SSIM ${Number(j.ssim).toFixed(4)}</span>`
+              "Similarity between the original and the conversion, 0 to 1: it is not a percentage. Average of five windows spread across the film. Above 0.98 you won't notice a thing; 0.95–0.98 is fine loss; below 0.95 it is worth reviewing the profile.") + ssimFragsTip(j.ssim_frags, "queue"))}">SSIM ${Number(j.ssim).toFixed(4)}</span>`
           : (j.ssim_requested
             ? `<span class="tag tipper tip-up" data-tip="${esc(L(
                 "El análisis de calidad está pedido: lo hace la máquina que convirtió el fichero en cuanto puede.",
@@ -1726,6 +1826,7 @@ function renderJobs() {
               "Compares the original with the conversion in five windows spread across the runtime (60 s in total) and scores their similarity (SSIM). It runs on the machine that converted the file, as soon as it is free."))}" data-act="ssim" data-id="${j.id}">${L("Analizar calidad", "Check quality")}</button>`))}
       </div>
       <div class="checks" id="checks-${j.id}"${state.checksOpen.has(j.id) ? "" : " hidden"}>
+        ${tracksCompareHtml(checks)}
         ${checks.map((c) => `<div class="chkrow ${c.ok ? "ok" : "bad"}">
             <span class="cico">${c.ok ? "✓" : "✗"}</span>
             <span class="clabel">${esc(c.key ? t("chk." + c.key) + (c.key === "codec" && c.detail ? ` (${c.detail})` : "") : c.label)}</span>
@@ -2945,10 +3046,10 @@ function renderSettings() {
     opts += `<optgroup label="${esc(g)}">` + items.map((p) =>
       `<option value="${esc(p.full)}" ${p.full === st.default_preset ? "selected" : ""}>${esc(p.name)}</option>`).join("") + "</optgroup>";
   }
-  const check = (id, on, label) => `
+  const check = (id, on, label, dis = "") => `
     <div class="setrow">
       <label for="${id}">${label}</label>
-      <input id="${id}" type="checkbox" ${on ? "checked" : ""}>
+      <input id="${id}" type="checkbox" ${on ? "checked" : ""}${dis}>
     </div>`;
   $("#settingsbox").innerHTML = `
     <div class="setgroup">
@@ -3067,9 +3168,30 @@ function renderSettings() {
     <div class="setgroup">
       <div class="settitle">${L("Calidad", "Quality")}</div>
       ${check("setssimauto", st.ssim_auto, L("Analizar SSIM tras cada conversión", "Run SSIM after every conversion"))}
+      ${check("setssimmid", st.ssim_midcheck, L("Comprobar SSIM al 25 % y al 50 % durante la conversión", "Check SSIM at 25% and 50% while converting"))}
+      ${check("setssimretry", st.ssim_retry, L("Reintentar con un RF/ICQ menor", "Retry with a lower RF/ICQ"), st.ssim_midcheck ? "" : " disabled")}
+      <div class="setrow">
+        <label for="setssimretrystep">${L("Bajar el RF/ICQ en", "Lower RF/ICQ by")}</label>
+        <div>
+          <input id="setssimretrystep" type="number" min="1" max="30" step="1" value="${Number(st.ssim_retry_step ?? 5)}"${st.ssim_midcheck && st.ssim_retry ? "" : " disabled"}>
+          <div class="dim small">${L("Al fallar el SSIM al 25 % o al 50 %, se crea un perfil temporal con el RF/ICQ rebajado y se reintenta una sola vez; al terminar se borra ese perfil. El resultado indica el RF/ICQ que se usó.", "When SSIM fails at 25% or 50%, a temporary preset with the lower RF/ICQ is created and the conversion is retried once; the temporary preset is deleted afterwards. The result shows the RF/ICQ used.")}</div>
+        </div>
+      </div>
+      ${check("setssimcomplete", st.ssim_complete, L("Completar la conversión aunque el análisis intermedio no dé el resultado querido", "Complete the conversion even if the intermediate check does not meet the target"), st.ssim_midcheck ? "" : " disabled")}
+      <div class="dim small">${L(
+        "Si al 25 % o al 50 % el SSIM baja del umbral de abajo, por defecto se detiene la conversión, se borra el parcial y el trabajo se marca como error. Con el reintento se hace una segunda pasada con un perfil temporal de RF/ICQ menor; con «completar» se deja terminar aunque el SSIM intermedio no llegue (si no hay reintento ni comprobación al 25 %/50 %, esta opción no hace nada). El agente escribe primero a MKV temporal y al terminar lo remuxa al formato final; solo se aplica a las máquinas que tienen actualizado el agente.",
+        "If SSIM drops below the threshold below at 25% or 50%, the conversion is stopped, the partial file is deleted and the job is marked as an error. The retry option makes a second pass with a temporary lower-RF/ICQ preset; the complete option lets it finish even if the intermediate SSIM is low (it does nothing without retry or the 25%/50% check). The agent writes to a temporary MKV first and remuxes to the final format when done; it only applies to machines with the updated agent.")}</div>
       <div class="setrow">
         <label for="setssimmin">${L("Avisar si el SSIM baja de", "Warn if SSIM drops below")}</label>
         <div><input id="setssimmin" type="number" min="0.5" max="1" step="0.01" value="${Number(st.ssim_min ?? 0.95)}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setssimskipstart">${L("No medir los primeros segundos (cabecera/créditos)", "Skip the first seconds (opening/credits)")}</label>
+        <div><input id="setssimskipstart" type="number" min="0" max="900" step="1" value="${Number(st.ssim_skip_start ?? 90)}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setssimskipend">${L("No medir los últimos segundos (créditos)", "Skip the last seconds (credits)")}</label>
+        <div><input id="setssimskipend" type="number" min="0" max="900" step="1" value="${Number(st.ssim_skip_end ?? 90)}"></div>
       </div>
       <div class="setrow">
         <label for="setautoreplace">${L("Sustituir el original automáticamente tras convertir", "Replace the original automatically after converting")}</label>
@@ -3313,6 +3435,16 @@ function renderSettings() {
         </div>
       </div>
     </div>`;
+  const syncSsimOpts = () => {
+    const mid = $("#setssimmid") && $("#setssimmid").checked;
+    const retry = $("#setssimretry") && $("#setssimretry").checked;
+    if ($("#setssimretry")) $("#setssimretry").disabled = !mid;
+    if ($("#setssimretrystep")) $("#setssimretrystep").disabled = !(mid && retry);
+    if ($("#setssimcomplete")) $("#setssimcomplete").disabled = !mid;
+  };
+  if ($("#setssimmid")) $("#setssimmid").addEventListener("change", syncSsimOpts);
+  if ($("#setssimretry")) $("#setssimretry").addEventListener("change", syncSsimOpts);
+  syncSsimOpts();
   loadPerformance();
   syncBench();
 }
@@ -3483,7 +3615,13 @@ $("#settingssave").addEventListener("click", async () => {
     keep_originals: $("#setkeep").checked,
     price_kwh: Number(String($("#setprice").value).replace(",", ".") || 0),
     ssim_auto: $("#setssimauto").checked,
+    ssim_midcheck: $("#setssimmid").checked,
+    ssim_retry: $("#setssimmid").checked && $("#setssimretry").checked,
+    ssim_retry_step: Number($("#setssimretrystep").value || 5),
+    ssim_complete: $("#setssimmid").checked && $("#setssimcomplete").checked,
     ssim_min: Number($("#setssimmin").value || 0.95),
+    ssim_skip_start: Number($("#setssimskipstart").value || 0),
+    ssim_skip_end: Number($("#setssimskipend").value || 0),
     jellyfin_url: $("#setjfurl").value,
     jellyfin_pause: $("#setjfpause").checked,
     jellyfin_pause_audio: $("#setjfaudio").checked,
@@ -3702,8 +3840,12 @@ function creatorForm(base, list, opts) {
     <div class="pcsec">${L("Audio", "Audio")}</div>
     ${row(L("Idiomas", "Languages"), `<input data-f="audio_langs" type="text" placeholder="spa,eng" value="${esc((base.audio_langs || []).join(","))}">`,
           L("Vacío = cualquier idioma. Ajustes → Audio puede afinar la elección al convertir.", "Empty = any language. Settings → Audio can refine the choice when converting."))}
-    ${row(L("Pistas", "Tracks"), sel("audio_tracks", [["first", L("La primera de cada idioma", "First per language")], ["all", L("Todas las de esos idiomas", "All in those languages")]],
-          base.audio_behavior === "all" ? "all" : "first"))}
+    ${row(L("Pistas", "Tracks"), sel("audio_tracks", [
+          ["first", L("La primera de cada idioma", "First per language")],
+          ["first_small", L("La primera de menor tamaño de cada idioma", "The smallest first track per language")],
+          ["first_big", L("La primera de mayor tamaño de cada idioma", "The largest first track per language")],
+          ["all", L("Todas las de esos idiomas", "All in those languages")]],
+          base.audio_tracks || (base.audio_behavior === "all" ? "all" : "first"), 'style="min-width:360px"'))}
     ${row(L("Códec", "Codec"), sel("audio_encoder", [["copy", L("Copiar sin recodificar (passthru)", "Copy without re-encoding (passthru)")],
           ["av_aac", "AAC"], ["opus", "Opus"], ["ac3", "AC3"], ["eac3", "E-AC3"]], aenc))}
     ${row(L("Si no se puede copiar", "If it can't be copied"), sel("audio_fallback", [["av_aac", "AAC"], ["opus", "Opus"], ["ac3", "AC3"], ["eac3", "E-AC3"]],
