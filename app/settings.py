@@ -109,7 +109,7 @@ DEFAULTS = {
     # un resumen cada N minutos (0 = siempre uno por evento)
     "notify_group_minutes": 10,
     # apariencia
-    "theme": "dark",                   # dark | light
+    "theme": "dark",                   # ver THEMES (auto = el del sistema)
     # acceso (opcional): si se activa, la web pide usuario y contraseña
     "auth_enabled": False,
     "auth_user": "",
@@ -122,7 +122,8 @@ _ALLOWED = {
     "audio_fallback": {"all", "first", "none"},
     "sub_mode": {"", "all", "first", "none"},
     "jellyfin_action": {"suspend", "requeue"},
-    "theme": {"dark", "light"},
+    "theme": {"auto", "dark", "light", "oled", "bosque", "oceano", "ciruela", "ambar",
+              "contraste", "papel", "menta"},
 }
 
 

@@ -3733,8 +3733,46 @@ async function loadPerformance() {
       "Source is the starting codec: H.264 and H.265 are measured separately because an already-compressed H.265 stays much larger than an H.264 when converted to AV1. Input is the source resolution and output the converted file’s; if they differ, the most likely reason is that the source had black bars and HandBrake cropped them.")}</div>`;
 }
 
+// Temas: el nombre, si es claro u oscuro y cuatro colores para la muestra
+// (fondo, panel, texto, acento). Las paletas están en style.css.
+const THEMES = [
+  ["auto", ["Automático", "Automatic"], null, null],
+  ["dark", ["Oscuro", "Dark"], "dark", ["#0b0f14", "#131a22", "#e6edf3", "#4f9cf9"]],
+  ["light", ["Claro", "Light"], "light", ["#f4f7fb", "#ffffff", "#111a24", "#1d6fd6"]],
+  ["oled", ["Negro OLED", "OLED black"], "dark", ["#000000", "#0a0a0a", "#ececec", "#4f9cf9"]],
+  ["bosque", ["Bosque", "Forest"], "dark", ["#0c1410", "#121d17", "#e2efe6", "#4ade80"]],
+  ["oceano", ["Océano", "Ocean"], "dark", ["#07141a", "#0d1e26", "#e0f2f7", "#38bdf8"]],
+  ["ciruela", ["Ciruela", "Plum"], "dark", ["#120d17", "#1a1322", "#eee6f5", "#c084fc"]],
+  ["ambar", ["Ámbar", "Amber"], "dark", ["#15110b", "#1e1810", "#f3ebdd", "#f59e0b"]],
+  ["contraste", ["Alto contraste", "High contrast"], "dark", ["#000000", "#000000", "#ffffff", "#ffd400"]],
+  ["papel", ["Papel", "Paper"], "light", ["#f6f1e7", "#fffcf5", "#2b2418", "#b45309"]],
+  ["menta", ["Menta", "Mint"], "light", ["#f1f8f4", "#ffffff", "#10231a", "#059669"]],
+];
+const _themeMedia = window.matchMedia ? matchMedia("(prefers-color-scheme: light)") : null;
+
 function applyTheme(theme) {
-  document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
+  const elegido = THEMES.some((t) => t[0] === theme) ? theme : "dark";
+  const real = elegido === "auto" ? (_themeMedia && _themeMedia.matches ? "light" : "dark") : elegido;
+  const def = THEMES.find((t) => t[0] === real);
+  document.documentElement.dataset.theme = real;
+  document.documentElement.dataset.tone = def[2] || "dark";
+  try { localStorage.setItem("cf_theme", elegido); } catch (e) { /* modo privado */ }
+}
+// «Automático» sigue al sistema también si cambia con la web abierta
+if (_themeMedia && _themeMedia.addEventListener) {
+  _themeMedia.addEventListener("change", () => {
+    if ((state.settings || {}).theme === "auto") applyTheme("auto");
+  });
+}
+
+function themeGridHtml(actual) {
+  return `<div class="themegrid">${THEMES.map(([k, [es, en], , sw]) => {
+    const muestra = sw || ["#0b0f14", "#4f9cf9", "#f4f7fb", "#1d6fd6"];
+    return `<button type="button" class="themecard${actual === k ? " on" : ""}" data-theme-pick="${k}">
+      <span class="tsw">${muestra.map((c) => `<span style="background:${c}"></span>`).join("")}</span>
+      <b>${L(es, en)}</b>${k === "auto" ? `<small>${L("claro u oscuro, como el sistema", "light or dark, like the system")}</small>` : ""}
+    </button>`;
+  }).join("")}</div>`;
 }
 
 function renderSettings() {
@@ -3764,11 +3802,9 @@ function renderSettings() {
         </select>
       </div>
       <div class="setrow">
-        <label for="settheme">${L("Tema", "Theme")}</label>
-        <select id="settheme">
-          <option value="dark" ${st.theme !== "light" ? "selected" : ""}>${L("Oscuro", "Dark")}</option>
-          <option value="light" ${st.theme === "light" ? "selected" : ""}>${L("Claro", "Light")}</option>
-        </select>
+        <label>${L("Tema", "Theme")}</label>
+        <div><input type="hidden" id="settheme" value="${esc(st.theme || "dark")}">${themeGridHtml(st.theme || "dark")}
+          <div class="dim small">${L("Se aplica y se guarda al tocarlo.", "Applied and saved as soon as you pick it.")}</div></div>
       </div>
       <div class="setrow">
         <label for="setservername">${L("Nombre de esta máquina", "Name of this machine")}</label>
@@ -5428,6 +5464,22 @@ function pctToSsim(el, def) {
 function fmtNum(n) {
   return String(n).replace(".", LANG === "en" ? "." : ",");
 }
+
+document.addEventListener("click", async (e) => {
+  const card = e.target.closest && e.target.closest("[data-theme-pick]");
+  if (!card) return;
+  const theme = card.dataset.themePick;
+  applyTheme(theme);
+  document.querySelectorAll("[data-theme-pick]").forEach((c) => c.classList.toggle("on", c === card));
+  const h = $("#settheme");
+  if (h) h.value = theme;
+  if (state.settings) state.settings.theme = theme;
+  const r = await fetch("/api/settings", {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ values: { theme } }),
+  }).catch(() => null);
+  if (!r || !r.ok) toast(L("No se pudo guardar el tema", "Could not save the theme"), "bad");
+});
 
 document.addEventListener("change", (e) => {
   const el0 = e.target;

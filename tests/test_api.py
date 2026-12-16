@@ -586,3 +586,14 @@ class TestAudioAlVerVideo(Base):
         self.assertEqual(c.get(f"/api/jobs/{jid}/audio?track=0").status_code, 400)
         self.assertEqual(c.get(f"/api/jobs/{jid}/audio?track=1&t=-5").status_code, 400)
         self.assertEqual(c.get("/api/jobs/999999/audio").status_code, 404)
+
+
+class TestTemas(Base):
+    def test_acepta_los_temas_y_rechaza_otros(self):
+        c = TestClient(main.app, base_url=URL)
+        for t in ("auto", "oled", "papel", "contraste"):
+            d = c.put("/api/settings", json={"values": {"theme": t}}).json()
+            self.assertEqual(d["settings"]["theme"], t)
+        d = c.put("/api/settings", json={"values": {"theme": "rosa-chicle"}}).json()
+        self.assertEqual(d["settings"]["theme"], "contraste")      # se queda el que había
+        settings.update({"theme": "dark"})

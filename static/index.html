@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-i18n="title">Codec Forge · Biblioteca</title>
 <link rel="stylesheet" href="/static/style.css?v=__V__">
+<script>
+/* tema antes de pintar (sin destello del oscuro al cargar uno claro) */
+(function(){try{var t=localStorage.getItem("cf_theme")||"dark";
+if(t==="auto")t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";
+var e=document.documentElement;e.dataset.theme=t;
+e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){}})();
+</script>
 </head>
 <body>
 <header class="top">
