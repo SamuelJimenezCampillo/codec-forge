@@ -245,6 +245,17 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
   </div>
 </div>
 
+<div class="modal" id="confirmmodal" hidden>
+  <div class="modalbox confirmbox" role="alertdialog" aria-modal="true" aria-labelledby="confirmtitle">
+    <div class="modalhead"><b id="confirmtitle"></b></div>
+    <div class="confirmbody" id="confirmbody"></div>
+    <div class="modalactions confirmfoot">
+      <button class="btn ghost" id="confirmno"></button>
+      <button class="btn" id="confirmyes"></button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast" hidden></div>
 
 <script src="/static/app.js?v=__V__"></script>

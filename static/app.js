@@ -1490,6 +1490,60 @@ function closeVideo() {
   });
 })();
 
+/* ---------------- confirmaciones ---------------- */
+// Sustituye al confirm() del navegador: misma pregunta, con el aspecto de la
+// app. askConfirm("texto") o askConfirm({title, text, html, ok, danger}).
+// Las peligrosas llevan el botón en rojo y el foco en Cancelar.
+const PELIGRO = /BORRAR|DELETED|definitivamente|permanently|no se puede deshacer|cannot be undone/i;
+
+function askConfirm(arg) {
+  const o = typeof arg === "string" ? { text: arg } : (arg || {});
+  const danger = o.danger != null ? o.danger : PELIGRO.test(o.text || "");
+  $("#confirmtitle").textContent = o.title || (danger ? L("¿Seguro?", "Are you sure?") : L("Confirmar", "Confirm"));
+  $("#confirmbody").innerHTML = o.html || `<div class="ctext">${esc(o.text || "")}</div>`;
+  const yes = $("#confirmyes"), no = $("#confirmno");
+  yes.textContent = o.ok || L("Aceptar", "OK");
+  no.textContent = o.cancel || L("Cancelar", "Cancel");
+  yes.classList.toggle("danger", !!danger);
+  const modal = $("#confirmmodal");
+  modal.hidden = false;
+  (danger ? no : yes).focus();
+  return new Promise((done) => {
+    const fin = (v) => {
+      modal.hidden = true;
+      yes.onclick = no.onclick = modal.onclick = document.onkeydown = null;
+      done(v);
+    };
+    yes.onclick = () => fin(true);
+    no.onclick = () => fin(false);
+    modal.onclick = (e) => { if (e.target === modal) fin(false); };
+    document.onkeydown = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); fin(false); }
+    };
+  });
+}
+
+// nombre con el que quedará en la biblioteca al sustituir
+function finalLibraryName(job) {
+  const ext = jobOutExt(job);
+  return job.out_name ? job.out_name + ext : jobStem(job.name) + ext;
+}
+
+function replaceConfirmHtml(job, keep) {
+  const ahorro = job.size && job.out_size ? Math.round((1 - job.out_size / job.size) * 100) : null;
+  const cambiaNombre = finalLibraryName(job) !== job.name;
+  return `<div class="cflow">
+      <div class="cfile"><small>${L("Original", "Original")}</small><b>${esc(job.name)}</b><span class="dim">${fmtSize(job.size)}</span></div>
+      <div class="carrow">→</div>
+      <div class="cfile new"><small>${L("Queda en la biblioteca", "Stays in the library")}</small><b>${esc(finalLibraryName(job))}</b>
+        <span class="dim">${fmtSize(job.out_size)}${ahorro != null ? ` · <b class="${ahorro >= 0 ? "cgood" : "cbad"}">${ahorro >= 0 ? "−" : "+"}${Math.abs(ahorro)} %</b>` : ""}</span></div>
+    </div>
+    ${cambiaNombre ? `<div class="cnote">✎ ${L("Con el nombre nuevo que le diste.", "With the new name you gave it.")}</div>` : ""}
+    ${keep
+      ? `<div class="cnote">${L("El original se mueve a <code>_Originales</code>: se puede deshacer.", "The original is moved to <code>_Originales</code>: it can be undone.")}</div>`
+      : `<div class="cwarn">⚠ ${L("El original se <b>borra para siempre</b>. No se puede deshacer.", "The original is <b>deleted forever</b>. It cannot be undone.")}</div>`}`;
+}
+
 /* ---------------- prueba de conversión ---------------- */
 function fmtMinSeg(s) {
   s = Math.max(0, Math.round(Number(s) || 0));
@@ -1803,7 +1857,7 @@ $("#tests").addEventListener("click", async (e) => {
   }
   if (act === "del") {
     const donde = t && t.out_path ? `\n\n${t.out_path}` : "";
-    if (!confirm(L(`¿Borrar la prueba y su vídeo?${donde}`, `Delete the test and its video?${donde}`))) return;
+    if (!await askConfirm(L(`¿Borrar la prueba y su vídeo?${donde}`, `Delete the test and its video?${donde}`))) return;
     b.disabled = true;
     const r = await fetch(`/api/tests/${id}`, { method: "DELETE" });
     const d = await r.json().catch(() => ({}));
@@ -1815,7 +1869,7 @@ $("#tests").addEventListener("click", async (e) => {
   if (act === "full") {
     if (!t) return;
     const maq = (t.worker || "local") === "local" ? localName("este servidor", "this server") : t.worker;
-    if (!confirm(L(`¿Encolar la conversión completa de «${t.name}» con el perfil «${t.preset_full}» en ${maq}?\n\nSe borrará la prueba.`,
+    if (!await askConfirm(L(`¿Encolar la conversión completa de «${t.name}» con el perfil «${t.preset_full}» en ${maq}?\n\nSe borrará la prueba.`,
                    `Queue the full conversion of “${t.name}” with profile “${t.preset_full}” on ${maq}?\n\nThe test will be deleted.`))) return;
     b.disabled = true;
     const r = await fetch(`/api/tests/${id}/full`, { method: "POST" });
@@ -2498,7 +2552,7 @@ function renderJobs() {
     // ---- primera línea: lo que importa de un vistazo ----
     // ahorro: para lo que existe la app, bien grande
     const ahorro = j.size && j.out_size ? Math.round((1 - j.out_size / j.size) * 100) : null;
-    const ahorroHtml = ahorro == null || j.status === "queued" ? "" : `<span class="jsave ${ahorro >= 0 ? "ok" : "bad"}" title="${esc(`${fmtSize(j.size)} → ${fmtSize(j.out_size)}`)}">${ahorro >= 0 ? "−" : "+"}${Math.abs(ahorro)} %</span>`;
+    const ahorroHtml = ahorro == null || j.status === "queued" ? "" : `<span class="jsave ${ahorro >= 0 ? "ok" : "bad"}" title="${esc(`${fmtSize(j.size)} → ${fmtSize(j.out_size)}`)}">${ahorro >= 0 ? "−" : "+"}${Math.abs(ahorro)}  %</span>`;
     let checks = [];
     try { checks = j.status === "done" && j.verify ? JSON.parse(j.verify) : []; } catch (e) { checks = []; }
     const okAll = j.verify_ok === 1;
@@ -2695,9 +2749,13 @@ function renderJobs() {
         const aviso = keep
           ? L("Se moverá el original a _Originales y la conversión ocupará su lugar:", "The original will be moved to _Originales and the conversion will take its place:")
           : L("Se BORRARÁ el original definitivamente (no se puede deshacer) y la conversión ocupará su lugar:", "The original will be PERMANENTLY DELETED (cannot be undone) and the conversion will take its place:");
-        const final = job && job.out_name
-          ? `\n\n${L("Fichero final", "Final file")}: ${job.out_name}${jobOutExt(job)}` : "";
-        if (!confirm(`${aviso}\n\n${job ? job.name : ""}${final}\n\n${L("¿Sustituir?", "Replace?")}`)) return;
+        if (!job) return;
+        void aviso;
+        if (!(await askConfirm({
+          title: L("Sustituir original", "Replace original"),
+          html: replaceConfirmHtml(job, keep), danger: !keep,
+          ok: keep ? L("Sustituir", "Replace") : L("Borrar original y sustituir", "Delete original and replace"),
+        }))) return;
         toast(L("Sustituyendo el original…", "Replacing the original…"));
         const r = await fetch(`/api/jobs/${id}/replace`, {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -2712,7 +2770,7 @@ function renderJobs() {
         return;
       }
       if (act === "undo") {
-        if (!confirm(L("¿Deshacer la sustitución y recuperar el original?", "Undo the replacement and restore the original?"))) return;
+        if (!await askConfirm(L("¿Deshacer la sustitución y recuperar el original?", "Undo the replacement and restore the original?"))) return;
         const r = await fetch(`/api/jobs/${id}/undo-replace`, { method: "POST" });
         if (!r.ok) {
           const d = await r.json().catch(() => ({}));
@@ -2738,7 +2796,7 @@ function renderJobs() {
       }
       if (act === "dequeue") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
-        if (!confirm(dequeueConfirmText([job || { name: "" }]))) return;
+        if (!await askConfirm(dequeueConfirmText([job || { name: "" }]))) return;
         const r = await fetch(`/api/jobs/${id}?keep_output=true`, { method: "DELETE" });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
@@ -2753,7 +2811,7 @@ function renderJobs() {
       if (act === "del") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
         const pv = await removePreview([id]);
-        if (!confirm(removeConfirmText(job ? [job] : [{ name: "" }], pv))) return;
+        if (!await askConfirm(removeConfirmText(job ? [job] : [{ name: "" }], pv))) return;
         const r = await fetch(`/api/jobs/${id}`, { method: "DELETE" });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
@@ -2769,7 +2827,7 @@ function renderJobs() {
       }
       if (act === "cancel") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
-        if (job && job.status === "running" && !confirm(L(
+        if (job && job.status === "running" && !await askConfirm(L(
           `¿Cancelar «${job.name}»? Se corta la conversión y se pierde lo que llevaba (${Math.round(job.progress || 0)} %).`,
           `Cancel “${job.name}”? The conversion stops and its progress (${Math.round(job.progress || 0)} %) is lost.`))) return;
         const r = await fetch(`/api/jobs/${id}/cancel`, { method: "POST" });
@@ -2778,7 +2836,7 @@ function renderJobs() {
       }
       if (act === "retry") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
-        if (job && job.status === "done" && !confirm(L(
+        if (job && job.status === "done" && !await askConfirm(L(
           "¿Reintentar? Se borra la conversión que salió mal y se vuelve a convertir.",
           "Retry? The bad conversion is deleted and converted again."))) return;
         const r = await fetch(`/api/jobs/${id}/retry`, { method: "POST" });
@@ -2831,7 +2889,7 @@ function renderReplaceBar(rep) {
 }
 
 $("#replacestop").addEventListener("click", async () => {
-  if (!confirm(L("¿Parar? El fichero que está a medias se termina; los que faltan se quedan como están.",
+  if (!await askConfirm(L("¿Parar? El fichero que está a medias se termina; los que faltan se quedan como están.",
                  "Stop? The file in progress is finished; the remaining ones are left as they are."))) return;
   await fetch("/api/jobs/replace/stop", { method: "POST" });
   await pollJobs();
@@ -2945,7 +3003,7 @@ async function runBulk(action, can, confirmText, extra) {
     const jobs = selectedBriefs().filter(can);
     if (!jobs.length) { renderJobs(); return; }
     const aviso = confirmText ? confirmText(jobs) : null;   // null = no hace falta preguntar
-    if (aviso && !confirm(aviso)) return;
+    if (aviso && !await askConfirm(aviso)) return;
     const r = await fetch("/api/jobs/bulk", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, ids: jobs.map((j) => j.id), ...(extra || {}) }),
@@ -3029,7 +3087,28 @@ $("#bulkreplace").addEventListener("click", async () => {
       ? L(`\n\nNo se tocarán ${errs.length}: `, `\n\n${errs.length} will be skipped: `) + reasonsText(errs)
       : "";
     const pregunta = L(`¿Sustituir ${okList.length} original${okList.length === 1 ? "" : "es"}?`, `Replace ${okList.length} original${okList.length === 1 ? "" : "s"}?`);
-    if (!confirm(`${pregunta}\n\n${aviso}\n${lineas.join("\n")}${omit}`)) return;
+    const info = okList.map((o) => state.jobs.find((x) => x.id === o.id) || {});
+    const antes = info.reduce((n, j) => n + (j.size || 0), 0);
+    const despues = info.reduce((n, j) => n + (j.out_size || 0), 0);
+    const total = antes && despues && info.every((j) => j.size && j.out_size)
+      ? `<div class="cnote">${L("En total", "In total")}: ${fmtSize(antes)} → <b>${fmtSize(despues)}</b> · <b class="cgood">${L("liberas", "you free")} ${fmtSize(antes - despues)}</b></div>` : "";
+    if (!(await askConfirm({
+      title: pregunta,
+      html: `<ul class="clist">${okList.slice(0, 200).map((o) => {
+          const j = state.jobs.find((x) => x.id === o.id);
+          const fin = j ? finalLibraryName(j) : o.name;
+          return `<li>${esc(o.name)}${fin !== o.name ? ` <span class="dim">→ ${esc(fin)}</span>` : ""}</li>`;
+        }).join("")}${okList.length > 200 ? `<li class="dim">${L(`… y ${okList.length - 200} más`, `… and ${okList.length - 200} more`)}</li>` : ""}</ul>
+        ${total}
+        ${errs.length ? `<div class="cnote">${esc(omit.trim())}</div>` : ""}
+        ${p.keep_originals
+          ? `<div class="cnote">${esc(aviso)}</div>`
+          : `<div class="cwarn">⚠ ${L("Los originales se <b>borran para siempre</b>. No se puede deshacer.", "The originals are <b>deleted forever</b>. It cannot be undone.")}</div>`}`,
+      danger: !p.keep_originals,
+      ok: p.keep_originals ? L(`Sustituir ${okList.length}`, `Replace ${okList.length}`)
+                           : L(`Borrar ${okList.length} y sustituir`, `Delete ${okList.length} and replace`),
+    }))) return;
+    void lineas;
     // 2) ejecutar
     const r = await fetch("/api/jobs/bulk-replace", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -3052,7 +3131,7 @@ $("#bulkdel").addEventListener("click", async () => {
   try { await refreshSelection(); } catch (e) { /* lo comprueba el servidor */ }
   const jobs = selectedBriefs().filter(JOB_CAN.dequeue);
   if (!jobs.length) return;
-  if (!confirm(dequeueConfirmText(jobs))) return;
+  if (!await askConfirm(dequeueConfirmText(jobs))) return;
   await bulkBusy(async () => {
     const r = await fetch("/api/jobs/bulk-delete", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -3074,7 +3153,7 @@ $("#bulkdelout").addEventListener("click", async () => {
   const jobs = selectedBriefs().filter(JOB_CAN.delout);
   if (!jobs.length) return;
   const pv = await removePreview(jobs.map((j) => j.id));
-  if (!confirm(removeConfirmText(jobs, pv))) return;
+  if (!await askConfirm(removeConfirmText(jobs, pv))) return;
   await bulkBusy(async () => {
     const r = await fetch("/api/jobs/bulk-delete", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -5131,7 +5210,7 @@ $("#presetslist").addEventListener("click", async (e) => {
       ? L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`, `Delete the profile “${nombre}”? This cannot be undone.`)
       : L(`¿Quitar el perfil «${nombre}» de la lista? Es de fábrica: no se borra del fichero y lo puedes recuperar al final de la lista.`,
           `Remove the profile “${nombre}” from the list? It is built in: it is not deleted from the file and you can restore it at the end of the list.`);
-    if (!confirm(pregunta)) return;
+    if (!await askConfirm(pregunta)) return;
     // la fila se va desvaneciendo y encogiendo antes de desaparecer
     const fila = dele.closest(".plitem");
     if (fila) {
@@ -5319,7 +5398,7 @@ $("#presetslist").addEventListener("click", async (e) => {
 $("#tunebox").addEventListener("click", async (e) => {
   const c = e.target.closest("[data-tunecancel]");
   if (c) {
-    if (!confirm(L("¿Cancelar el afinado en marcha?", "Cancel the tuning in progress?"))) return;
+    if (!await askConfirm(L("¿Cancelar el afinado en marcha?", "Cancel the tuning in progress?"))) return;
     const r = await fetch(`/api/tunes/${c.dataset.tunecancel}`, { method: "DELETE" });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) toast(d.detail || L("No se pudo cancelar", "Could not cancel"), "bad");
@@ -5431,7 +5510,7 @@ document.addEventListener("drop", async (e) => {
 });
 
 $("#presetsclear").addEventListener("click", async () => {
-  if (!confirm(L("¿Quitar todos los perfiles importados? Los de la GUI no se tocan.", "Remove every imported profile? The GUI ones are untouched."))) return;
+  if (!await askConfirm(L("¿Quitar todos los perfiles importados? Los de la GUI no se tocan.", "Remove every imported profile? The GUI ones are untouched."))) return;
   const r = await fetch("/api/presets/import/clear", { method: "POST" });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { toast(d.detail || L("No se pudieron quitar", "Could not remove them"), "bad", 10000); return; }
@@ -5576,7 +5655,7 @@ document.addEventListener("change", (e) => {
 document.addEventListener("click", async (e) => {
   const b = e.target.closest && e.target.closest("[data-clearsecret]");
   if (!b) return;
-  if (!confirm(L("¿Quitar el valor guardado? Lo que dependa de él dejará de funcionar hasta que pongas otro.",
+  if (!await askConfirm(L("¿Quitar el valor guardado? Lo que dependa de él dejará de funcionar hasta que pongas otro.",
                  "Remove the saved value? Whatever depends on it stops working until you set another."))) return;
   const r = await fetch("/api/settings", {
     method: "PUT", headers: { "Content-Type": "application/json" },
