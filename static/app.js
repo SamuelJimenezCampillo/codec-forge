@@ -2552,7 +2552,7 @@ function renderJobs() {
     // ---- primera línea: lo que importa de un vistazo ----
     // ahorro: para lo que existe la app, bien grande
     const ahorro = j.size && j.out_size ? Math.round((1 - j.out_size / j.size) * 100) : null;
-    const ahorroHtml = ahorro == null || j.status === "queued" ? "" : `<span class="jsave ${ahorro >= 0 ? "ok" : "bad"}" title="${esc(`${fmtSize(j.size)} → ${fmtSize(j.out_size)}`)}">${ahorro >= 0 ? "−" : "+"}${Math.abs(ahorro)}  %</span>`;
+    const ahorroHtml = ahorro == null || j.status === "queued" ? "" : `<span class="jsave ${ahorro >= 0 ? "ok" : "bad"}" title="${esc(`${fmtSize(j.size)} → ${fmtSize(j.out_size)}`)}">${ahorro >= 0 ? "−" : "+"}${Math.abs(ahorro)} %<small>${fmtSize(j.out_size)}</small></span>`;
     let checks = [];
     try { checks = j.status === "done" && j.verify ? JSON.parse(j.verify) : []; } catch (e) { checks = []; }
     const okAll = j.verify_ok === 1;
