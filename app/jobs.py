@@ -8183,6 +8183,98 @@ def _move_with_progress(src, dst, prog):
     os.unlink(src)
 
 
+def _replace_dest(job, src_rw):
+    """Dónde queda la conversión en la biblioteca al sustituir.
+
+    Sin renombrar y con la misma extensión, en el sitio exacto del original; si
+    cambia la extensión (mp4 → mkv), junto a él con la nueva; si se renombró
+    desde la cola (out_name), en la misma carpeta con ese nombre.
+    """
+    ext_out = os.path.splitext(job.get("out_path") or "")[1]
+    nombre = (job.get("out_name") or "").strip()
+    if not nombre and os.path.splitext(src_rw)[1].lower() == ext_out.lower():
+        return src_rw
+    stem = nombre or os.path.splitext(os.path.basename(src_rw))[0]
+    return os.path.join(os.path.dirname(src_rw), stem + ext_out)
+
+
+def _clean_out_name(raw, ext):
+    """Nombre de fichero (sin extensión) válido para renombrar una conversión,
+    o (None, error). Si traen la extensión de la salida, se quita."""
+    nombre = " ".join(str(raw or "").split())
+    if ext and nombre.lower().endswith(ext.lower()):
+        nombre = nombre[: -len(ext)].rstrip()
+    if not nombre:
+        return None, _T("el nombre no puede estar vacío", "the name cannot be empty")
+    if any(c in nombre for c in "/\\\0") or nombre in (".", "..") or nombre.startswith("."):
+        return None, _T("ese nombre no vale: sin «/», «\\» ni punto al principio",
+                        "invalid name: no «/», «\\» or leading dot")
+    if len((nombre + ext).encode("utf-8")) > 240:
+        return None, _T("el nombre es demasiado largo", "the name is too long")
+    return nombre, None
+
+
+def rename_output(job_id, raw_name):
+    """Renombra el fichero convertido de un trabajo terminado y sin sustituir.
+
+    Se renombra en la carpeta de salida y se apunta el nombre: al sustituir, el
+    definitivo de la biblioteca se llama así (y el original se borra o va a
+    _Originales como siempre). Poner el nombre del original lo deja como antes.
+    Devuelve (trabajo, None) o (None, error).
+    """
+    job = get_job(job_id)
+    if not job:
+        return None, _T("no existe ese trabajo", "no such job")
+    if (job.get("kind") or "") in ("bench", "test"):
+        return None, _T("las pruebas no se renombran", "tests cannot be renamed")
+    if job.get("status") != "done":
+        return None, _T("solo se renombran conversiones terminadas",
+                        "only finished conversions can be renamed")
+    if job.get("replaced"):
+        return None, _T("ya está sustituido: renómbralo en la biblioteca",
+                        "already replaced: rename it in the library")
+    out = job.get("out_path") or ""
+    if not out or not os.path.exists(out):
+        return None, _T("la conversión ya no está en disco", "the conversion is no longer on disk")
+    ext = os.path.splitext(out)[1]
+    nombre, err = _clean_out_name(raw_name, ext)
+    if err:
+        return None, err
+    try:
+        _rel, src_rw = _swap_paths(job)
+    except ValueError as e:
+        return None, str(e)
+    stem_orig = os.path.splitext(os.path.basename(job["path"]))[0]
+    guardar = None if nombre == stem_orig else nombre
+    nuevo = os.path.join(os.path.dirname(out), nombre + ext)
+    if not _inside(OUTPUT_ROOT, nuevo):
+        return None, _T("ruta de salida fuera de la carpeta de convertidos",
+                        "output path outside the output folder")
+    # en la biblioteca no se pisa nunca otro fichero: se avisa ya, no al sustituir
+    destino = _replace_dest(dict(job, out_name=guardar), src_rw)
+    if destino != src_rw and os.path.exists(destino) and not (
+            os.path.exists(src_rw) and os.path.samefile(destino, src_rw)):
+        return None, _T(f"en la biblioteca ya hay un «{os.path.basename(destino)}»",
+                        f"the library already has a «{os.path.basename(destino)}»")
+    with _lock:
+        cur = _state.get("replacing")
+        if isinstance(cur, dict) and job_id in (cur.get("ids") or []):
+            return None, _T("se está sustituyendo: espera a que termine",
+                            "it is being replaced: wait until it finishes")
+        if nuevo != out:
+            if os.path.exists(nuevo) and not os.path.samefile(nuevo, out):
+                return None, _T(f"en la carpeta de salida ya hay un «{os.path.basename(nuevo)}»",
+                                f"the output folder already has a «{os.path.basename(nuevo)}»")
+            os.rename(out, nuevo)
+        conn = db.connect()
+        try:
+            _update(conn, job_id, out_path=nuevo, out_name=guardar)
+            conn.commit()
+        finally:
+            conn.close()
+    return get_job(job_id), None
+
+
 def _prepare_replace(job_id):
     """Comprueba que el trabajo se puede sustituir y calcula rutas. (item, error)."""
     conn = db.connect()
@@ -8212,6 +8304,14 @@ def _prepare_replace(job_id):
     if not os.path.exists(src_rw):
         return None, _T("no encuentro el original en el montaje de escritura",
                         "cannot find the original in the writable mount")
+    dest = _replace_dest(job, src_rw)
+    if not _inside(LIBRARY_RW, dest):
+        return None, _T("ruta fuera de la biblioteca", "path outside the library")
+    # el destino es otro fichero que ya existe (nombre nuevo, o la misma
+    # película con la otra extensión): nunca se pisa
+    if dest != src_rw and os.path.exists(dest) and not os.path.samefile(dest, src_rw):
+        return None, _T(f"en la biblioteca ya hay un «{os.path.basename(dest)}»",
+                        f"the library already has a «{os.path.basename(dest)}»")
 
     backup = None
     if keep_originals():
@@ -8223,7 +8323,7 @@ def _prepare_replace(job_id):
         while os.path.exists(backup):
             backup = os.path.join(dest_dir, f"{os.path.splitext(rel)[0]} ({n}){os.path.splitext(rel)[1]}")
             n += 1
-    return {"job": job, "backup": backup, "src_rw": src_rw}, None
+    return {"job": job, "backup": backup, "src_rw": src_rw, "dest": dest}, None
 
 
 def replace_original(job_id):
@@ -8421,6 +8521,8 @@ def _do_replace_batch(items):
             fail_n += 0 if ok else 1
             if ok:
                 cambiados.append(job.get("rel") or job["path"][len(LIBRARY_ROOT) + 1:])
+                if item.get("dest") and item["dest"] != item["src_rw"]:
+                    cambiados.append(os.path.relpath(item["dest"], LIBRARY_RW))
         if not notify_each:
             notify_event("replace", _T(f"🔁 <b>Sustituciones en lote</b>\n{ok_n} correctas"
                                        + (f", {fail_n} con error" if fail_n else "")
@@ -8441,10 +8543,12 @@ def _replace_one(item, notify_item=True):
     """Mueve la conversión al sitio del original. Devuelve (ok, error)."""
     job, backup, src_rw = item["job"], item["backup"], item["src_rw"]
     out = job["out_path"]
-    same_ext = os.path.splitext(job["path"])[1].lower() == os.path.splitext(out)[1].lower()
-    dest = src_rw if same_ext else os.path.splitext(src_rw)[0] + os.path.splitext(out)[1]
+    dest = item.get("dest") or _replace_dest(job, src_rw)
+    # el mismo fichero con otro nombre solo en mayúsculas (sistema de ficheros
+    # que no las distingue): el original no se borra aparte, sería el nuevo
+    alias = dest != src_rw and os.path.exists(dest) and os.path.samefile(dest, src_rw)
     rel = job["path"][len(LIBRARY_ROOT) + 1:] if job.get("path", "").startswith(LIBRARY_ROOT + "/") else ""
-    rel_new = rel if dest == src_rw else os.path.splitext(rel)[0] + os.path.splitext(out)[1]
+    rel_new = rel if dest == src_rw else os.path.relpath(dest, LIBRARY_RW)
     # antes de mover nada: qué tenía visto cada usuario en el ítem de Jellyfin
     # (si el fichero cambia de extensión, Jellyfin lo verá como uno nuevo)
     watch = None
@@ -8489,14 +8593,14 @@ def _replace_one(item, notify_item=True):
                 os.replace(out, dest)
                 prog.add(total)
                 prog.finish_file()
-                if dest != src_rw:
-                    os.unlink(src_rw)                   # extensión distinta: fuera el original
+                if dest != src_rw and not alias:
+                    os.unlink(src_rw)                   # otro nombre o extensión: fuera el original
             except OSError as e:
                 if e.errno != errno.EXDEV:
                     raise
                 _copy_file_progress(out, tmp, prog, total)
                 os.replace(tmp, dest)                   # sustituye el original de golpe
-                if dest != src_rw:
+                if dest != src_rw and not alias:
                     os.unlink(src_rw)
                 os.unlink(out)                          # la conversión ya vive en la biblioteca
         _fix_owner(dest)
@@ -8590,7 +8694,9 @@ def undo_replace(job_id):
     # la conversión puede tener otra extensión que el original (mp4 → mkv): se
     # devuelve a SU ruta de salida, no a la del original, o el trabajo se queda
     # sin fichero y ya no se puede volver a sustituir
-    cur = src_rw if os.path.exists(src_rw) else os.path.splitext(src_rw)[0] + os.path.splitext(job["out_path"] or "")[1]
+    # y con el nombre que se le dio desde la cola, si se renombró
+    dest = _replace_dest(job, src_rw)
+    cur = dest if os.path.exists(dest) else src_rw
     salida = job.get("out_path") or ""
     raiz = OUTPUT_ROOT.rstrip("/") + "/"
     if not salida.startswith(raiz):
@@ -8619,7 +8725,7 @@ def undo_replace(job_id):
         return False, f"{type(e).__name__}: {e}"
     _update(conn, job_id, replaced=0, replaced_at=None, backup_path=None,
             message="sustitución deshecha")
-    _media_refresh_async([rel])
+    _media_refresh_async([rel] + ([os.path.relpath(cur, LIBRARY_RW)] if cur != src_rw else []))
     conn.commit()
     conn.close()
     # la biblioteca cambió (vuelve el original y desaparece el .mkv): sin esto

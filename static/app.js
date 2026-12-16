@@ -1683,7 +1683,71 @@ const jobsMoreObs = new IntersectionObserver((entries) => {
 }, { rootMargin: "600px" });
 jobsMoreObs.observe($("#jobsmore"));
 
+// ¿Se puede renombrar la conversión? Terminada, verificada o no, sin sustituir
+// y con el fichero en disco (lo comprueba el servidor otra vez).
+function canRenameJob(j) {
+  return j.status === "done" && !j.replaced && !!j.out_path && !["bench", "test"].includes(j.kind || "");
+}
+
+function jobOutExt(j) {
+  const m = /(\.[^./\\]+)$/.exec(j.out_path || "");
+  return m ? m[1] : "";
+}
+
+function jobStem(name) {
+  return String(name || "").replace(/\.[^./\\]+$/, "");
+}
+
+// doble toque (o doble clic) en el nombre: un campo para el nombre final
+function startJobRename(id) {
+  const j = state.jobs.find((x) => String(x.id) === String(id));
+  const el = document.querySelector(`.jobname[data-rename="${id}"]`);
+  if (!j || !el || !canRenameJob(j)) return;
+  state.jobRename = j.id;
+  const ext = jobOutExt(j);
+  const actual = j.out_name || jobStem(j.name);
+  el.classList.add("renaming");
+  el.innerHTML = `<input class="jrename" type="text" value="${esc(actual)}" spellcheck="false"
+      aria-label="${esc(L("Nombre del fichero final", "Final file name"))}"><span class="dim">${esc(ext)}</span>`;
+  const inp = el.querySelector("input");
+  inp.focus();
+  inp.select();
+  let hecho = false;
+  const fin = async (guardar) => {
+    if (hecho) return;
+    hecho = true;
+    const nombre = inp.value.trim();
+    if (guardar && nombre && nombre !== actual) {
+      const r = await fetch(`/api/jobs/${j.id}/rename`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: nombre }),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        toast(d.detail || L("No se pudo renombrar", "Could not rename"), "bad");
+      } else {
+        const d = await r.json().catch(() => ({}));
+        j.out_path = d.out_path;
+        j.out_name = d.out_name;
+        toast(L("Renombrado: al sustituir, el fichero final se llamará así",
+                "Renamed: on replace, the final file will be called this"), "ok");
+      }
+    }
+    state.jobRename = null;
+    renderJobs();
+    if (guardar) pollJobs();
+  };
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); fin(true); }
+    else if (e.key === "Escape") { e.preventDefault(); fin(false); }
+  });
+  inp.addEventListener("blur", () => fin(true));
+}
+
 function renderJobs() {
+  // mientras se escribe el nombre nuevo, el refresco de la cola no lo borra
+  if (state.jobRename != null && document.querySelector(".jobname.renaming input")) return;
+  state.jobRename = null;
   syncQueueSticky();
   const box = $("#jobs");
   const jobs = visibleJobs();
@@ -1858,7 +1922,7 @@ function renderJobs() {
     return `<div class="job ${j.status}${isReplacing ? " replacing" : ""}">
       <div class="jobtop">
         <label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" class="jpickbox" data-id="${j.id}"${state.jobSel.has(j.id) ? " checked" : ""}></label>
-        <div class="jobname" title="${esc(j.name)}">${esc(j.name)}</div>
+        <div class="jobname${canRenameJob(j) ? " renamable" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc(canRenameJob(j) ? j.name + "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : j.name)}">${esc(j.name)}</div>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
       <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : esc(localName("este servidor", "this server"))}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
@@ -1880,6 +1944,7 @@ function renderJobs() {
           (rep.speed ? ` · ${fmtSize(rep.speed)}/s` : "") +
           (rep.eta ? L(` · quedan ${fmtDur(rep.eta)}`, ` · ${fmtDur(rep.eta)} left`) : "")
         : (inBatch ? L("sustitución en espera…", "replacement waiting…") : "")}</div>
+      ${j.out_name && !j.replaced ? `<div class="small jrenamed">✎ ${L("al sustituir se llamará", "on replace it will be named")} <b>${esc(j.out_name + jobOutExt(j))}</b></div>` : ""}
       ${msg}${tiempo}${out}
       ${verifyHtml}
       <div class="jobactions">${buttons}</div>
@@ -1890,6 +1955,20 @@ function renderJobs() {
   Object.entries(scroll).forEach(([id, top]) => {
     const el = document.getElementById(id);
     if (el) el.scrollTop = top;
+  });
+
+  // doble toque propio: en el móvil el dblclick no siempre llega
+  box.querySelectorAll(".jobname[data-rename]").forEach((el) => {
+    let ultimo = 0;
+    el.addEventListener("click", (e) => {
+      if (el.classList.contains("renaming")) return;
+      const ahora = Date.now();
+      if (ahora - ultimo < 400) {
+        e.preventDefault();
+        ultimo = 0;
+        startJobRename(el.dataset.rename);
+      } else ultimo = ahora;
+    });
   });
 
   box.querySelectorAll("button[data-act]").forEach((b) => {
@@ -1965,7 +2044,9 @@ function renderJobs() {
         const aviso = keep
           ? L("Se moverá el original a _Originales y la conversión ocupará su lugar:", "The original will be moved to _Originales and the conversion will take its place:")
           : L("Se BORRARÁ el original definitivamente (no se puede deshacer) y la conversión ocupará su lugar:", "The original will be PERMANENTLY DELETED (cannot be undone) and the conversion will take its place:");
-        if (!confirm(`${aviso}\n\n${job ? job.name : ""}\n\n${L("¿Sustituir?", "Replace?")}`)) return;
+        const final = job && job.out_name
+          ? `\n\n${L("Fichero final", "Final file")}: ${job.out_name}${jobOutExt(job)}` : "";
+        if (!confirm(`${aviso}\n\n${job ? job.name : ""}${final}\n\n${L("¿Sustituir?", "Replace?")}`)) return;
         toast(L("Sustituyendo el original…", "Replacing the original…"));
         const r = await fetch(`/api/jobs/${id}/replace`, {
           method: "POST", headers: { "Content-Type": "application/json" },

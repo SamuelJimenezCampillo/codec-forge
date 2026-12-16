@@ -950,6 +950,19 @@ def job_replace(job_id: int, body: Confirm):
     return {"ok": True}
 
 
+class RenameIn(BaseModel):
+    name: str
+
+
+@app.post("/api/jobs/{job_id}/rename")
+def job_rename(job_id: int, body: RenameIn):
+    """Renombra la conversión: al sustituir, el definitivo se llamará así."""
+    job, err = jobs.rename_output(job_id, body.name)
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": True, "out_path": job.get("out_path"), "out_name": job.get("out_name")}
+
+
 @app.post("/api/jobs/{job_id}/undo-replace")
 def job_undo_replace(job_id: int):
     ok, err = jobs.undo_replace(job_id)

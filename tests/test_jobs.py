@@ -521,6 +521,85 @@ class TestSustitucion(Base):
             time.sleep(0.05)
         self.assertIsNone(jobs._state.get("replacing"), "no terminó la sustitución")
 
+    def _limpia(self, *rutas):
+        for r in rutas:
+            self.addCleanup(lambda r=r: os.path.exists(r) and os.unlink(r))
+
+    def test_renombrar_mueve_la_salida_y_lo_apunta(self):
+        nuevo = os.path.join(OUT, "Peliculas", "Peli (2024).mkv")
+        self._limpia(nuevo)
+        job, err = jobs.rename_output(self.jid, "  Peli (2024).mkv ")
+        self.assertIsNone(err)
+        self.assertEqual(job["out_name"], "Peli (2024)")      # sin la extensión
+        self.assertEqual(job["out_path"], nuevo)
+        self.assertFalse(os.path.exists(self.out))
+        self.assertEqual(self.digest(nuevo), b"B" * 1024)
+        # volver al nombre del original lo deja como siempre
+        job, err = jobs.rename_output(self.jid, "Peli")
+        self.assertIsNone(err)
+        self.assertIsNone(job["out_name"])
+        self.assertTrue(os.path.exists(self.out))
+
+    def test_renombrar_rechaza_nombres_malos_y_choques(self):
+        for malo in ("", "   ", "../Fuera", "a/b", ".oculto", "x" * 300):
+            job, err = jobs.rename_output(self.jid, malo)
+            self.assertIsNone(job, malo)
+            self.assertTrue(err, malo)
+        otro = self.write(os.path.join(LIB, "Peliculas", "Ocupado.mkv"), b"Z")
+        self._limpia(otro)
+        job, err = jobs.rename_output(self.jid, "Ocupado")
+        self.assertIsNone(job)
+        self.assertIn("Ocupado.mkv", err)
+        self.assertTrue(os.path.exists(self.out))
+        self.assertEqual(self.digest(otro), b"Z")
+
+    def test_renombrar_solo_terminados_sin_sustituir(self):
+        jid = self.add_job("Cola.mkv", status="queued")
+        self.assertIsNone(jobs.rename_output(jid, "Nada")[0])
+        self.conn.execute("UPDATE jobs SET replaced = 1 WHERE id = ?", (self.jid,))
+        self.conn.commit()
+        self.assertIsNone(jobs.rename_output(self.jid, "Nada")[0])
+
+    def test_sustituir_renombrado_borra_el_original(self):
+        settings.update({"keep_originals": False})
+        jobs.rename_output(self.jid, "Peli Buena")
+        final = os.path.join(LIB, "Peliculas", "Peli Buena.mkv")
+        self._limpia(final)
+        self.run_replace(self.jid)
+        self.assertFalse(os.path.exists(self.orig), "el original se borra")
+        self.assertEqual(self.digest(final), b"B" * 1024)
+        self.assertFalse(os.path.exists(os.path.join(OUT, "Peliculas", "Peli Buena.mkv")))
+        self.assertTrue(self.job(self.jid)["replaced"])
+
+    def test_sustituir_renombrado_con_copia_y_deshacer(self):
+        settings.update({"keep_originals": True})
+        jobs.rename_output(self.jid, "Peli Buena")
+        final = os.path.join(LIB, "Peliculas", "Peli Buena.mkv")
+        salida = os.path.join(OUT, "Peliculas", "Peli Buena.mkv")
+        self._limpia(final, salida)
+        self.addCleanup(shutil.rmtree, os.path.join(LIB, jobs.ORIGINALS_NAME), True)
+        self.run_replace(self.jid)
+        self.assertFalse(os.path.exists(self.orig))
+        self.assertEqual(self.digest(final), b"B" * 1024)
+        ok, err = jobs.undo_replace(self.jid)
+        self.assertTrue(ok, err)
+        self.assertEqual(self.digest(self.orig), b"A" * 2048)
+        self.assertFalse(os.path.exists(final))
+        self.assertEqual(self.digest(salida), b"B" * 1024)
+        self.assertEqual(jobs.validate_replace([self.jid])[1], [])   # se puede repetir
+
+    def test_sustituir_no_pisa_otro_fichero_de_la_biblioteca(self):
+        jobs.rename_output(self.jid, "Peli Buena")
+        self._limpia(os.path.join(OUT, "Peliculas", "Peli Buena.mkv"))
+        # aparece después de renombrar: se comprueba otra vez al sustituir
+        otro = self.write(os.path.join(LIB, "Peliculas", "Peli Buena.mkv"), b"Z")
+        self._limpia(otro)
+        ids, errors = jobs.replace_many([self.jid])
+        self.assertEqual(ids, [])
+        self.assertIn("Peli Buena.mkv", errors[0]["error"])
+        self.assertEqual(self.digest(otro), b"Z")
+        self.assertEqual(self.digest(self.orig), b"A" * 2048)
+
     def test_dry_run_no_toca_nada(self):
         antes = (self.digest(self.orig), self.digest(self.out))
         items, errors = jobs.validate_replace([self.jid])
