@@ -21,6 +21,10 @@
   caducadas y `stderr` de ffmpeg se lee en paralelo mientras se escucha el
   progreso, para que no pueda bloquearse si escribe mucho.
 
+- **CI**: el workflow de la imagen fija `runs-on: ubuntu-24.04` en vez de
+  `ubuntu-latest`; la imagen nueva del runner (Docker 29.4.2) no bajaba
+  `tonistiigi/binfmt` (`authentication required`) y el paso de QEMU fallaba.
+
 ## 1.5.5 — 2026-12-16
 
 - **Cola y elección de pistas**: al convertir se eligen las pistas de audio
