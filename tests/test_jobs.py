@@ -3623,6 +3623,35 @@ class TestPruebaConversion(Base):
             self.assertIsNone(jobs._pick_motion_start("peli-grande.mkv", 6000.0, 10.0))
         self.assertGreaterEqual(run.call_args.kwargs["timeout"], 300.0)
 
+    def test_movimiento_no_deja_hija_huerfana_si_cancelan_el_padre(self):
+        from unittest.mock import patch
+        src = self.write(os.path.join(LIB, "Peliculas", "peli-movil3.mkv"), b"O" * 100)
+
+        def monta(path, inicios, seconds, ext):
+            return self.write(os.path.join(OUT, "pruebas", ".fuente-movil3.mkv"),
+                              b"S" * 60)
+
+        with mock.patch.object(jobs, "_probe_duration", side_effect=[3600.0, 60.0]), \
+                mock.patch.object(jobs, "_cut_test_montage", side_effect=monta), \
+                mock.patch.object(jobs, "_add_motion_test", return_value=None), \
+                mock.patch.object(jobs, "start_worker", lambda: None):
+            ids, _ = jobs.start_test([src], "AV1 Prueba", "local")
+            padre = ids[0]
+        jobs.cancel(padre)
+        with patch.object(jobs, "_pick_motion_start", return_value=120.0), \
+                patch.object(jobs, "_cut_test_clip") as cut:
+            self.assertIsNone(jobs._add_motion_test(
+                padre, src, "Peliculas/peli-movil3.mkv", "peli-movil3.mkv",
+                "AV1 Prueba", "AV1 Prueba", "local", None, 1, 3600.0))
+        cut.assert_not_called()
+        conn = jobs.db.connect()
+        try:
+            n = conn.execute("SELECT COUNT(*) FROM jobs WHERE parent_test = ?",
+                             (padre,)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(n, 0)
+
     def test_video_corto_reparte_sus_tres_trozos_sin_solaparse(self):
         src = self.write(os.path.join(LIB, "Peliculas", "corta.mkv"), b"O" * 100)
         hecho = {}

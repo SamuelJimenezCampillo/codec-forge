@@ -5478,6 +5478,16 @@ def _add_motion_test(parent_id, src, rel, name, preset, preset_full, worker,
                      quality, priority, dur, created=None):
     """Crea una prueba hija de 10 s con la escena de más movimiento."""
     m_clip = None
+
+    def padre_activo():
+        conn = db.connect()
+        try:
+            r = conn.execute("SELECT status FROM jobs WHERE id = ?",
+                             (parent_id,)).fetchone()
+        finally:
+            conn.close()
+        return bool(r and r["status"] in ("queued", "running", "done"))
+
     try:
         m_sec = min(10.0, float(dur))
         if m_sec <= 0:
@@ -5487,12 +5497,21 @@ def _add_motion_test(parent_id, src, rel, name, preset, preset_full, worker,
             print(f"[prueba] no se pudo localizar el trozo con más movimiento para "
                   f"#{parent_id} ({os.path.basename(src)})", flush=True)
             return None
+        if not padre_activo():
+            print(f"[prueba] la prueba #{parent_id} ya no está activa: "
+                  "no se añade la de movimiento", flush=True)
+            return None
         src_ext = os.path.splitext(src)[1].lower()
         if src_ext not in (".mkv", ".mp4", ".avi", ".mov", ".ts", ".m4v"):
             src_ext = ".mkv"
         m_clip = _cut_test_clip(src, m_at, m_sec, src_ext)
         m_dur = _probe_duration(m_clip) or m_sec
         m_size = os.path.getsize(m_clip)
+        if not padre_activo():
+            _rm_file(m_clip)
+            print(f"[prueba] la prueba #{parent_id} ya no está activa: "
+                  "no se añade la de movimiento", flush=True)
+            return None
         conn = db.connect()
         try:
             cur = conn.execute(
