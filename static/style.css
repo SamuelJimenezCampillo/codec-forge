@@ -906,3 +906,10 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 .plitem .plactions .btn.del{--c:var(--other)}
 [data-tone="light"] .plitem .plactions .btn.del{color:color-mix(in srgb,var(--other) 85%,var(--txt))}
 .plitem .plactions .btn:hover{background:color-mix(in srgb,var(--c) 24%,transparent)}
+/* los dos filtros de la biblioteca, juntos a la derecha de los códecs */
+.chipfilter.chiprec{margin-left:auto}
+.chipfilter.chiprec + .chipfilter{margin-left:0}
+.chipfilter{border:1px solid color-mix(in srgb,var(--line) 85%,transparent);border-radius:999px;padding:5px 12px;
+  background:color-mix(in srgb,var(--panel) 70%,transparent);transition:border-color .15s,color .15s}
+.chipfilter:hover{color:var(--txt);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+.chipfilter:has(input:checked){color:var(--txt);border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}

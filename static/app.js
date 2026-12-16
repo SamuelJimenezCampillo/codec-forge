@@ -334,12 +334,26 @@ function renderChips(d) {
       <span class="dot" style="background:${dotColor(s.codec)}"></span>
       ${esc(codecLabel(s.codec, d.labels))} <b>${s.count}</b> <small>${fmtSize(s.size)}</small></div>`;
   }
+  // «Ficheros de subcarpetas» junto a los demás filtros de la biblioteca (antes
+  // iba escondido en la cabecera)
+  html += `<label class="chipfilter chiprec" title="${esc(L(
+    "Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.",
+    "Also shows the files inside subfolders, not just this folder's. The folders are still there to open."))}">
+      <input type="checkbox" id="recursive"${state.recursive ? " checked" : ""}>
+      ${L("Ficheros de subcarpetas", "Files in subfolders")}</label>`;
   html += `<label class="chipfilter" title="${esc(L(
     "Oculta los ficheros que ya tienen una conversión terminada cuyo original todavía no se ha sustituido.",
     "Hides files that already have a finished conversion whose original has not been replaced yet."))}">
       <input type="checkbox" id="hideconvlib"${state.hideConvertedLib ? " checked" : ""}>
       ${L("Ocultar convertidos sin sustituir", "Hide converted, not replaced")}</label>`;
   el.innerHTML = html;
+  const rb = el.querySelector("#recursive");
+  if (rb) rb.addEventListener("change", () => {
+    state.recursive = rb.checked;
+    state.offset = 0;
+    window.scrollTo({ top: 0 });
+    load();
+  });
   const hc = el.querySelector("#hideconvlib");
   if (hc) hc.addEventListener("change", () => {
     state.hideConvertedLib = hc.checked;
@@ -3195,8 +3209,6 @@ function setView(v) {
   $("#tab-settings").classList.toggle("on", v === "settings");
   $("#search").style.display = v === "lib" ? "" : "none";
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
-  $("#reclabel").style.display = v === "lib" ? "flex" : "none";
-  // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
   if (v === "lib") load();
   if (v === "queue") pollJobs();
   if (v === "tests") pollTests();
@@ -3571,16 +3583,6 @@ $("#search").addEventListener("input", (e) => {
   }, 300);
 });
 
-
-const recurBox = $("#recursive");
-if (recurBox) {
-  recurBox.addEventListener("change", () => {
-    state.recursive = recurBox.checked;
-    state.offset = 0;
-    window.scrollTo({ top: 0 });
-    load();
-  });
-}
 
 $$("#table th.sortable").forEach((th) => {
   th.addEventListener("click", () => {
@@ -5423,8 +5425,6 @@ $("#presetsclear").addEventListener("click", async () => {
   if (p.get("c")) p.get("c").split(",").filter(Boolean).forEach((c) => state.codecs.add(c));
   if (p.get("r") === "1") {
     state.recursive = true;
-    const rb = $("#recursive");
-    if (rb) rb.checked = true;
   }
   await loadSettings();
   applyTheme(state.settings.theme);
