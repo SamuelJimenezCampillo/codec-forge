@@ -7976,6 +7976,31 @@ def playable_file(job):
     return output_file(job)
 
 
+# ------------------------------------------------ audio para «Ver vídeo»
+# Los navegadores no decodifican AC3, E-AC3, DTS ni TrueHD (y con varias
+# pistas eligen la primera que entienden). Para oír cualquier pista, el
+# servidor la pasa al vuelo a AAC estéreo y la web la reproduce junto al vídeo.
+BROWSER_AUDIO = {"aac", "opus", "mp3", "flac", "vorbis"}
+
+
+def video_audio_tracks(job):
+    """Pistas de audio del vídeo de un trabajo terminado, para el reproductor."""
+    f = playable_file(job)
+    if not f:
+        return None
+    pistas = _audio_tracks(f) or []
+    return [{"n": t["n"], "lang": t["lang"], "codec": t["codec"], "channels": t["channels"],
+             "title": t.get("title") or "", "browser": t["codec"] in BROWSER_AUDIO}
+            for t in pistas]
+
+
+def audio_preview_cmd(path, n, start=0.0):
+    """ffmpeg que saca la pista de audio n (1-based) desde `start` en AAC estéreo."""
+    return ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{max(0.0, float(start)):.3f}",
+            "-i", path, "-map", f"0:a:{int(n) - 1}", "-vn", "-sn", "-dn",
+            "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-f", "adts", "pipe:1"]
+
+
 def _remove_output(job):
     """Borra la conversión descartada. Devuelve (ruta borrada, error)."""
     f = output_file(job)

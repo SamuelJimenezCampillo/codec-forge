@@ -1355,26 +1355,125 @@ $("#convert").addEventListener("click", async () => {
 
 
 /* ---------------- reproductor de un trabajo terminado ---------------- */
-function openVideo(job) {
+// «Ver vídeo» con cualquier pista de audio. El navegador no decodifica AC3,
+// E-AC3, DTS ni TrueHD y, con varias pistas, suena la primera que entiende.
+// Si se elige otra, el vídeo va mudo y el audio llega aparte, pasado al vuelo
+// a AAC estéreo por el servidor desde el segundo en que está la imagen; al
+// avanzar o si se desfasa, se vuelve a pedir desde ahí.
+const player = { job: null, tracks: [], n: 0, external: false, offset: 0, restarting: false };
+
+function playerTrackLabel(t) {
+  const codec = String(t.codec || "?").toUpperCase().replace("EAC3", "E-AC3");
+  return `${langName(t.lang)} · ${codec} ${channelsName(t.channels)}${t.title ? ` «${t.title}»` : ""}`;
+}
+
+function playerStopAudio() {
+  const a = $("#jobaudio");
+  a.pause();
+  a.removeAttribute("src");
+  a.load();
+}
+
+function playerStartAudio() {
+  const v = $("#jobvideo");
+  const a = $("#jobaudio");
+  if (!player.external || !player.job) return;
+  const seguir = !v.paused;
+  player.restarting = true;
+  if (seguir) v.pause();
+  player.offset = v.currentTime || 0;
+  a.src = `/api/jobs/${player.job.id}/audio?track=${player.n}&t=${player.offset.toFixed(2)}`;
+  a.volume = v.volume;
+  const listo = () => {
+    a.removeEventListener("canplay", listo);
+    player.restarting = false;
+    if (seguir) { v.play().catch(() => {}); a.play().catch(() => {}); }
+  };
+  a.addEventListener("canplay", listo);
+  a.load();
+}
+
+function playerSetTrack(n) {
+  const v = $("#jobvideo");
+  player.n = Number(n) || 1;
+  const nativa = player.tracks.find((t) => t.browser);
+  // la que sonaría sola (la primera que entiende el navegador): directa
+  player.external = !nativa || nativa.n !== player.n;
+  v.muted = player.external;
+  $("#videonote").textContent = player.external
+    ? L("Audio pasado al vuelo a AAC estéreo para que el navegador lo pueda reproducir (el fichero no cambia).",
+        "Audio converted on the fly to stereo AAC so the browser can play it (the file is untouched).")
+    : "";
+  if (player.external) playerStartAudio();
+  else playerStopAudio();
+}
+
+async function openVideo(job) {
   const modal = $("#videomodal");
   if (!modal || !job) return;
   const v = $("#jobvideo");
-  $("#videotitle").textContent = job.name || "";
+  player.job = job;
+  player.tracks = [];
+  player.external = false;
+  $("#videotitle").textContent = job.out_name ? job.out_name + jobOutExt(job) : (job.name || "");
   $("#videopath").textContent = job.out_path || "";
+  $("#videonote").textContent = "";
+  $("#videoaudiobox").hidden = true;
+  v.muted = false;
   v.src = `/api/jobs/${job.id}/video`;
   modal.hidden = false;
-  v.play().catch(() => {});
+  try {
+    const d = await (await fetch(`/api/jobs/${job.id}/audio-tracks`)).json();
+    player.tracks = d.tracks || [];
+  } catch (e) { player.tracks = []; }
+  if (player.job !== job) return;                 // se cerró o se abrió otro
+  if (player.tracks.length) {
+    const sel = $("#videoaudio");
+    sel.innerHTML = player.tracks.map((t) => `<option value="${t.n}">${esc(playerTrackLabel(t))}</option>`).join("");
+    $("#videoaudiobox").hidden = false;
+    playerSetTrack(player.tracks[0].n);            // la principal
+  }
+  if (!player.external) v.play().catch(() => {});
+  else { player.restarting = false; v.play().catch(() => {}); }
 }
 
 function closeVideo() {
   const modal = $("#videomodal");
   if (!modal || modal.hidden) return;
   const v = $("#jobvideo");
+  player.job = null;
+  player.external = false;
   v.pause();
   v.removeAttribute("src");
   v.load();
+  playerStopAudio();
   modal.hidden = true;
 }
+
+(() => {
+  const v = $("#jobvideo");
+  const a = $("#jobaudio");
+  $("#videoaudio").addEventListener("change", (e) => playerSetTrack(e.target.value));
+  v.addEventListener("play", () => {
+    if (!player.external || player.restarting) return;
+    if (!a.getAttribute("src")) playerStartAudio();
+    else a.play().catch(() => {});
+  });
+  v.addEventListener("pause", () => { if (!player.restarting) a.pause(); });
+  v.addEventListener("seeked", () => { if (player.external) playerStartAudio(); });
+  v.addEventListener("ratechange", () => { a.playbackRate = v.playbackRate; });
+  v.addEventListener("timeupdate", () => {
+    if (!player.external || player.restarting || a.paused || v.paused) return;
+    const desfase = a.currentTime - (v.currentTime - player.offset);
+    if (Math.abs(desfase) > 0.35) playerStartAudio();
+  });
+  v.addEventListener("volumechange", () => {
+    if (!player.external) return;
+    a.volume = v.volume;
+    // el vídeo va mudo: su botón de silencio controla el audio aparte
+    if (!v.muted) { a.muted = !a.muted; v.muted = true; }
+  });
+})();
 
 /* ---------------- prueba de conversión ---------------- */
 function fmtMinSeg(s) {

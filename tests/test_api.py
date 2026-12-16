@@ -555,3 +555,34 @@ class TestPistasAlAbrir(Base):
     def test_no_sale_de_la_biblioteca(self):
         r = self.c.post("/api/files/tracks", json={"path": "/etc/passwd"})
         self.assertEqual(r.status_code, 400)
+
+
+class TestAudioAlVerVideo(Base):
+    """«Ver vídeo» con cualquier pista: el servidor la pasa a AAC estéreo."""
+
+    def test_orden_de_ffmpeg(self):
+        cmd = jobs.audio_preview_cmd("/output/x.mkv", 2, 12.5)
+        self.assertEqual(cmd[cmd.index("-ss") + 1], "12.500")
+        self.assertLess(cmd.index("-ss"), cmd.index("-i"))          # salto rápido, antes de -i
+        self.assertEqual(cmd[cmd.index("-map") + 1], "0:a:1")
+        self.assertEqual(cmd[-3:], ["-f", "adts", "pipe:1"])
+
+    def test_pistas_y_si_el_navegador_las_entiende(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "Ver.mkv"), b"x")
+        self.addCleanup(os.unlink, out)
+        jid = self.add_job("Ver.mkv", status="done", out_path=out)
+        pistas = [{"n": 1, "lang": "spa", "codec": "eac3", "channels": 6, "br": None},
+                  {"n": 2, "lang": "eng", "codec": "aac", "channels": 2, "br": None}]
+        c = TestClient(main.app, base_url=URL)
+        with mock.patch.object(jobs, "_audio_tracks", return_value=pistas):
+            d = c.get(f"/api/jobs/{jid}/audio-tracks").json()["tracks"]
+        self.assertEqual([t["browser"] for t in d], [False, True])
+
+    def test_rechaza_pista_o_segundo_raros(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "Ver2.mkv"), b"x")
+        self.addCleanup(os.unlink, out)
+        jid = self.add_job("Ver2.mkv", status="done", out_path=out)
+        c = TestClient(main.app, base_url=URL)
+        self.assertEqual(c.get(f"/api/jobs/{jid}/audio?track=0").status_code, 400)
+        self.assertEqual(c.get(f"/api/jobs/{jid}/audio?track=1&t=-5").status_code, 400)
+        self.assertEqual(c.get("/api/jobs/999999/audio").status_code, 404)

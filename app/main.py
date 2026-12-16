@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import json
@@ -5,7 +6,7 @@ import time
 import os
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -871,6 +872,52 @@ def job_video(job_id: int):
     ext = os.path.splitext(f)[1].lower()
     return FileResponse(f, media_type=_VIDEO_TYPES.get(ext, "video/x-matroska"),
                         headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/jobs/{job_id}/audio-tracks")
+def job_audio_tracks(job_id: int):
+    """Pistas de audio del vídeo convertido (para elegir cuál oír al verlo)."""
+    job = jobs.get_job(job_id)
+    if not job or job.get("status") != "done":
+        raise HTTPException(404, jobs._T("no existe ese trabajo terminado", "no such finished job"))
+    pistas = jobs.video_audio_tracks(job)
+    if pistas is None:
+        raise HTTPException(404, jobs._T("el vídeo convertido ya no está", "the converted video is gone"))
+    return {"tracks": pistas}
+
+
+@app.get("/api/jobs/{job_id}/audio")
+async def job_audio(job_id: int, track: int = 1, t: float = 0.0):
+    """Una pista de audio del vídeo convertido, pasada al vuelo a AAC estéreo
+    desde el segundo `t`: el navegador no decodifica AC3, E-AC3, DTS ni TrueHD."""
+    job = jobs.get_job(job_id)
+    f = jobs.playable_file(job) if job and job.get("status") == "done" else None
+    if not f:
+        raise HTTPException(404, jobs._T("el vídeo convertido ya no está", "the converted video is gone"))
+    if track < 1 or track > 64 or not 0 <= t < 10 * 24 * 3600:
+        raise HTTPException(400, jobs._T("pista o segundo no válidos", "invalid track or time"))
+    proc = await asyncio.create_subprocess_exec(
+        *jobs.audio_preview_cmd(f, track, t),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+
+    async def chorro():
+        try:
+            while True:
+                buf = await proc.stdout.read(64 * 1024)
+                if not buf:
+                    break
+                yield buf
+        finally:
+            # el navegador corta al avanzar o al cerrar: ffmpeg no se queda colgado
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.wait()
+
+    return StreamingResponse(chorro(), media_type="audio/aac",
+                             headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/jobs/preview")

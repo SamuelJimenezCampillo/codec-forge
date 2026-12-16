@@ -193,9 +193,12 @@
   <div class="modalbox videobox">
     <div class="modalhead">
       <b id="videotitle"></b>
+      <span class="videoaudio" id="videoaudiobox" hidden>🔊 <select id="videoaudio"></select></span>
       <button class="btn tiny ghost" id="videoclose">✕</button>
     </div>
     <video id="jobvideo" class="jobvideo" controls playsinline preload="metadata"></video>
+    <audio id="jobaudio" preload="auto" hidden></audio>
+    <div class="dim small" id="videonote"></div>
     <div class="dim small" id="videopath"></div>
   </div>
 </div>

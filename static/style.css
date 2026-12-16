@@ -639,3 +639,6 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 .rchip input{display:none}
 .rchip small{color:var(--dim)}
 .rchip.on{border-color:var(--accent);color:var(--accent);background:rgba(79,156,249,.12)}
+.videobox .modalhead b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.videoaudio{display:inline-flex;gap:6px;align-items:center;font-size:12px}
+.videoaudio select{font-size:12px;padding:2px 4px;max-width:340px}
