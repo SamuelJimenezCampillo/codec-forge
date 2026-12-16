@@ -161,6 +161,30 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
   <div class="empty" id="testsempty" hidden data-i18n="tests.empty">No hay pruebas.</div>
 </section>
 
+<section id="view-presets" hidden>
+  <div class="queuehead">
+    <div>
+      <h2 data-i18n="presets.title">Perfiles de HandBrake</h2>
+      <p class="dim" data-i18n="presets.help">Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con «Nuevo perfil…» o Duplicar creas uno sin pasar por HandBrake; con Editar cambias el CRF y la velocidad de un perfil. Lo que crees o edites se guarda en «Importados».</p>
+    </div>
+  </div>
+  <div class="presetsview">
+    <div class="modalactions">
+      <button class="btn tiny" id="presetsnew" data-i18n="presets.new">Nuevo perfil…</button>
+      <label class="btn tiny ghost" for="presetsfile" data-i18n="presets.import">Importar presets.json…</label>
+      <input type="file" id="presetsfile" accept=".json,application/json" hidden multiple>
+      <a class="btn tiny ghost" id="presetsdownload" href="/api/presets/file" download="presets.json" data-i18n="presets.download">Descargar los actuales</a>
+      <button class="btn tiny ghost" id="presetsclear" data-i18n="presets.clear">Quitar los importados</button>
+    </div>
+    <div class="dropzone" id="presetsdrop">
+      <span data-i18n="presets.drop">Arrastra aquí el presets.json exportado de HandBrake</span><br>
+      <small class="dim" data-i18n="presets.dropHint">o pulsa "Importar presets.json…". También vale soltarlo en cualquier sitio de la app.</small>
+    </div>
+    <div class="tunebox" id="tunebox"></div>
+    <div class="presetslist" id="presetslist"></div>
+  </div>
+</section>
+
 <section id="view-settings" hidden>
   <div class="queuehead">
     <div>
@@ -207,29 +231,6 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
     <audio id="jobaudio" preload="auto" hidden></audio>
     <div class="dim small" id="videonote"></div>
     <div class="dim small" id="videopath"></div>
-  </div>
-</div>
-
-<div class="modal" id="presetsmodal" hidden>
-  <div class="modalbox">
-    <div class="modalhead">
-      <b data-i18n="presets.title">Perfiles de HandBrake</b>
-      <button class="btn tiny ghost" id="presetsclose" data-i18n="close">Cerrar</button>
-    </div>
-    <p class="dim small" data-i18n="presets.help">Los perfiles propios se leen de presets.json (solo lectura). Puedes importar otros exportados desde la GUI de HandBrake: se guardan aparte y se añaden a la lista al convertir, sin tocar el fichero original. Con «Nuevo perfil…» o Duplicar creas uno sin pasar por HandBrake; con Editar cambias el CRF y la velocidad de un perfil. Lo que crees o edites se guarda en «Importados».</p>
-    <div class="modalactions">
-      <button class="btn tiny" id="presetsnew" data-i18n="presets.new">Nuevo perfil…</button>
-      <label class="btn tiny ghost" for="presetsfile" data-i18n="presets.import">Importar presets.json…</label>
-      <input type="file" id="presetsfile" accept=".json,application/json" hidden multiple>
-      <a class="btn tiny ghost" id="presetsdownload" href="/api/presets/file" download="presets.json" data-i18n="presets.download">Descargar los actuales</a>
-      <button class="btn tiny ghost" id="presetsclear" data-i18n="presets.clear">Quitar los importados</button>
-    </div>
-    <div class="dropzone" id="presetsdrop">
-      <span data-i18n="presets.drop">Arrastra aquí el presets.json exportado de HandBrake</span><br>
-      <small class="dim" data-i18n="presets.dropHint">o pulsa "Importar presets.json…". También vale soltarlo en cualquier sitio de la app.</small>
-    </div>
-    <div class="tunebox" id="tunebox"></div>
-    <div class="presetslist" id="presetslist"></div>
   </div>
 </div>
 

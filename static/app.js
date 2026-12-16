@@ -3186,6 +3186,8 @@ function setView(v) {
   $("#view-pending").hidden = v !== "pending";
   $("#view-tests").hidden = v !== "tests";
   $("#view-settings").hidden = v !== "settings";
+  $("#view-presets").hidden = v !== "presets";
+  $("#presetsbtn").classList.toggle("on", v === "presets");
   $("#tab-lib").classList.toggle("on", v === "lib");
   $("#tab-queue").classList.toggle("on", v === "queue");
   $("#tab-pending").classList.toggle("on", v === "pending");
@@ -3194,11 +3196,13 @@ function setView(v) {
   $("#search").style.display = v === "lib" ? "" : "none";
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
   $("#reclabel").style.display = v === "lib" ? "flex" : "none";
+  // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
   if (v === "lib") load();
   if (v === "queue") pollJobs();
   if (v === "tests") pollTests();
   if (v === "pending") { updateScopeLabels(); loadPending(); }
   if (v === "settings") renderSettings();
+  if (v === "presets") openPresets(true);
   renderSelbar();
   syncUrl();
   syncQueueSticky();       // cada vista deja la cabecera con otro alto
@@ -3566,6 +3570,7 @@ $("#search").addEventListener("input", (e) => {
     load();
   }, 300);
 });
+
 
 const recurBox = $("#recursive");
 if (recurBox) {
@@ -4748,7 +4753,7 @@ function tuneStatusText(t) {
 
 async function renderTuneBox() {
   const box = $("#tunebox");
-  if (!box || $("#presetsmodal").hidden) return;
+  if (!box || !presetsShown()) return;
   if (state.tuneStarting) { renderTuneStarting(); return; }
   let d;
   try { d = await (await fetch("/api/tunes?limit=5")).json(); } catch (e) { return; }
@@ -5298,30 +5303,28 @@ $("#tunebox").addEventListener("click", async (e) => {
   if (h) { state.tuneHide = Number(h.dataset.tunehide); renderTuneBox(); }
 });
 
+// Perfiles es una pestaña más: openPresets(true) pinta la lista y el afinado
+// cuando se entra en ella (desde setView) o se pide desde otro sitio.
+const presetsShown = () => state.view === "presets";
+
 function openPresets(on) {
-  $("#presetsmodal").hidden = !on;
+  if (!on) return;
+  if (!presetsShown()) { setView("presets"); return; }   // setView vuelve aquí
   state.creatorOpts = null;              // las máquinas (y sus codificadores) pueden haber cambiado
-  if (on) {
-    renderPresetsList();
-    renderTuneBox();
-    if (!state.tuneTimer) state.tuneTimer = setInterval(() => {
-      if (!$("#presetsmodal").hidden) renderTuneBox();
-    }, 2000);
-  }
+  renderPresetsList();
+  renderTuneBox();
+  if (!state.tuneTimer) state.tuneTimer = setInterval(() => {
+    if (presetsShown()) renderTuneBox();
+  }, 2000);
 }
 
-$("#presetsbtn").addEventListener("click", () => openPresets(true));
-$("#presetsclose").addEventListener("click", () => openPresets(false));
-$("#presetsmodal").addEventListener("click", (e) => {
-  if (e.target.id === "presetsmodal") openPresets(false);
-});
+$("#presetsbtn").addEventListener("click", () => setView("presets"));
 $("#videoclose").addEventListener("click", closeVideo);
 $("#videomodal").addEventListener("click", (e) => {
   if (e.target.id === "videomodal") closeVideo();
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#videomodal").hidden) closeVideo();
-  else if (e.key === "Escape" && !$("#presetsmodal").hidden) openPresets(false);
 });
 
 async function importPresetFiles(files) {
@@ -5387,7 +5390,7 @@ function markDrop(on) {
 ["dragenter", "dragover"].forEach((ev) => document.addEventListener(ev, (e) => {
   if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
   e.preventDefault();
-  if ($("#presetsmodal").hidden) return;
+  if (!presetsShown()) return;
   markDrop(true);
 }));
 ["dragleave", "dragend"].forEach((ev) => document.addEventListener(ev, () => markDrop(false)));
@@ -5396,7 +5399,7 @@ document.addEventListener("drop", async (e) => {
   if (!files || !files.length) return;
   e.preventDefault();                       // que el navegador no abra el fichero
   markDrop(false);
-  if ($("#presetsmodal").hidden) openPresets(true);
+  if (!presetsShown()) setView("presets");
   await importPresetFiles(files);
 });
 
@@ -5506,7 +5509,7 @@ document.addEventListener("change", (e) => {
   }
   const el = e.target;
   if (!(el instanceof HTMLInputElement) || el.type !== "number" || el.disabled) return;
-  const soloAvisar = !!el.closest("#presetsmodal");
+  const soloAvisar = !!el.closest("#view-presets");
   const raw = String(el.value).trim();
   let hint = el.nextElementSibling && el.nextElementSibling.classList.contains("rangehint")
     ? el.nextElementSibling : null;
