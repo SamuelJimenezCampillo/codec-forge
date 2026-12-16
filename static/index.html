@@ -28,6 +28,7 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
     <button class="tab" id="tab-pending" data-i18n="tab.pending">Pendientes</button>
     <button class="tab" id="tab-queue" data-i18n="tab.queue">Cola <span class="pill" id="queuecount">0</span></button>
     <button class="tab" id="tab-tests" data-i18n="tab.tests">Prueba</button>
+    <button class="tab" id="presetsbtn" data-i18n="presets.button">Perfiles</button>
     <button class="tab" id="tab-settings" data-i18n="tab.settings">Ajustes</button>
   </nav>
   <div class="actions">
@@ -37,8 +38,6 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
            title="Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.">
       <input type="checkbox" id="recursive"> <span data-i18n="recursive">Ficheros de subcarpetas</span>
     </label>
-    <a id="export" class="btn ghost" href="/api/export">CSV</a>
-    <button id="presetsbtn" class="btn ghost" data-i18n="presets.button">Perfiles</button>
     <button id="rescan" class="btn" data-i18n="rescan">Rescanear</button>
   </div>
 </header>

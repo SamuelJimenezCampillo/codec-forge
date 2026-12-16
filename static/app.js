@@ -507,7 +507,6 @@ function renderFooter(d) {
   $("#lastscan").textContent = d.last_scan
     ? L("Último escaneo: ", "Last scan: ") + fmtDate(d.last_scan)
     : L("Sin escaneo todavía", "Not scanned yet");
-  $("#export").href = "/api/export?" + params({ offset: 0, limit: 0 });
   $$("#table thead th").forEach((th) => {
     const on = th.dataset.sort === state.sort;
     th.classList.toggle("sorted", on);
