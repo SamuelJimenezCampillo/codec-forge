@@ -588,6 +588,14 @@ class TestSustitucion(Base):
         self.assertEqual(self.digest(salida), b"B" * 1024)
         self.assertEqual(jobs.validate_replace([self.jid])[1], [])   # se puede repetir
 
+    def test_ver_video_de_un_renombrado_ya_sustituido(self):
+        settings.update({"keep_originals": False})
+        jobs.rename_output(self.jid, "Peli Buena")
+        final = os.path.join(LIB, "Peliculas", "Peli Buena.mkv")
+        self._limpia(final)
+        self.run_replace(self.jid)
+        self.assertEqual(jobs.playable_file(self.job(self.jid)), os.path.realpath(final))
+
     def test_sustituir_no_pisa_otro_fichero_de_la_biblioteca(self):
         jobs.rename_output(self.jid, "Peli Buena")
         self._limpia(os.path.join(OUT, "Peliculas", "Peli Buena.mkv"))

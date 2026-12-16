@@ -7966,8 +7966,9 @@ def playable_file(job):
     if job.get("replaced") and out:
         src = (job.get("path") or "").strip()
         if src:
-            same_ext = os.path.splitext(src)[1].lower() == os.path.splitext(out)[1].lower()
-            dest = src if same_ext else os.path.splitext(src)[0] + os.path.splitext(out)[1]
+            # el mismo cálculo que al sustituir (extensión nueva o nombre
+            # cambiado desde la cola), pero sobre el montaje de lectura
+            dest = _replace_dest(job, src)
             real = os.path.realpath(dest)
             root = os.path.realpath(LIBRARY_ROOT)
             if real.startswith(root + os.sep) and os.path.isfile(real):
