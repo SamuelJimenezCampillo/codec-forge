@@ -1,5 +1,12 @@
 # Cambios
 
+## 1.5.4 — 2026-12-16
+
+- **Pruebas**: la búsqueda del trozo con más movimiento ya no se rinde en
+  películas largas. El límite de `ffprobe` se calcula por tamaño del fichero,
+  se ejecuta en segundo plano sin bloquear el lanzamiento de la prueba y avisa
+  en el log si aun así no puede terminar.
+
 ## 1.5.3 — 2026-12-16
 
 - **Biblioteca**: la columna de audio muestra todas las pistas con idioma,
