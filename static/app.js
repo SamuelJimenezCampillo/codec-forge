@@ -82,6 +82,7 @@ const I18N = {
     "lib.test": "Probar conversión",
     "lib.test.title": "Convierte tres fragmentos de 20 s de distintas partes del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
     "tests.title": "Prueba de conversión",
+    "tests.clear": "Borrar todas las pruebas",
     "tests.subtitle": "Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
     "tests.empty": "No hay pruebas.",
     "tests.motion": "Escena muy movida (10 s)",
@@ -123,6 +124,7 @@ const I18N = {
     "lib.test": "Try conversion",
     "lib.test.title": "Converts three 20 s clips from different parts of the video and checks them like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
     "tests.title": "Conversion test",
+    "tests.clear": "Delete all tests",
     "tests.subtitle": "Converts three 20 s clips from different parts of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
     "tests.empty": "No tests yet.",
     "tests.motion": "High-motion scene (10 s)",
@@ -1817,6 +1819,7 @@ async function pollTests() {
     if (seq !== pollTests._seq) return;
     state.tests = d.tests || [];
     renderTests(state.tests);
+    $("#testsclear").hidden = !state.tests.some((t) => t.status !== "queued" && t.status !== "running");
     activo = state.tests.some((t) => t.status === "queued" || t.status === "running"
       || (t.motion && (t.motion.status === "queued" || t.motion.status === "running")));
   } catch (e) {
@@ -1826,6 +1829,27 @@ async function pollTests() {
   clearTimeout(pollTests._t);
   pollTests._t = setTimeout(pollTests, activo ? 1500 : 15000);
 }
+
+$("#testsclear").addEventListener("click", async () => {
+  const tests = state.tests || [];
+  const enMarcha = tests.filter((t) => t.status === "queued" || t.status === "running").length;
+  const n = tests.length - enMarcha;
+  if (!n) return;
+  if (!await askConfirm({
+    title: L("Borrar todas las pruebas", "Delete all tests"),
+    text: L(`Se BORRARÁN ${n} prueba${n === 1 ? "" : "s"} con sus vídeos de Convertidos/pruebas (no se puede deshacer).`,
+            `${n} test${n === 1 ? "" : "s"} and their videos in Convertidos/pruebas will be DELETED (cannot be undone).`)
+      + (enMarcha ? "\n\n" + L(`${enMarcha} en marcha no se tocan.`, `${enMarcha} running are left alone.`) : ""),
+    ok: L(`Borrar ${n}`, `Delete ${n}`), danger: true,
+  })) return;
+  const r = await fetch("/api/tests/clear", { method: "POST" });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(d.detail || L("No se pudieron borrar", "Could not delete them"), "bad"); return; }
+  const err = (d.errors || []).length;
+  toast(L(`${d.deleted} prueba${d.deleted === 1 ? "" : "s"} borrada${d.deleted === 1 ? "" : "s"}`, `${d.deleted} test${d.deleted === 1 ? "" : "s"} deleted`)
+    + (err ? L(` · ${err} con error: ${d.errors[0].error}`, ` · ${err} failed: ${d.errors[0].error}`) : ""), err ? "bad" : "ok", err ? 8000 : 4000);
+  pollTests();
+});
 
 $("#testconv").addEventListener("click", async () => {
   if (state.testBusy) return;

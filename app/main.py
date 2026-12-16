@@ -830,6 +830,12 @@ def test_list(limit: int = 50):
     return {"tests": jobs.list_tests(limit)}
 
 
+@app.post("/api/tests/clear")
+def test_clear():
+    """Borra todas las pruebas que no estén en marcha (vídeos, trozos y filas)."""
+    return jobs.delete_all_tests()
+
+
 @app.delete("/api/tests/{test_id}")
 def test_delete(test_id: int):
     ok, removed, err = jobs.delete_test(test_id)

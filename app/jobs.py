@@ -6085,6 +6085,33 @@ def list_tests(limit=50):
     return out
 
 
+def delete_all_tests():
+    """Borra todas las pruebas que no estén en marcha (las del afinado no son
+    de la pestaña Prueba y no se tocan). Devuelve {deleted, running, errors}."""
+    conn = db.connect()
+    try:
+        filas = [dict(r) for r in conn.execute(
+            "SELECT id, name, status FROM jobs WHERE kind = 'test'"
+            " AND COALESCE(tune_id, 0) = 0 AND COALESCE(parent_test, 0) = 0").fetchall()]
+    finally:
+        conn.close()
+    borradas, en_marcha, errores = 0, 0, []
+    for f in filas:
+        if f["status"] in ("queued", "running"):
+            en_marcha += 1
+            continue
+        ok, _rutas, err = delete_test(f["id"])
+        if ok:
+            borradas += 1
+        elif err:
+            # una hija en marcha cuenta como prueba en marcha, no como error
+            if "en marcha" in err or "still running" in err:
+                en_marcha += 1
+            else:
+                errores.append({"id": f["id"], "name": f["name"], "error": err})
+    return {"deleted": borradas, "running": en_marcha, "errors": errores}
+
+
 def delete_test(job_id):
     """Borra una prueba terminada: su vídeo, el trozo y la fila.
 

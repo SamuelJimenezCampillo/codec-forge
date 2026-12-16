@@ -674,3 +674,25 @@ class TestCopiaParaSafari(Base):
         ok, _f, err = jobs.delete(self.jid, keep_output=True)
         self.assertTrue(ok, err)
         self.assertFalse(os.path.exists(dst))
+
+
+class TestBorrarTodasLasPruebas(Base):
+    """«Borrar todas las pruebas»: las terminadas se van; las en marcha y las
+    del afinado se quedan."""
+
+    def test_borra_las_terminadas_y_deja_las_demas(self):
+        vid = self.write(os.path.join(OUT, "pruebas", "p1.mkv"), b"x")
+        self.addCleanup(lambda: os.path.exists(vid) and os.unlink(vid))
+        hecha = self.add_job("P1.mkv", status="done", kind="test", out_path=vid)
+        error = self.add_job("P2.mkv", status="error", kind="test")
+        marcha = self.add_job("P3.mkv", status="running", kind="test")
+        afinado = self.add_job("P4.mkv", status="done", kind="test", tune_id=7)
+        conv = self.add_job("P5.mkv", status="done")
+        c = TestClient(main.app, base_url=URL)
+        d = c.post("/api/tests/clear").json()
+        self.assertEqual((d["deleted"], d["running"], d["errors"]), (2, 1, []))
+        quedan = {r[0] for r in self.conn.execute("SELECT id FROM jobs").fetchall()}
+        self.assertEqual(quedan, {marcha, afinado, conv})
+        self.assertFalse(os.path.exists(vid))
+        self.assertNotIn(hecha, quedan)
+        self.assertNotIn(error, quedan)
