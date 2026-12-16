@@ -4307,6 +4307,89 @@ function renderSettings() {
   syncSsimOpts();
   loadPerformance();
   syncBench();
+  settingsNav();
+}
+
+/* ---------------- ajustes: índice y buscador ---------------- */
+// Ajustes es largo: a la izquierda, un buscador y el índice de secciones
+// (pegado mientras se baja). El buscador deja solo las filas que casan con
+// lo escrito (sin acentos ni mayúsculas) y las secciones que tienen alguna.
+const sinAcentos = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+function settingsNav() {
+  const nav = $("#setnav");
+  const box = $("#settingsbox");
+  if (!nav || !box) return;
+  const grupos = [...box.querySelectorAll(".setgroup")];
+  grupos.forEach((g, i) => { g.id = "setsec-" + i; });
+  nav.innerHTML = `<input type="search" id="setsearch" placeholder="${esc(L("Buscar un ajuste…", "Find a setting…"))}" value="${esc(state.setQuery || "")}" autocomplete="off">
+    <nav class="setlinks">${grupos.map((g, i) => {
+      const t = g.querySelector(".settitle");
+      return `<a href="#setsec-${i}" data-sec="${i}">${esc(t ? t.textContent.trim() : "")}<small></small></a>`;
+    }).join("")}</nav>
+    <div class="dim small setnone" hidden>${L("Ningún ajuste coincide.", "No setting matches.")}</div>`;
+  const q = $("#setsearch");
+  q.addEventListener("input", () => { state.setQuery = q.value; settingsFilter(); });
+  nav.querySelectorAll("a[data-sec]").forEach((a) => a.addEventListener("click", (e) => {
+    e.preventDefault();
+    const g = document.getElementById("setsec-" + a.dataset.sec);
+    if (!g) return;
+    const top = g.getBoundingClientRect().top + window.scrollY - (parseInt(getComputedStyle(document.documentElement).getPropertyValue("--top-h")) || 66) - 14;
+    window.scrollTo({ top, behavior: "smooth" });
+    nav.querySelectorAll("a[data-sec]").forEach((x) => x.classList.toggle("on", x === a));
+  }));
+  settingsFilter();
+  settingsSpy();
+}
+
+function settingsFilter() {
+  const box = $("#settingsbox");
+  const nav = $("#setnav");
+  if (!box || !nav) return;
+  const q = sinAcentos(state.setQuery || "").trim();
+  let alguno = false;
+  box.querySelectorAll(".setgroup").forEach((g, i) => {
+    const titulo = sinAcentos((g.querySelector(".settitle") || {}).textContent);
+    const filas = [...g.querySelectorAll(".setrow")];
+    let n = 0;
+    filas.forEach((r) => {
+      const ok = !q || titulo.includes(q) || sinAcentos(r.innerText).includes(q);
+      r.hidden = !ok;
+      if (ok) n += 1;
+    });
+    const visible = !q || n > 0;
+    g.hidden = !visible;
+    alguno = alguno || visible;
+    const a = nav.querySelector(`a[data-sec="${i}"]`);
+    if (a) {
+      a.hidden = !visible;
+      a.querySelector("small").textContent = q && visible ? ` ${n}` : "";
+    }
+  });
+  nav.querySelector(".setnone").hidden = alguno;
+}
+
+// resalta en el índice la sección que se está viendo
+function settingsSpy() {
+  if (state.setSpy) window.removeEventListener("scroll", state.setSpy);
+  state.setSpy = () => {
+    if (state.view !== "settings") return;
+    const tope = (parseInt(getComputedStyle(document.documentElement).getPropertyValue("--top-h")) || 66) + 40;
+    let actual = null;
+    document.querySelectorAll("#settingsbox .setgroup:not([hidden])").forEach((g) => {
+      if (g.getBoundingClientRect().top <= tope) actual = g.id;
+    });
+    if (!actual) { const p = document.querySelector("#settingsbox .setgroup:not([hidden])"); actual = p && p.id; }
+    document.querySelectorAll("#setnav a[data-sec]").forEach((a) =>
+      a.classList.toggle("on", "setsec-" + a.dataset.sec === actual));
+  };
+  window.addEventListener("scroll", state.setSpy, { passive: true });
+  // el desplazamiento suave no siempre manda el último «scroll»
+  if (!state.setSpyEnd) {
+    state.setSpyEnd = true;
+    window.addEventListener("scrollend", () => state.setSpy && state.setSpy());
+  }
+  state.setSpy();
 }
 
 let benchTimer = null;

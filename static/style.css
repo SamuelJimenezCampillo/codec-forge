@@ -979,3 +979,22 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
   border:1px solid var(--line);font-size:12.5px;line-height:1.6}
 @media (max-width:560px){.cflow{grid-template-columns:1fr}.carrow{transform:rotate(90deg);justify-self:center}}
 .jsave small{font-weight:600;font-size:12px;opacity:.85;margin-left:6px}
+
+/* ---------- ajustes: índice lateral y buscador ---------- */
+.setlayout{display:grid;grid-template-columns:220px minmax(0,860px);gap:22px;justify-content:center;padding:0 18px}
+.setlayout .settings{padding:8px 0 80px;margin:0;max-width:none}
+.setnav{position:sticky;top:calc(var(--top-h,66px) + 14px);align-self:start;display:flex;flex-direction:column;gap:10px;padding-top:8px}
+.setnav input[type=search]{min-width:0;width:100%}
+.setlinks{display:flex;flex-direction:column;gap:2px}
+.setlinks a{color:var(--dim);padding:6px 10px;border-radius:8px;font-size:13px;display:flex;justify-content:space-between;
+  border-left:2px solid transparent;transition:background .15s,color .15s}
+.setlinks a:hover{color:var(--txt);background:color-mix(in srgb,var(--txt) 5%,transparent)}
+.setlinks a.on{color:var(--txt);background:color-mix(in srgb,var(--accent) 12%,transparent);border-left-color:var(--accent)}
+.setlinks a small{color:var(--accent);font-weight:700}
+#view-settings .queuehead{max-width:1102px}
+@media (max-width:900px){
+  .setlayout{grid-template-columns:1fr}
+  .setnav{position:static}
+  .setlinks{flex-direction:row;flex-wrap:wrap}
+  .setlinks a{border-left:0}
+}
