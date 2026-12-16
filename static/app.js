@@ -1408,9 +1408,60 @@ function playerStartAudio() {
   a.load();
 }
 
+// Safari no abre MKV: se ve con una copia MP4 que prepara el servidor (vídeo
+// tal cual, audio en AAC). Con ella el audio va dentro y se cambia de pista
+// con las pistas nativas del navegador (audioTracks).
+const esSafari = /Apple/.test(navigator.vendor || "") && !/CriOS|FxiOS|EdgiOS/.test(navigator.userAgent);
+
+function playerCompatTrack() {
+  const v = $("#jobvideo");
+  const at = v.audioTracks;
+  if (!at || !at.length) return;
+  for (let i = 0; i < at.length; i += 1) at[i].enabled = i === player.n - 1;
+}
+
+async function playerCompat() {
+  const v = $("#jobvideo");
+  const job = player.job;
+  if (!job || player.compat) return;
+  player.compat = true;
+  player.external = false;
+  playerStopAudio();
+  v.muted = false;
+  const nota = $("#videonote");
+  // AV1 en Safari solo con decodificador por hardware (M3/A17 Pro o posterior)
+  if (player.vcodec === "av1" && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"')) {
+    nota.textContent = L("Este navegador no puede reproducir AV1 (Safari solo lo hace en Mac con M3 o posterior y en iPhone 15 Pro o posterior). Ábrelo en Chrome o Firefox.",
+                         "This browser cannot play AV1 (Safari only does on Macs with M3 or later and iPhone 15 Pro or later). Open it in Chrome or Firefox.");
+    return;
+  }
+  let st;
+  try {
+    st = await (await fetch(`/api/jobs/${job.id}/compat`, { method: "POST" })).json();
+  } catch (e) { st = { state: "error", error: String(e) }; }
+  while (player.job === job && st.state === "running") {
+    nota.textContent = L(`Preparando el vídeo para este navegador… ${fmtNum(Number(st.pct || 0).toFixed(0))} % (solo la primera vez)`,
+                         `Preparing the video for this browser… ${Number(st.pct || 0).toFixed(0)}% (first time only)`);
+    await new Promise((ok) => setTimeout(ok, 1000));
+    try { st = await (await fetch(`/api/jobs/${job.id}/compat`)).json(); } catch (e) { /* se reintenta */ }
+  }
+  if (player.job !== job) return;
+  if (st.state !== "done") {
+    nota.textContent = L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
+                         `Could not prepare the video for this browser: ${st.error || "?"}`);
+    return;
+  }
+  nota.textContent = L("Copia en MP4 para este navegador (el fichero convertido no cambia).",
+                       "MP4 copy for this browser (the converted file is untouched).");
+  v.src = `/api/jobs/${job.id}/compat.mp4`;
+  v.addEventListener("loadedmetadata", playerCompatTrack, { once: true });
+  v.play().catch(() => {});
+}
+
 function playerSetTrack(n) {
   const v = $("#jobvideo");
   player.n = Number(n) || 1;
+  if (player.compat) { playerCompatTrack(); return; }
   const nativa = player.tracks.find((t) => t.browser);
   // la que sonaría sola (la primera que entiende el navegador): directa
   player.external = !nativa || nativa.n !== player.n;
@@ -1430,24 +1481,32 @@ async function openVideo(job) {
   player.job = job;
   player.tracks = [];
   player.external = false;
+  player.compat = false;
+  player.vcodec = "";
   $("#videotitle").textContent = job.out_name ? job.out_name + jobOutExt(job) : (job.name || "");
   $("#videopath").textContent = job.out_path || "";
   $("#videonote").textContent = "";
   $("#videoaudiobox").hidden = true;
   v.muted = false;
-  v.src = `/api/jobs/${job.id}/video`;
+  // Safari no abre MKV: ni se intenta, va directo a la copia MP4
+  const mkv = /\.mkv$/i.test(job.out_path || "");
+  if (!(esSafari && mkv)) v.src = `/api/jobs/${job.id}/video`;
+  else v.removeAttribute("src");
   modal.hidden = false;
   try {
     const d = await (await fetch(`/api/jobs/${job.id}/audio-tracks`)).json();
     player.tracks = d.tracks || [];
+    player.vcodec = d.video_codec || "";
   } catch (e) { player.tracks = []; }
   if (player.job !== job) return;                 // se cerró o se abrió otro
   if (player.tracks.length) {
     const sel = $("#videoaudio");
     sel.innerHTML = player.tracks.map((t) => `<option value="${t.n}">${esc(playerTrackLabel(t))}</option>`).join("");
     $("#videoaudiobox").hidden = false;
-    playerSetTrack(player.tracks[0].n);            // la principal
+    player.n = player.tracks[0].n;
   }
+  if (esSafari && mkv) { playerCompat(); return; }
+  if (player.tracks.length) playerSetTrack(player.tracks[0].n);   // la principal
   if (!player.external) v.play().catch(() => {});
   else { player.restarting = false; v.play().catch(() => {}); }
 }
@@ -1458,6 +1517,7 @@ function closeVideo() {
   const v = $("#jobvideo");
   player.job = null;
   player.external = false;
+  player.compat = false;
   v.pause();
   v.removeAttribute("src");
   v.load();
@@ -1469,6 +1529,15 @@ function closeVideo() {
   const v = $("#jobvideo");
   const a = $("#jobaudio");
   $("#videoaudio").addEventListener("change", (e) => playerSetTrack(e.target.value));
+  v.addEventListener("error", () => {
+    if (!player.job) return;
+    const code = v.error && v.error.code;
+    if (!player.compat && (code === 3 || code === 4)) playerCompat();
+    else if (player.compat && player.vcodec === "av1") {
+      $("#videonote").textContent = L("Este navegador no puede reproducir AV1 en este equipo. Ábrelo en Chrome o Firefox.",
+                                      "This browser cannot play AV1 on this device. Open it in Chrome or Firefox.");
+    }
+  });
   v.addEventListener("play", () => {
     if (!player.external || player.restarting) return;
     if (!a.getAttribute("src")) playerStartAudio();
