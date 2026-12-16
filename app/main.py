@@ -314,6 +314,9 @@ def browse(
         for r in frows:
             d = dict(r)
             d["acodecs"] = json.loads(d.get("acodecs") or "[]")
+            # sin el detalle de pistas (fila de antes de la 1.5.3): la web lo
+            # pide al abrir el fichero en vez de enseñar «sin subtítulos»
+            d["tracks_ok"] = d.get("audios") is not None and d.get("subs") is not None
             d["audios"] = json.loads(d.get("audios") or "[]")
             d["subs"] = json.loads(d.get("subs") or "[]")
             d["vcodec"] = d.get("vcodec") or "desconocido"
@@ -635,6 +638,28 @@ class PresetOrder(BaseModel):
 def presets_order(body: PresetOrder):
     """Guarda el orden de la lista de perfiles elegido en la web."""
     return {"order": jobs.set_preset_order(body.order)}
+
+
+class FilePath(BaseModel):
+    path: str
+
+
+@app.post("/api/files/tracks")
+def file_tracks(body: FilePath):
+    """Vuelve a leer las pistas de un fichero de la biblioteca y actualiza la caché."""
+    full = jobs.library_path(body.path)
+    if not full:
+        raise HTTPException(400, jobs._T("ruta fuera de la biblioteca", "path outside the library"))
+    row = scanner.probe_one(full)
+    if not row:
+        raise HTTPException(404, jobs._T("no encuentro ese fichero", "file not found"))
+    if not row.get("probe_ok"):
+        raise HTTPException(409, row.get("probe_error") or jobs._T("ffprobe no pudo leerlo",
+                                                                  "ffprobe could not read it"))
+    return {"audios": json.loads(row.get("audios") or "[]"),
+            "subs": json.loads(row.get("subs") or "[]"),
+            "acodecs": json.loads(row.get("acodecs") or "[]"),
+            "acount": row.get("acount") or 0}
 
 
 class PresetDelete(BaseModel):

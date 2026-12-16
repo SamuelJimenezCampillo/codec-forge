@@ -442,23 +442,7 @@ function renderRows(d, append) {
       if (prev && prev.classList.contains("detail")) { prev.remove(); return; }
       const f = state.data.files.find((x) => x.path === tr.dataset.idx);
       if (!f) return;
-      const extra = `codec: <code>${esc(f.vcodec_raw || "—")}</code>${f.vprofile ? " · perfil <code>" + esc(f.vprofile) + "</code>" : ""}` +
-        (f.pix_fmt ? ` · pix_fmt <code>${esc(f.pix_fmt)}</code>` : "") +
-        (f.fps ? ` · ${f.fps} fps` : "") +
-        (f.bitrate ? ` · ${Math.round(f.bitrate / 1000)} kb/s` : "") +
-        (f.duration ? ` · ${Math.floor(f.duration / 60)} min` : "") +
-        ` · audio x${f.acount}`;
-      const audio = (f.audios && f.audios.length)
-        ? libTracksHtml(f.audios, "audio")
-        : (f.acodecs.length ? f.acodecs.map(a => `<span class="tag">${esc(a)}</span>`).join(" ") : "—");
-      const subs = libTracksHtml(f.subs, "sub");
-      tr.insertAdjacentHTML("afterend",
-        `<tr class="detail"><td colspan="9">
-          <div><code>${esc(f.rel)}</code></div>
-          <div style="margin-top:4px">${extra}</div>
-          <div style="margin-top:5px"><span class="dim">${L("Audio", "Audio")}:</span> ${audio}</div>
-          <div style="margin-top:3px"><span class="dim">${L("Subtítulos", "Subtitles")}:</span> ${subs}</div>
-        </td></tr>`);
+      libDetail(tr, f);
     });
   });
 
@@ -467,6 +451,48 @@ function renderRows(d, append) {
   $("#more").hidden = shown >= d.total;
   syncSelectAll();
   renderSelbar();      // al cambiar de carpeta o filtro, lo marcado puede no estar ya a la vista
+}
+
+// Detalle desplegable de un fichero. Si la caché no tiene sus pistas (fila
+// escaneada antes de guardarlas), se leen ahora: si no, salía «—» en
+// subtítulos aunque el fichero los tuviera.
+function libDetail(tr, f) {
+  const extra = `codec: <code>${esc(f.vcodec_raw || "—")}</code>${f.vprofile ? " · perfil <code>" + esc(f.vprofile) + "</code>" : ""}` +
+    (f.pix_fmt ? ` · pix_fmt <code>${esc(f.pix_fmt)}</code>` : "") +
+    (f.fps ? ` · ${f.fps} fps` : "") +
+    (f.bitrate ? ` · ${Math.round(f.bitrate / 1000)} kb/s` : "") +
+    (f.duration ? ` · ${Math.floor(f.duration / 60)} min` : "") +
+    ` · audio x${f.acount}`;
+  const audio = (f.audios && f.audios.length)
+    ? libTracksHtml(f.audios, "audio")
+    : (f.acodecs.length ? f.acodecs.map(a => `<span class="tag">${esc(a)}</span>`).join(" ") : "—");
+  const leyendo = f.tracks_ok === false
+    ? `<span class="dim">${L("leyendo pistas…", "reading tracks…")}</span>` : null;
+  const subs = leyendo || libTracksHtml(f.subs, "sub");
+  const old = tr.nextElementSibling;
+  if (old && old.classList.contains("detail")) old.remove();
+  tr.insertAdjacentHTML("afterend",
+    `<tr class="detail"><td colspan="9">
+      <div><code>${esc(f.rel)}</code></div>
+      <div style="margin-top:4px">${extra}</div>
+      <div style="margin-top:5px"><span class="dim">${L("Audio", "Audio")}:</span> ${leyendo || audio}</div>
+      <div style="margin-top:3px"><span class="dim">${L("Subtítulos", "Subtitles")}:</span> ${subs}</div>
+    </td></tr>`);
+  if (f.tracks_ok !== false || f._reading) return;
+  f._reading = true;
+  fetch("/api/files/tracks", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: f.path }),
+  }).then(async (r) => {
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) Object.assign(f, d, { tracks_ok: true });
+    else Object.assign(f, { tracks_ok: true });     // sin datos: se enseña lo que haya
+    if (!r.ok) toast(d.detail || L("No se pudieron leer las pistas", "Could not read the tracks"), "bad");
+  }).catch(() => { f.tracks_ok = true; }).finally(() => {
+    f._reading = false;
+    const det = tr.nextElementSibling;
+    if (tr.isConnected && det && det.classList.contains("detail")) libDetail(tr, f);
+  });
 }
 
 function renderFooter(d) {
