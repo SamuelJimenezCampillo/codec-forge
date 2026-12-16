@@ -82,6 +82,7 @@ const I18N = {
     "lib.test": "Probar conversión",
     "lib.test.title": "Convierte tres fragmentos de 20 s de distintas partes del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
     "tests.title": "Prueba de conversión",
+    "tests.clear": "Borrar todas las pruebas",
     "tests.subtitle": "Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
     "tests.empty": "No hay pruebas.",
     "tests.motion": "Escena muy movida (10 s)",
@@ -123,6 +124,7 @@ const I18N = {
     "lib.test": "Try conversion",
     "lib.test.title": "Converts three 20 s clips from different parts of the video and checks them like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
     "tests.title": "Conversion test",
+    "tests.clear": "Delete all tests",
     "tests.subtitle": "Converts three 20 s clips from different parts of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
     "tests.empty": "No tests yet.",
     "tests.motion": "High-motion scene (10 s)",
@@ -1408,16 +1410,67 @@ function playerStartAudio() {
   a.load();
 }
 
+// Safari no abre MKV: se ve con una copia MP4 que prepara el servidor (vídeo
+// tal cual, audio en AAC). Con ella el audio va dentro y se cambia de pista
+// con las pistas nativas del navegador (audioTracks).
+const esSafari = /Apple/.test(navigator.vendor || "") && !/CriOS|FxiOS|EdgiOS/.test(navigator.userAgent);
+
+function playerCompatTrack() {
+  const v = $("#jobvideo");
+  const at = v.audioTracks;
+  if (!at || !at.length) return;
+  for (let i = 0; i < at.length; i += 1) at[i].enabled = i === player.n - 1;
+}
+
+async function playerCompat() {
+  const v = $("#jobvideo");
+  const job = player.job;
+  if (!job || player.compat) return;
+  player.compat = true;
+  player.external = false;
+  playerStopAudio();
+  v.muted = false;
+  const nota = $("#videonote");
+  // AV1 en Safari solo con decodificador por hardware (M3/A17 Pro o posterior)
+  if (player.vcodec === "av1" && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"')) {
+    nota.textContent = L("Este navegador no puede reproducir AV1 (Safari solo lo hace en Mac con M3 o posterior y en iPhone 15 Pro o posterior). Ábrelo en Chrome o Firefox.",
+                         "This browser cannot play AV1 (Safari only does on Macs with M3 or later and iPhone 15 Pro or later). Open it in Chrome or Firefox.");
+    return;
+  }
+  let st;
+  try {
+    st = await (await fetch(`/api/jobs/${job.id}/compat`, { method: "POST" })).json();
+  } catch (e) { st = { state: "error", error: String(e) }; }
+  while (player.job === job && st.state === "running") {
+    nota.textContent = L(`Preparando el vídeo para este navegador… ${fmtNum(Number(st.pct || 0).toFixed(0))} % (solo la primera vez)`,
+                         `Preparing the video for this browser… ${Number(st.pct || 0).toFixed(0)}% (first time only)`);
+    await new Promise((ok) => setTimeout(ok, 1000));
+    try { st = await (await fetch(`/api/jobs/${job.id}/compat`)).json(); } catch (e) { /* se reintenta */ }
+  }
+  if (player.job !== job) return;
+  if (st.state !== "done") {
+    nota.textContent = L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
+                         `Could not prepare the video for this browser: ${st.error || "?"}`);
+    return;
+  }
+  nota.textContent = L("Copia en MP4 para este navegador: la imagen es idéntica a la del fichero final, pero el audio está convertido a AAC estéreo solo para la vista previa y no suena con la calidad final.",
+                       "MP4 copy for this browser: the picture is identical to the final file, but the audio is converted to stereo AAC just for the preview and does not sound like the final file.");
+  v.src = `/api/jobs/${job.id}/compat.mp4`;
+  v.addEventListener("loadedmetadata", playerCompatTrack, { once: true });
+  v.play().catch(() => {});
+}
+
 function playerSetTrack(n) {
   const v = $("#jobvideo");
   player.n = Number(n) || 1;
+  if (player.compat) { playerCompatTrack(); return; }
   const nativa = player.tracks.find((t) => t.browser);
   // la que sonaría sola (la primera que entiende el navegador): directa
   player.external = !nativa || nativa.n !== player.n;
   v.muted = player.external;
   $("#videonote").textContent = player.external
-    ? L("Audio pasado al vuelo a AAC estéreo para que el navegador lo pueda reproducir (el fichero no cambia).",
-        "Audio converted on the fly to stereo AAC so the browser can play it (the file is untouched).")
+    ? L("Audio convertido al vuelo a AAC estéreo solo para esta vista previa: no suena con la calidad del fichero final, que conserva su audio original.",
+        "Audio converted on the fly to stereo AAC just for this preview: it does not sound like the final file, which keeps its original audio.")
     : "";
   if (player.external) playerStartAudio();
   else playerStopAudio();
@@ -1430,24 +1483,32 @@ async function openVideo(job) {
   player.job = job;
   player.tracks = [];
   player.external = false;
+  player.compat = false;
+  player.vcodec = "";
   $("#videotitle").textContent = job.out_name ? job.out_name + jobOutExt(job) : (job.name || "");
   $("#videopath").textContent = job.out_path || "";
   $("#videonote").textContent = "";
   $("#videoaudiobox").hidden = true;
   v.muted = false;
-  v.src = `/api/jobs/${job.id}/video`;
+  // Safari no abre MKV: ni se intenta, va directo a la copia MP4
+  const mkv = /\.mkv$/i.test(job.out_path || "");
+  if (!(esSafari && mkv)) v.src = `/api/jobs/${job.id}/video`;
+  else v.removeAttribute("src");
   modal.hidden = false;
   try {
     const d = await (await fetch(`/api/jobs/${job.id}/audio-tracks`)).json();
     player.tracks = d.tracks || [];
+    player.vcodec = d.video_codec || "";
   } catch (e) { player.tracks = []; }
   if (player.job !== job) return;                 // se cerró o se abrió otro
   if (player.tracks.length) {
     const sel = $("#videoaudio");
     sel.innerHTML = player.tracks.map((t) => `<option value="${t.n}">${esc(playerTrackLabel(t))}</option>`).join("");
     $("#videoaudiobox").hidden = false;
-    playerSetTrack(player.tracks[0].n);            // la principal
+    player.n = player.tracks[0].n;
   }
+  if (esSafari && mkv) { playerCompat(); return; }
+  if (player.tracks.length) playerSetTrack(player.tracks[0].n);   // la principal
   if (!player.external) v.play().catch(() => {});
   else { player.restarting = false; v.play().catch(() => {}); }
 }
@@ -1458,6 +1519,7 @@ function closeVideo() {
   const v = $("#jobvideo");
   player.job = null;
   player.external = false;
+  player.compat = false;
   v.pause();
   v.removeAttribute("src");
   v.load();
@@ -1469,6 +1531,15 @@ function closeVideo() {
   const v = $("#jobvideo");
   const a = $("#jobaudio");
   $("#videoaudio").addEventListener("change", (e) => playerSetTrack(e.target.value));
+  v.addEventListener("error", () => {
+    if (!player.job) return;
+    const code = v.error && v.error.code;
+    if (!player.compat && (code === 3 || code === 4)) playerCompat();
+    else if (player.compat && player.vcodec === "av1") {
+      $("#videonote").textContent = L("Este navegador no puede reproducir AV1 en este equipo. Ábrelo en Chrome o Firefox.",
+                                      "This browser cannot play AV1 on this device. Open it in Chrome or Firefox.");
+    }
+  });
   v.addEventListener("play", () => {
     if (!player.external || player.restarting) return;
     if (!a.getAttribute("src")) playerStartAudio();
@@ -1748,6 +1819,7 @@ async function pollTests() {
     if (seq !== pollTests._seq) return;
     state.tests = d.tests || [];
     renderTests(state.tests);
+    $("#testsclear").hidden = !state.tests.some((t) => t.status !== "queued" && t.status !== "running");
     activo = state.tests.some((t) => t.status === "queued" || t.status === "running"
       || (t.motion && (t.motion.status === "queued" || t.motion.status === "running")));
   } catch (e) {
@@ -1757,6 +1829,27 @@ async function pollTests() {
   clearTimeout(pollTests._t);
   pollTests._t = setTimeout(pollTests, activo ? 1500 : 15000);
 }
+
+$("#testsclear").addEventListener("click", async () => {
+  const tests = state.tests || [];
+  const enMarcha = tests.filter((t) => t.status === "queued" || t.status === "running").length;
+  const n = tests.length - enMarcha;
+  if (!n) return;
+  if (!await askConfirm({
+    title: L("Borrar todas las pruebas", "Delete all tests"),
+    text: L(`Se BORRARÁN ${n} prueba${n === 1 ? "" : "s"} con sus vídeos de Convertidos/pruebas (no se puede deshacer).`,
+            `${n} test${n === 1 ? "" : "s"} and their videos in Convertidos/pruebas will be DELETED (cannot be undone).`)
+      + (enMarcha ? "\n\n" + L(`${enMarcha} en marcha no se tocan.`, `${enMarcha} running are left alone.`) : ""),
+    ok: L(`Borrar ${n}`, `Delete ${n}`), danger: true,
+  })) return;
+  const r = await fetch("/api/tests/clear", { method: "POST" });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(d.detail || L("No se pudieron borrar", "Could not delete them"), "bad"); return; }
+  const err = (d.errors || []).length;
+  toast(L(`${d.deleted} prueba${d.deleted === 1 ? "" : "s"} borrada${d.deleted === 1 ? "" : "s"}`, `${d.deleted} test${d.deleted === 1 ? "" : "s"} deleted`)
+    + (err ? L(` · ${err} con error: ${d.errors[0].error}`, ` · ${err} failed: ${d.errors[0].error}`) : ""), err ? "bad" : "ok", err ? 8000 : 4000);
+  pollTests();
+});
 
 $("#testconv").addEventListener("click", async () => {
   if (state.testBusy) return;

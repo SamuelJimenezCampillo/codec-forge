@@ -6085,6 +6085,33 @@ def list_tests(limit=50):
     return out
 
 
+def delete_all_tests():
+    """Borra todas las pruebas que no estén en marcha (las del afinado no son
+    de la pestaña Prueba y no se tocan). Devuelve {deleted, running, errors}."""
+    conn = db.connect()
+    try:
+        filas = [dict(r) for r in conn.execute(
+            "SELECT id, name, status FROM jobs WHERE kind = 'test'"
+            " AND COALESCE(tune_id, 0) = 0 AND COALESCE(parent_test, 0) = 0").fetchall()]
+    finally:
+        conn.close()
+    borradas, en_marcha, errores = 0, 0, []
+    for f in filas:
+        if f["status"] in ("queued", "running"):
+            en_marcha += 1
+            continue
+        ok, _rutas, err = delete_test(f["id"])
+        if ok:
+            borradas += 1
+        elif err:
+            # una hija en marcha cuenta como prueba en marcha, no como error
+            if "en marcha" in err or "still running" in err:
+                en_marcha += 1
+            else:
+                errores.append({"id": f["id"], "name": f["name"], "error": err})
+    return {"deleted": borradas, "running": en_marcha, "errors": errores}
+
+
 def delete_test(job_id):
     """Borra una prueba terminada: su vídeo, el trozo y la fila.
 
@@ -7998,6 +8025,175 @@ def video_audio_tracks(job):
             for t in pistas]
 
 
+def video_codec(path):
+    """Códec de la primera pista de vídeo (av1, hevc, h264…) o "" si no se sabe."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=codec_name", "-of", "csv=p=0", path],
+                           capture_output=True, text=True, timeout=30)
+        return (r.stdout or "").strip().splitlines()[0].lower() if r.stdout.strip() else ""
+    except (OSError, subprocess.TimeoutExpired, IndexError):
+        return ""
+
+
+# ------------------------------------------------ copia MP4 para Safari
+# Safari no abre MKV. Para verlo ahí, el servidor hace una vez una copia en
+# MP4 con el vídeo tal cual (sin recodificar: es casi solo leer y escribir) y
+# todas las pistas de audio en AAC estéreo, y la sirve con Range. Se guardan
+# solo las últimas PREVIEW_KEEP; se rehace si el fichero cambia.
+PREVIEW_DIR = os.environ.get("PREVIEW_DIR") or os.path.join(
+    os.path.dirname(db.DB_PATH) or "/data", "preview")
+PREVIEW_KEEP = 3
+PREVIEW_TTL = 12 * 3600          # segundos: después se borra aunque no haya más
+_compat = {}
+_compat_lock = threading.Lock()
+
+
+def compat_file(job):
+    """Ruta de la copia MP4 de un trabajo (exista o no), o None si no hay vídeo."""
+    src = playable_file(job)
+    if not src:
+        return None, None
+    try:
+        st = os.stat(src)
+    except OSError:
+        return None, None
+    return src, os.path.join(PREVIEW_DIR, f"{int(job['id'])}-{int(st.st_mtime)}-{st.st_size}.mp4")
+
+
+def compat_cmd(src, dst, vcodec=""):
+    """ffmpeg para la copia MP4: vídeo copiado, audio en AAC estéreo, progreso por stdout."""
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", src,
+           "-map", "0:v:0", "-map", "0:a?", "-c:v", "copy"]
+    if vcodec in ("hevc", "h265"):
+        cmd += ["-tag:v", "hvc1"]          # Safari solo acepta HEVC en MP4 con esta etiqueta
+    cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-sn", "-dn", "-map_chapters", "-1",
+            "-progress", "pipe:1", "-nostats", "-f", "mp4", dst]
+    return cmd
+
+
+def compat_status(job):
+    """{"state": none|running|done|error, "pct", "error"} de la copia MP4."""
+    src, dst = compat_file(job)
+    if not dst:
+        return {"state": "error", "pct": 0, "error": _T("el vídeo convertido ya no está",
+                                                        "the converted video is gone")}
+    if os.path.exists(dst):
+        return {"state": "done", "pct": 100, "error": None}
+    with _compat_lock:
+        st = dict(_compat.get(dst) or {})
+    if not st:
+        return {"state": "none", "pct": 0, "error": None}
+    return {"state": st["state"], "pct": st.get("pct", 0), "error": st.get("error")}
+
+
+def compat_start(job):
+    """Empieza (si hace falta) la copia MP4 y devuelve su estado."""
+    _compat_cleanup()
+    src, dst = compat_file(job)
+    if not dst:
+        return compat_status(job)
+    if os.path.exists(dst):
+        os.utime(dst)                    # recién vista: no caduca mientras se usa
+        return compat_status(job)
+    with _compat_lock:
+        cur = _compat.get(dst)
+        if cur and cur["state"] == "running":
+            return compat_status(job)
+        _compat[dst] = {"state": "running", "pct": 0, "error": None}
+    dur = float(job.get("duration") or 0) or None
+    threading.Thread(target=_compat_run, args=(src, dst, dur), daemon=True,
+                     name="compat-mp4").start()
+    return compat_status(job)
+
+
+def _compat_set(dst, **kw):
+    with _compat_lock:
+        _compat.setdefault(dst, {}).update(kw)
+
+
+def _compat_run(src, dst, dur):
+    tmp = dst + ".part"
+    try:
+        os.makedirs(PREVIEW_DIR, exist_ok=True)
+        if not dur:
+            try:
+                r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                    "-of", "csv=p=0", src], capture_output=True, text=True, timeout=60)
+                dur = float((r.stdout or "0").strip() or 0) or None
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                dur = None
+        proc = subprocess.Popen(compat_cmd(src, tmp, video_codec(src)),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for linea in proc.stdout:
+            if linea.startswith("out_time_us=") and dur:
+                try:
+                    hecho = int(linea.split("=", 1)[1]) / 1e6
+                except ValueError:
+                    continue
+                _compat_set(dst, pct=round(max(0.0, min(99.0, hecho * 100 / dur)), 1))
+        err = proc.stderr.read()
+        rc = proc.wait()
+        if rc != 0 or not os.path.exists(tmp):
+            raise RuntimeError((err or f"ffmpeg rc={rc}").strip().splitlines()[-1][:200]
+                               if (err or "").strip() else f"ffmpeg rc={rc}")
+        os.replace(tmp, dst)
+        _compat_set(dst, state="done", pct=100)
+        _compat_cleanup()
+    except Exception as e:  # noqa: BLE001
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        _compat_set(dst, state="error", error=str(e)[:200])
+
+
+def _compat_cleanup(startup=False):
+    """Borra copias de más de PREVIEW_TTL, deja como mucho PREVIEW_KEEP y, al
+    arrancar, los «.part» de una preparación que se cortó a medias."""
+    try:
+        nombres = os.listdir(PREVIEW_DIR)
+    except OSError:
+        return
+    ahora = time.time()
+    with _compat_lock:
+        en_marcha = {d + ".part" for d, st in _compat.items() if st.get("state") == "running"}
+    for f in nombres:
+        ruta = os.path.join(PREVIEW_DIR, f)
+        if f.endswith(".part") and (startup or ruta not in en_marcha):
+            _rm_quiet(ruta)
+    vivos = []
+    for f in nombres:
+        ruta = os.path.join(PREVIEW_DIR, f)
+        if not f.endswith(".mp4") or not os.path.exists(ruta):
+            continue
+        if ahora - os.path.getmtime(ruta) > PREVIEW_TTL:
+            _rm_quiet(ruta)
+        else:
+            vivos.append(ruta)
+    for f in sorted(vivos, key=os.path.getmtime, reverse=True)[PREVIEW_KEEP:]:
+        _rm_quiet(f)
+
+
+def compat_forget(job_id):
+    """Borra las copias de un trabajo (se quitó, se borró o se sustituyó)."""
+    try:
+        nombres = os.listdir(PREVIEW_DIR)
+    except OSError:
+        return
+    pref = f"{int(job_id)}-"
+    for f in nombres:
+        if f.startswith(pref) and f.endswith(".mp4"):
+            _rm_quiet(os.path.join(PREVIEW_DIR, f))
+
+
+def _rm_quiet(ruta):
+    try:
+        os.unlink(ruta)
+    except OSError:
+        pass
+
+
 def audio_preview_cmd(path, n, start=0.0):
     """ffmpeg que saca la pista de audio n (1-based) desde `start` en AAC estéreo."""
     return ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{max(0.0, float(start)):.3f}",
@@ -8092,6 +8288,7 @@ def delete(job_id, keep_output=False):
                     return False, f, f"{os.path.basename(clip)}: {e.strerror or e}"
         conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
         conn.commit()
+        compat_forget(job_id)
         return True, f, None
     finally:
         conn.close()
@@ -8125,6 +8322,7 @@ def delete_many(ids, keep_output=False):
                                         "error": f"{os.path.basename(clip)}: {e.strerror or e}"})
                         continue
             conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
+            compat_forget(jid)
             deleted.append(jid)
             if f:
                 files.append(f)
@@ -9075,6 +9273,7 @@ def _replace_one(item, notify_item=True):
         return False, err
 
     conn = db.connect()
+    compat_forget(job["id"])
     _update(conn, job["id"], replaced=1, replaced_at=time.time(),
             backup_path=backup or None,     # dónde quedó la copia (para deshacer)
             message=("original sustituido (copia en " + ORIGINALS_NAME + ")") if backup
@@ -9171,6 +9370,7 @@ def undo_replace(job_id):
     except Exception as e:  # noqa: BLE001
         conn.close()
         return False, f"{type(e).__name__}: {e}"
+    compat_forget(job_id)
     _update(conn, job_id, replaced=0, replaced_at=None, backup_path=None,
             message="sustitución deshecha")
     _media_refresh_async([rel] + ([os.path.relpath(cur, LIBRARY_RW)] if cur != src_rw else []))

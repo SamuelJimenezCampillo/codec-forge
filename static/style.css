@@ -1013,3 +1013,12 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 .view-in-l{animation:view-in-l .22s var(--ease) both}
 @keyframes view-in-r{from{opacity:0;left:14px}to{opacity:1;left:0}}
 @keyframes view-in-l{from{opacity:0;left:-14px}to{opacity:1;left:0}}
+
+/* Prueba: «Borrar todas las pruebas» a la derecha del título, como «Pausar cola» */
+#view-tests .queuehead{flex-wrap:nowrap;align-items:flex-start}
+#view-tests .queuehead > div{flex:1 1 auto;min-width:0}
+#testsclear{flex:none;margin-top:2px;padding:7px 14px;font-size:12.5px;font-weight:600;
+  color:color-mix(in srgb,var(--other) 85%,var(--txt));background:color-mix(in srgb,var(--other) 12%,transparent);
+  border:1px solid color-mix(in srgb,var(--other) 40%,transparent)}
+#testsclear:hover{background:color-mix(in srgb,var(--other) 22%,transparent);border-color:var(--other)}
+@media (max-width:700px){#view-tests .queuehead{flex-wrap:wrap}}
