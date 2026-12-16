@@ -595,3 +595,34 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 .qbadge.ok{color:#22c55e;background:rgba(34,197,94,.12);border-color:rgba(34,197,94,.45)}
 .qbadge.mid{color:#f59e0b;background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.45)}
 .qbadge.bad{color:#ef4444;background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.45)}
+
+/* ---------- selector de pistas al convertir ---------- */
+.tracksbox{width:min(980px,100%)}
+.tracksbody{overflow:auto;display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line);padding-top:10px}
+.tracksfoot{justify-content:flex-end}
+.tracksfoot #tracksnote{margin-right:auto}
+.tgroup{border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+.tgroup > summary{cursor:pointer;list-style:none;display:flex;flex-direction:column;gap:2px}
+.tgroup > summary::-webkit-details-marker{display:none}
+.tgroup > summary .tgname{font-weight:600}
+.tgroup > summary .tgname::before{content:"▸ ";color:var(--dim)}
+.tgroup[open] > summary .tgname::before{content:"▾ "}
+.tgroup .tgsum{font-size:12px;color:var(--dim)}
+.tgroup .tgsum b{color:var(--txt);font-weight:600}
+.tgroup.manual{border-color:var(--accent)}
+.tsec{margin-top:10px}
+.tsec h4{margin:0 0 4px;font-size:12px;color:var(--accent);display:flex;gap:10px;align-items:center}
+.trow{display:grid;grid-template-columns:22px minmax(180px,1.4fr) 2fr;gap:8px;align-items:center;
+  padding:5px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
+.trow.off .tsrc{opacity:.55}
+.trow .tsrc small{display:block;color:var(--dim)}
+.trow .tsrc .ttitle{font-style:italic}
+.touts{display:flex;flex-direction:column;gap:4px}
+.tout{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.tout select,.tout input{font-size:12px;padding:2px 4px}
+.tout .tmain{cursor:pointer;color:var(--dim);font-size:15px;line-height:1;background:none;border:0;padding:0 2px}
+.tout .tmain.on{color:#f5b301}
+.tout .tdel{background:none;border:0;color:var(--dim);cursor:pointer}
+.tadd{background:none;border:0;color:var(--accent);cursor:pointer;font-size:12px;padding:0;align-self:flex-start}
+.twarn{color:#f59e0b;font-size:12px;margin-top:6px}
+.tagsel{color:var(--accent);border:1px solid var(--accent);border-radius:6px;padding:0 6px;font-size:11px;margin-left:6px}

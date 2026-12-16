@@ -731,6 +731,7 @@ async function tracksPreviewRun(paths) {
       if (d.machine_problem) return d;   // la máquina no puede con el perfil: ni seguir
       res.items.push(...(d.items || []));
       res.unchecked += d.unchecked || 0;
+      if (d.track_options) res.track_options = d.track_options;
     } catch (e) {
       if (i === 0) return null;          // sin comprobación: se encola como antes
       res.unchecked += paths.length - i;
@@ -740,87 +741,362 @@ async function tracksPreviewRun(paths) {
   return res;
 }
 
-function previewGroups(items) {
-  const map = new Map();
-  items.forEach((i) => {
-    const k = i.key || JSON.stringify([i.audio_out, i.subs_out, i.warnings]);
-    if (!map.has(k)) map.set(k, { sample: i, names: [] });
-    map.get(k).names.push(i.name);
-  });
-  const sinAudio = (g) => g.sample.audio_in > 0 && !(g.sample.audio_out || []).length;
-  const aviso = (g) => (g.sample.warnings || []).length > 0;
-  // primero lo grave (sin audio), luego lo que más ficheros tiene
-  return [...map.values()].sort((x, y) =>
-    (sinAudio(y) - sinAudio(x)) || (y.names.length - x.names.length))
-    .map((g) => ({ ...g, noAudio: sinAudio(g), warn: aviso(g) }));
+/* ---------------- selector de pistas ---------------- */
+// Antes de encolar (y en los trabajos en cola) se eligen las pistas de cada
+// fichero y cómo sale cada audio, como en la pestaña de audio de HandBrake.
+// Lo marcado de partida es lo que haría el perfil; si no se toca nada, manda
+// el perfil (no se guarda selección). Ficheros con las mismas pistas van en
+// un mismo grupo y se deciden juntos.
+const COPYABLE = { aac: "aac", ac3: "ac3", eac3: "eac3", dts: "dts", truehd: "truehd",
+                   mp3: "mp3", mp2: "mp2", flac: "flac", opus: "opus" };
+const ENC_NAME = { opus: "Opus", av_aac: "AAC", eac3: "E-AC3", ac3: "AC3", flac24: "FLAC",
+                   mp3: "MP3", vorbis: "Vorbis" };
+const MIX_CH = { mono: 1, stereo: 2, dpl2: 2, "5point1": 6, "6point1": 7, "7point1": 8 };
+const ENC_MAX_CH = { ac3: 6, av_aac: 6, mp3: 2 };
+const BR_STEPS = [64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 1024, 1536];
+
+function mixName(m) {
+  return { mono: "mono", stereo: L("estéreo", "stereo"), dpl2: "Dolby PL II", "5point1": "5.1",
+           "6point1": "6.1", "7point1": "7.1" }[m] || m;
 }
 
-function tracksPreviewText(pv, total) {
-  const how = (h) => h === "quemado" ? L("quemado", "burned in")
-    : h.startsWith("copia ") ? L(h, h.replace("copia", "copy")) : h;
-  // sin el códec de entrada: los del grupo pueden traer otro y salir igual
-  const pista = (t) => `${t.lang}${t.channels && t.channels !== 2 ? ` ${t.channels}ch` : ""} → ${how(t.how)}`;
-  const nf = (n) => L(`${n} fichero${n === 1 ? "" : "s"}`, `${n} file${n === 1 ? "" : "s"}`);
-  const ejemplos = (names, max = 3) => {
-    const v = names.slice(0, max).join(", ");
-    return names.length > max ? v + L(` y ${names.length - max} más`, ` and ${names.length - max} more`) : v;
-  };
-  const describe = (g) => {
-    const i = g.sample, a = i.audio_out || [], sb = i.subs_out || [];
-    const l = [];
-    l.push(`   ${L("Audio", "Audio")}: ${a.length ? a.map(pista).join(", ") : L("NINGUNO", "NONE")}`);
-    l.push(`   ${L("Subtítulos", "Subtitles")}: ${sb.length
-      ? sb.map((t) => t.how === "quemado" ? `${t.lang} (${how(t.how)})` : t.lang).join(", ")
-      : L("ninguno", "none")}`);
-    (i.warnings || []).forEach((w) => l.push(`   ⚠ ${w}`));
-    return l;
-  };
+function copyTarget(t) {
+  if (t.codec === "dts" && /HD|MA|X/i.test(t.profile || "")) return "dtshd";
+  return COPYABLE[t.codec] || null;
+}
 
-  const items = pv.items || [];
-  const groups = previewGroups(items);
-  const partes = [];
-  const sinAudio = groups.filter((g) => g.noAudio).reduce((n, g) => n + g.names.length, 0);
-  if (sinAudio) {
-    partes.push(L(`⚠ ATENCIÓN: ${sinAudio === 1 ? "1 fichero se quedará" : `${sinAudio} ficheros se quedarán`} SIN AUDIO con este perfil.`,
-                  `⚠ WARNING: ${sinAudio === 1 ? "1 file will have" : `${sinAudio} files will have`} NO AUDIO with this profile.`));
-  }
+function codecName(t) {
+  const c = copyTarget(t);
+  return c === "dtshd" ? "DTS-HD" : String(t.codec || "?").toUpperCase();
+}
 
-  if (groups.length === 1) {
-    const g = groups[0];
-    partes.push((items.length === 1
-      ? L(`Salida prevista (${g.names[0]}):`, `Expected output (${g.names[0]}):`)
-      : L(`Los ${items.length} ficheros salen igual:`, `All ${items.length} files come out the same:`))
-      + "\n" + describe(g).join("\n"));
-  } else {
-    // «lo general»: el grupo más numeroso sin avisos; los demás, como distintos
-    const general = groups.filter((g) => !g.warn).sort((x, y) => y.names.length - x.names.length)[0];
-    if (general) {
-      partes.push(L(`Lo general — ${nf(general.names.length)} de ${items.length}:`,
-                    `Most files — ${nf(general.names.length)} of ${items.length}:`)
-        + "\n" + describe(general).join("\n"));
+function canCopy(t, opts) {
+  const c = copyTarget(t);
+  return !!c && !(opts.no_copy_mp4 || []).includes(c);
+}
+
+function isCommentary(t) {
+  return !!t.comment || /coment|commentar|kommentar/i.test(t.title || "");
+}
+
+function defaultMix(enc, ch) {
+  const c = Math.min(Number(ch) || 2, ENC_MAX_CH[enc] || 8);
+  return c >= 8 ? "7point1" : c >= 6 ? "5point1" : c === 1 ? "mono" : "stereo";
+}
+
+function defaultBr(opts, enc, mix) {
+  return ((opts.bitrates || {})[enc] || {})[mix] || null;
+}
+
+function mixChoices(enc, srcCh) {
+  const tope = Math.min(Math.max(2, Number(srcCh) || 2), ENC_MAX_CH[enc] || 8);
+  return Object.keys(MIX_CH).filter((m) => MIX_CH[m] <= tope);
+}
+
+// lo que haría el perfil, en formato selección
+function selFromPlan(item, opts) {
+  const audio = (item.audio_out || []).filter((a) => a.n).map((a, i) => {
+    const t = (item.audio_src || [])[a.n - 1] || {};
+    const enc = a.enc === "copy" ? "copy" : ((opts.encoders || []).includes(a.enc) ? a.enc : "av_aac");
+    const mix = enc === "copy" ? "none" : (MIX_CH[a.mix] ? a.mix : defaultMix(enc, t.channels));
+    const br = enc === "copy" || enc === "flac24" ? null : (a.br || defaultBr(opts, enc, mix));
+    return { n: a.n, enc, mix, br, main: i === 0 };
+  });
+  const subs = (item.subs_out || []).filter((x) => x.n)
+    .map((x) => ({ n: x.n, burn: x.how === "quemado", forced: false, default: false }));
+  return { audio, subs };
+}
+
+// una selección guardada (la del servidor) al formato del panel
+function selFromSaved(sel) {
+  return {
+    audio: (sel.audio || []).map((a, i) => ({ ...a, main: i === 0 })),
+    subs: (sel.subs || []).map((x) => ({ ...x })),
+  };
+}
+
+// lo que se manda: la principal primero, sin campos del panel
+function selFinal(sel) {
+  const a = sel.audio.slice();
+  const i = a.findIndex((x) => x.main);
+  if (i > 0) a.unshift(a.splice(i, 1)[0]);
+  return {
+    audio: a.map(({ n, enc, br, mix }) => ({ n, enc, br: br || null, mix })),
+    subs: sel.subs.slice().sort((x, y) => x.n - y.n)
+      .map(({ n, burn, forced, default: d }) => ({ n, burn: !!burn, forced: !!forced, default: !!d })),
+  };
+}
+
+function selSame(x, y) {
+  return JSON.stringify(selFinal(x)) === JSON.stringify(selFinal(y));
+}
+
+function srcSignature(item) {
+  return JSON.stringify([
+    (item.audio_src || []).map((t) => [t.lang, t.codec, t.channels, t.profile || "", t.title || ""]),
+    (item.subs_src || []).map((t) => [t.lang, t.codec, !!t.forced, t.title || ""]),
+    item.key || ""]);
+}
+
+function selSummary(g) {
+  const src = g.sample.audio_src || [];
+  const ss = g.sample.subs_src || [];
+  const a = selFinal(g.sel).audio.map((x, i) => {
+    const t = src[x.n - 1] || {};
+    const sale = x.enc === "copy" ? L("copia", "copy") : `${ENC_NAME[x.enc] || x.enc} ${mixName(x.mix)}${x.br ? " " + x.br : ""}`;
+    return `${i === 0 ? "★ " : ""}${esc(langName(t.lang))} ${esc(codecName(t))} → ${esc(sale)}`;
+  });
+  const s = selFinal(g.sel).subs.map((x) => {
+    const t = ss[x.n - 1] || {};
+    const extra = x.burn ? L(" (quemado)", " (burned)") : x.forced ? L(" (solo forzados)", " (forced only)") : "";
+    return esc(langName(t.lang) + extra);
+  });
+  return `${L("Audio", "Audio")}: <b>${a.join(", ") || L("NINGUNO", "NONE")}</b> · `
+    + `${L("Subtítulos", "Subtitles")}: <b>${s.join(", ") || L("ninguno", "none")}</b>`;
+}
+
+function trackGroupHtml(g, gi, opts) {
+  const it = g.sample;
+  const src = it.audio_src || [];
+  const ss = it.subs_src || [];
+  const manual = !selSame(g.sel, g.plan);
+  const nombres = g.names.slice(0, 3).join(", ") + (g.names.length > 3 ? L(` y ${g.names.length - 3} más`, ` and ${g.names.length - 3} more`) : "");
+  const cab = g.names.length > 1
+    ? L(`${g.names.length} ficheros con las mismas pistas`, `${g.names.length} files with the same tracks`) + ` <span class="dim small">(${esc(nombres)})</span>`
+    : esc(nombres);
+  const audioRows = src.map((t) => {
+    const outs = g.sel.audio.map((a, i) => ({ a, i })).filter((o) => o.a.n === t.n);
+    const on = outs.length > 0;
+    const info = [codecName(t), channelsName(t.channels), t.br ? `${t.br} kbps` : ""].filter(Boolean).join(" · ");
+    const outsHtml = outs.map(({ a, i }) => {
+      const encOpts = [canCopy(t, opts) ? `<option value="copy"${a.enc === "copy" ? " selected" : ""}>${L("Copiar", "Copy")} (${esc(codecName(t))})</option>` : ""]
+        .concat((opts.encoders || []).filter((e) => e !== "copy").map((e) =>
+          `<option value="${e}"${a.enc === e ? " selected" : ""}>${ENC_NAME[e] || e}</option>`)).join("");
+      const mixes = a.enc === "copy" ? "" : `<select data-tact="mix" data-g="${gi}" data-i="${i}" title="${esc(L("Canales de salida", "Output channels"))}">${
+        mixChoices(a.enc, t.channels).map((m) => `<option value="${m}"${a.mix === m ? " selected" : ""}>${mixName(m)}</option>`).join("")}</select>`;
+      const brs = (a.enc === "copy" || a.enc === "flac24") ? "" : `<select data-tact="br" data-g="${gi}" data-i="${i}" title="${esc(L("Bitrate", "Bitrate"))}">${
+        [...new Set(BR_STEPS.concat(a.br ? [a.br] : []))].sort((x, y) => x - y)
+          .map((b) => `<option value="${b}"${Number(a.br) === b ? " selected" : ""}>${b} kbps</option>`).join("")}</select>`;
+      return `<div class="tout">
+        <button class="tmain${a.main ? " on" : ""}" data-tact="main" data-g="${gi}" data-i="${i}" title="${esc(L("Pista principal: la que suena al reproducir", "Main track: the one that plays by default"))}">★</button>
+        <select data-tact="enc" data-g="${gi}" data-i="${i}">${encOpts}</select>${mixes}${brs}
+        ${outs.length > 1 ? `<button class="tdel" data-tact="del" data-g="${gi}" data-i="${i}" title="${esc(L("Quitar esta versión", "Remove this version"))}">✕</button>` : ""}
+      </div>`;
+    }).join("");
+    return `<div class="trow${on ? "" : " off"}">
+      <input type="checkbox" data-tact="asrc" data-g="${gi}" data-n="${t.n}"${on ? " checked" : ""}>
+      <div class="tsrc">#${t.n} · <b>${esc(langName(t.lang))}</b> · ${esc(info)}${t.default ? ` <small>${L("por defecto en el original", "default in the original")}</small>` : ""}
+        ${t.title ? `<small class="ttitle">«${esc(t.title)}»</small>` : ""}${isCommentary(t) ? `<small>💬 ${L("comentario", "commentary")}</small>` : ""}</div>
+      <div class="touts">${on ? outsHtml + `<button class="tadd" data-tact="add" data-g="${gi}" data-n="${t.n}">+ ${L("otra versión de esta pista", "another version of this track")}</button>` : `<span class="dim small">${L("no sale", "dropped")}</span>`}</div>
+    </div>`;
+  }).join("") || `<div class="dim small">${L("El fichero no tiene audio.", "The file has no audio.")}</div>`;
+  const imagenMp4 = (t) => (opts.format || "").endsWith("mp4") && (opts.bitmap_subs || []).includes(t.codec);
+  const subRows = ss.map((t) => {
+    const x = g.sel.subs.find((y) => y.n === t.n);
+    const modo = !x ? "" : x.burn ? "burn" : x.forced ? "forced" : "copy";
+    const soloQuemar = imagenMp4(t);
+    return `<div class="trow${x ? "" : " off"}">
+      <input type="checkbox" data-tact="ssrc" data-g="${gi}" data-n="${t.n}"${x ? " checked" : ""}>
+      <div class="tsrc">#${t.n} · <b>${esc(langName(t.lang))}</b> · ${esc(String(t.codec || "?").replace("hdmv_pgs_subtitle", "PGS").replace("subrip", "SRT").toUpperCase())}${t.forced ? ` · ${L("forzados", "forced")}` : ""}
+        ${t.title ? `<small class="ttitle">«${esc(t.title)}»</small>` : ""}</div>
+      <div class="touts">${x ? `<div class="tout">
+        <select data-tact="smode" data-g="${gi}" data-n="${t.n}">
+          ${soloQuemar ? "" : `<option value="copy"${modo === "copy" ? " selected" : ""}>${L("Copiar", "Copy")}</option>
+          <option value="forced"${modo === "forced" ? " selected" : ""}>${L("Solo los forzados", "Forced only")}</option>`}
+          <option value="burn"${modo === "burn" ? " selected" : ""}>${L("Quemar en la imagen", "Burn into the picture")}</option>
+        </select>
+        ${x.burn ? "" : `<label class="small"><input type="checkbox" data-tact="sdef" data-g="${gi}" data-n="${t.n}"${x.default ? " checked" : ""}> ${L("activados al reproducir", "on by default")}</label>`}
+      </div>` : `<span class="dim small">${soloQuemar ? L("MP4 no admite subtítulos de imagen: solo quemados", "MP4 cannot hold image subtitles: burn only") : L("no sale", "dropped")}</span>`}</div>
+    </div>`;
+  }).join("") || `<div class="dim small">${L("El fichero no tiene subtítulos.", "The file has no subtitles.")}</div>`;
+  const avisos = [];
+  if (src.length && !g.sel.audio.length) avisos.push(L("La salida NO tendrá audio.", "The output will have NO audio."));
+  if (!manual) (it.warnings || []).forEach((w) => avisos.push(w));
+  return `<details class="tgroup${manual ? " manual" : ""}" data-g="${gi}"${g.open ? " open" : ""}>
+    <summary><span class="tgname">${cab}${manual ? `<span class="tagsel">${L("elegido a mano", "picked by hand")}</span>` : ""}</span>
+      <span class="tgsum">${selSummary(g)}</span></summary>
+    <div class="tsec"><h4>${L("Audio", "Audio")}</h4>${audioRows}</div>
+    <div class="tsec"><h4>${L("Subtítulos", "Subtitles")}</h4>${subRows}</div>
+    ${avisos.map((w) => `<div class="twarn">⚠ ${esc(w)}</div>`).join("")}
+    ${manual ? `<div class="tsec"><button class="btn tiny ghost" data-tact="reset" data-g="${gi}">${L("Volver a lo del perfil", "Back to the profile's choice")}</button></div>` : ""}
+  </details>`;
+}
+
+const tracksUI = { groups: [], opts: {}, done: null, onOk: null };
+
+function renderTracksPanel() {
+  $("#tracksbody").innerHTML = tracksUI.groups.map((g, gi) => trackGroupHtml(g, gi, tracksUI.opts)).join("");
+}
+
+function tracksAction(el) {
+  const g = tracksUI.groups[Number(el.dataset.g)];
+  if (!g) return;
+  const opts = tracksUI.opts;
+  const src = g.sample.audio_src || [];
+  const act = el.dataset.tact;
+  const n = Number(el.dataset.n);
+  const i = Number(el.dataset.i);
+  const a = g.sel.audio[i];
+  const arreglaMain = () => {
+    if (g.sel.audio.length && !g.sel.audio.some((x) => x.main)) g.sel.audio[0].main = true;
+  };
+  const nueva = (t, preferCopy) => {
+    const enc = preferCopy && canCopy(t, opts) ? "copy"
+      : ((opts.encoders || []).includes("opus") ? "opus" : "av_aac");
+    const mix = enc === "copy" ? "none" : defaultMix(enc, t.channels);
+    return { n: t.n, enc, mix, br: enc === "copy" ? null : defaultBr(opts, enc, mix), main: false };
+  };
+  if (act === "asrc") {
+    if (el.checked) g.sel.audio.push(nueva(src[n - 1], true));
+    else g.sel.audio = g.sel.audio.filter((x) => x.n !== n);
+    arreglaMain();
+  } else if (act === "add") {
+    g.sel.audio.push({ ...nueva(src[n - 1], false), enc: "av_aac", mix: "stereo",
+                       br: defaultBr(opts, "av_aac", "stereo") });
+  } else if (act === "del" && a) {
+    g.sel.audio.splice(i, 1);
+    arreglaMain();
+  } else if (act === "main" && a) {
+    g.sel.audio.forEach((x) => { x.main = x === a; });
+  } else if (act === "enc" && a) {
+    const t = src[a.n - 1] || {};
+    a.enc = el.value;
+    if (a.enc === "copy") { a.mix = "none"; a.br = null; }
+    else {
+      if (!mixChoices(a.enc, t.channels).includes(a.mix)) a.mix = defaultMix(a.enc, t.channels);
+      a.br = a.enc === "flac24" ? null : defaultBr(opts, a.enc, a.mix);
     }
-    const resto = groups.filter((g) => g !== general);
-    const MAX = 6;
-    if (resto.length) partes.push(L("Salen distinto:", "Come out differently:"));
-    resto.slice(0, MAX).forEach((g) => {
-      partes.push([`▸ ${nf(g.names.length)}: ${ejemplos(g.names)}`, ...describe(g)].join("\n"));
-    });
-    if (resto.length > MAX) {
-      const quedan = resto.slice(MAX);
-      const n = quedan.reduce((acc, g) => acc + g.names.length, 0);
-      partes.push(L(`(y ${quedan.length} combinaciones más, ${nf(n)})`,
-                    `(and ${quedan.length} more combinations, ${nf(n)})`));
+  } else if (act === "mix" && a) {
+    a.mix = el.value;
+    a.br = a.enc === "flac24" ? null : defaultBr(opts, a.enc, a.mix);
+  } else if (act === "br" && a) {
+    a.br = Number(el.value) || null;
+  } else if (act === "ssrc") {
+    const t = (g.sample.subs_src || [])[n - 1] || {};
+    const imagenMp4 = (opts.format || "").endsWith("mp4") && (opts.bitmap_subs || []).includes(t.codec);
+    if (el.checked) {
+      const otraQuemada = g.sel.subs.some((x) => x.burn);
+      if (imagenMp4 && otraQuemada) { el.checked = false; toast(L("Solo se puede quemar una pista", "Only one track can be burned in"), "bad"); return; }
+      g.sel.subs.push({ n, burn: imagenMp4, forced: false, default: false });
+    } else g.sel.subs = g.sel.subs.filter((x) => x.n !== n);
+  } else if (act === "smode") {
+    const x = g.sel.subs.find((y) => y.n === n);
+    if (!x) return;
+    if (el.value === "burn") g.sel.subs.forEach((y) => { if (y !== x && y.burn) { y.burn = false; } });
+    x.burn = el.value === "burn";
+    x.forced = el.value === "forced";
+    if (x.burn) x.default = false;
+    // una pista de imagen en MP4 que deja de quemarse no cabe: fuera
+    g.sel.subs = g.sel.subs.filter((y) => !(y.burn === false && (opts.format || "").endsWith("mp4")
+      && (opts.bitmap_subs || []).includes(((g.sample.subs_src || [])[y.n - 1] || {}).codec)));
+  } else if (act === "sdef") {
+    g.sel.subs.forEach((y) => { y.default = y.n === n ? el.checked : false; });
+  } else if (act === "reset") {
+    g.sel = JSON.parse(JSON.stringify(g.plan));
+  } else return;
+  renderTracksPanel();
+}
+
+// Abre el panel. `groups`: [{names, sample, plan, sel, items}]. `onOk(groups)`
+// devuelve un error (texto) para seguir en el panel, o null para cerrarlo.
+function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk }) {
+  tracksUI.groups = groups;
+  tracksUI.opts = opts || {};
+  tracksUI.onOk = onOk;
+  if (groups.length === 1) groups[0].open = true;
+  $("#trackstitle").textContent = title;
+  $("#trackshelp").textContent = help || "";
+  $("#tracksnote").textContent = note || "";
+  $("#tracksok").textContent = okLabel;
+  $("#trackscancel").textContent = L("Cancelar", "Cancel");
+  renderTracksPanel();
+  $("#tracksmodal").hidden = false;
+  return new Promise((ok) => { tracksUI.done = ok; });
+}
+
+function closeTracksPanel(result) {
+  $("#tracksmodal").hidden = true;
+  const done = tracksUI.done;
+  tracksUI.done = null;
+  if (done) done(result);
+}
+
+$("#tracksbody").addEventListener("change", (e) => {
+  if (e.target.dataset && e.target.dataset.tact) tracksAction(e.target);
+});
+$("#tracksbody").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-tact]");
+  if (b) { e.preventDefault(); tracksAction(b); }
+});
+$("#tracksbody").addEventListener("toggle", (e) => {
+  const d = e.target.closest && e.target.closest("details.tgroup");
+  if (d) { const g = tracksUI.groups[Number(d.dataset.g)]; if (g) g.open = d.open; }
+}, true);
+$("#tracksclose").addEventListener("click", () => closeTracksPanel(false));
+$("#trackscancel").addEventListener("click", () => closeTracksPanel(false));
+$("#tracksok").addEventListener("click", async () => {
+  const b = $("#tracksok");
+  if (b.disabled) return;
+  b.disabled = true;
+  try {
+    const err = tracksUI.onOk ? await tracksUI.onOk(tracksUI.groups) : null;
+    if (err) { toast(err, "bad", 8000); return; }
+    closeTracksPanel(true);
+  } finally {
+    b.disabled = false;
+  }
+});
+
+// grupos del panel a partir de la comprobación de antes de encolar
+function tracksGroupsFromPreview(items, opts) {
+  const map = new Map();
+  items.forEach((it) => {
+    const k = srcSignature(it);
+    if (!map.has(k)) map.set(k, { names: [], paths: [], sample: it });
+    map.get(k).names.push(it.name);
+    map.get(k).paths.push(it.path);
+  });
+  return [...map.values()].map((g) => {
+    g.plan = selFromPlan(g.sample, opts);
+    g.sel = JSON.parse(JSON.stringify(g.plan));
+    // los comentarios del director, desmarcados de partida (si queda algo)
+    const src = g.sample.audio_src || [];
+    const sinCom = g.sel.audio.filter((a) => !isCommentary(src[a.n - 1] || {}));
+    if (sinCom.length && sinCom.length < g.sel.audio.length) {
+      g.sel.audio = sinCom;
+      if (!g.sel.audio.some((x) => x.main)) g.sel.audio[0].main = true;
     }
-  }
-  if (pv.unchecked) {
-    partes.push(L(`(${nf(pv.unchecked)} sin comprobar: falló la lectura)`,
-                  `(${nf(pv.unchecked)} not checked: reading failed)`));
-  }
-  const perfil = (state.presets.find((p) => p.full === state.preset) || {}).name || state.preset;
-  const maquina = state.worker === "local" ? localName("este servidor", "this server") : state.worker;
-  partes.push(L(`¿Encolar ${total} conversión${total === 1 ? "" : "es"} con el perfil «${perfil}» en ${maquina}?`,
-                `Queue ${total} job${total === 1 ? "" : "s"} with profile “${perfil}” on ${maquina}?`));
-  return partes.join("\n\n");
+    return g;
+  });
+}
+
+async function openJobTracks(id) {
+  const r = await fetch(`/api/jobs/${id}/tracks`);
+  const info = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(info.detail || L("No se pudieron leer las pistas", "Could not read the tracks"), "bad"); return; }
+  const job = state.jobs.find((x) => String(x.id) === String(id)) || {};
+  const opts = info.track_options || {};
+  const sample = { ...info.profile, name: job.name || "" };
+  const plan = selFromPlan(sample, opts);
+  const g = { names: [job.name || ""], paths: [job.path], sample, plan,
+              sel: info.sel ? selFromSaved(info.sel) : JSON.parse(JSON.stringify(plan)) };
+  await openTracksPanel({
+    title: L(`Pistas de «${job.name || ""}»`, `Tracks of “${job.name || ""}”`),
+    help: L("Lo marcado de partida es lo que haría el perfil. Se puede cambiar mientras el trabajo siga en cola.",
+            "What starts ticked is what the profile would do. You can change it while the job is still queued."),
+    okLabel: L("Guardar", "Save"),
+    groups: [g], opts,
+    onOk: async ([grupo]) => {
+      const sel = selSame(grupo.sel, grupo.plan) ? null : selFinal(grupo.sel);
+      const rr = await fetch(`/api/jobs/${id}/tracks`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sel }),
+      });
+      if (!rr.ok) { const d = await rr.json().catch(() => ({})); return d.detail || L("No se pudo guardar", "Could not save"); }
+      toast(sel ? L("Pistas guardadas", "Tracks saved") : L("Vuelve a las pistas del perfil", "Back to the profile's tracks"), "ok");
+      pollJobs();
+      return null;
+    },
+  });
 }
 
 $("#convert").addEventListener("click", async () => {
@@ -834,15 +1110,49 @@ $("#convert").addEventListener("click", async () => {
     const pv = await tracksPreview(paths);
     // la máquina elegida no tiene el codificador del perfil: ni se pregunta
     if (pv && pv.machine_problem) { toast(pv.machine_problem, "bad"); return; }
-    // si la comprobación falla (sin ffprobe, red…) se encola como antes
-    if (pv && (pv.items || []).length && !confirm(tracksPreviewText(pv, paths.length))) return;
-    const r = await fetch("/api/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
-    });
-    const d = await r.json();
-    if (!r.ok) { toast(d.detail || L("Error al encolar", "Could not enqueue"), "bad"); return; }
+    let d = null;
+    const encolar = async (tracks) => {
+      const r = await fetch("/api/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths, preset: state.preset, worker: state.worker, tracks }),
+      });
+      const res = await r.json().catch(() => ({}));
+      if (!r.ok) return res.detail || L("Error al encolar", "Could not enqueue");
+      d = res;
+      return null;
+    };
+    if (pv && (pv.items || []).length) {
+      // panel de pistas: lo del perfil marcado; lo que se cambie va con el trabajo
+      const opts = pv.track_options || {};
+      const grupos = tracksGroupsFromPreview(pv.items, opts);
+      const perfil = (state.presets.find((p) => p.full === state.preset) || {}).name || state.preset;
+      const maquina = state.worker === "local" ? localName("este servidor", "this server") : state.worker;
+      const total = paths.length;
+      const ok = await openTracksPanel({
+        title: L(`Convertir ${total} fichero${total === 1 ? "" : "s"} con «${perfil}» en ${maquina}`,
+                 `Convert ${total} file${total === 1 ? "" : "s"} with “${perfil}” on ${maquina}`),
+        help: L("Lo marcado es lo que haría el perfil (sin los comentarios del director). Abre un grupo para elegir pistas y cómo sale cada audio: solo se aplica a estas conversiones.",
+                "What is ticked is what the profile would do (minus director's commentary). Open a group to pick tracks and how each audio comes out: it only applies to these conversions."),
+        note: pv.unchecked ? L(`${pv.unchecked} sin comprobar: irán con el perfil`, `${pv.unchecked} not checked: they use the profile`) : "",
+        okLabel: L(`Encolar ${total}`, `Queue ${total}`),
+        groups: grupos, opts,
+        onOk: (gs) => {
+          const tracks = {};
+          gs.forEach((g) => {
+            if (selSame(g.sel, g.plan)) return;
+            const sel = selFinal(g.sel);
+            g.paths.forEach((p) => { tracks[p] = sel; });
+          });
+          return encolar(Object.keys(tracks).length ? tracks : null);
+        },
+      });
+      if (!ok) return;
+    } else {
+      // si la comprobación falla (sin ffprobe, red…) se encola como antes
+      const err = await encolar(null);
+      if (err) { toast(err, "bad"); return; }
+    }
     let msg = L(`${d.created} conversión(es) añadidas a la cola`, `${d.created} job(s) added to the queue`);
     const sk = d.skipped || [];
     const por = (motivo) => sk.filter((s) => s.reason === motivo).length;
@@ -1934,6 +2244,8 @@ function renderJobs() {
         ? `<button class="btn tiny ghost" data-act="pause" data-id="${j.id}">${L("Pausar", "Pause")}</button>`
         : "",
       JOB_CAN.retry(j) ? `<button class="btn tiny ghost" data-act="retry" data-id="${j.id}">${L("Reintentar", "Retry")}</button>` : "",
+      (j.status === "queued" && !["bench", "test"].includes(j.kind || ""))
+        ? `<button class="btn tiny ghost" data-act="tracks" data-id="${j.id}" title="${esc(L("Elegir pistas de audio y subtítulos y cómo sale cada una", "Choose audio and subtitle tracks and how each comes out"))}">🎚 ${L("Pistas", "Tracks")}</button>` : "",
       (j.status === "done" && j.verify_ok === 1)
         ? (j.replaced
           ? (j.has_backup !== false
@@ -1951,7 +2263,7 @@ function renderJobs() {
         <div class="jobname${canRenameJob(j) ? " renamable" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc(canRenameJob(j) ? j.name + "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : j.name)}">${esc(j.name)}</div>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
-      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : esc(localName("este servidor", "this server"))}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
+      <div class="jobmeta dim small">${esc(j.preset_full || j.preset || "")}${j.track_sel ? ` <span class="tagsel" title="${esc(L("Pistas elegidas a mano al encolar: mandan sobre el perfil", "Tracks picked by hand when queuing: they override the profile"))}">🎚 ${L("pistas a mano", "custom tracks")}</span>` : ""} · 🖥 ${j.worker && j.worker !== "local" ? esc(j.worker) : esc(localName("este servidor", "this server"))}${offWorkers.has(j.worker || "local") && (j.status === "running" || j.status === "queued") ? ` <b class="jfoff">${j.status === "queued" ? L("· sin conexión: no empezará hasta que vuelva", "· offline: won't start until it is back") : L("· sin conexión", "· offline")}</b>` : ""}${j.out_h && j.src_h && j.out_h < j.src_h ? ` <b class="jdown" data-tip="${esc(L(`El perfil reduce la resolución: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`, `The profile downscales: ${j.src_w}x${j.src_h} → ${j.out_w}x${j.out_h}`))}">↓ ${j.out_w}x${j.out_h}</b>` : ""} · ${fmtSize(j.size)} ${j.out_size ? "→ " + fmtSize(j.out_size) : ""}</div>
       <div class="bar"><div class="bar-fill" style="width:${barPct}%"></div></div>
       ${j.status === "queued" ? `<div class="qmove">
         <button class="btn tiny ghost" data-act="jup" data-id="${j.id}" title="${L("Subir en la cola", "Move up")}">↑</button>
@@ -2004,6 +2316,10 @@ function renderJobs() {
       if (act === "video") {
         const job = state.jobs.find((x) => String(x.id) === String(id));
         if (job) openVideo(job);
+        return;
+      }
+      if (act === "tracks") {
+        await openJobTracks(id);
         return;
       }
       if (act === "log") {
