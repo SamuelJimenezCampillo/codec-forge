@@ -43,7 +43,7 @@ FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
 # 7: pide una prueba extra si el servidor permite «pruebas mientras codifica»
 VERSION = "7"
 # versión propia del agente (independiente de la versión de la app; tags
-# worker-v1.5.3). VERSION es el nivel de protocolo, no la versión comercial.
+# worker-v1.5.4). VERSION es el nivel de protocolo, no la versión comercial.
 WORKER_VERSION = "1.5.4"
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
@@ -490,11 +490,13 @@ def run_job(job):
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     cmd = local_cmd(list(job.get("cmd") or []), local_file=job.get("_preset_file"))
-    mid = bool(job.get("ssim_midcheck"))
+    ya_reintentado = bool(job.get("_ssim_retried"))
+    mid = (bool(job.get("ssim_midcheck"))
+           and (job.get("kind") or "") not in ("test", "bench")
+           and not ya_reintentado)
     retry_enabled = bool(job.get("ssim_retry")) and mid
     retry_step = float(job.get("ssim_retry_step") or 5)
     complete_low = bool(job.get("ssim_complete"))
-    ya_reintentado = bool(job.get("_ssim_retried"))
     retry_requested = False
     tmp = src = None
     si = {}
@@ -519,7 +521,7 @@ def run_job(job):
                 cmd.extend(["--format", "av_mkv"])
         except (ValueError, IndexError):
             mid, tmp = False, None
-        if not (si.get("w") and si.get("h") and si.get("dur", 0) > 0):
+        if not (si.get("w") and si.get("h") and si.get("dur", 0) > 2):
             mid, tmp = False, None
         if mid:
             try:
@@ -554,7 +556,8 @@ def run_job(job):
     last_pct = 0.0
     paused = False
     pendientes = [25.0, 50.0] if mid else []
-    ssim_min = float(job.get("ssim_min") or 0.95)
+    ssim_min = float(job.get("ssim_min")
+                     if job.get("ssim_min") is not None else 0.95)
     ssim_skip_start = float(job.get("ssim_skip_start") if job.get("ssim_skip_start") is not None else 90)
     ssim_skip_end = float(job.get("ssim_skip_end") if job.get("ssim_skip_end") is not None else 90)
     mid_fail = ""

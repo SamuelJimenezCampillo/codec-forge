@@ -299,6 +299,53 @@ class TestReintentoRunJob(unittest.TestCase):
             self.assertFalse(os.path.exists(tmp_preset))
 
 
+class TestMidcheckExclusiones(unittest.TestCase):
+    """Ni pruebas ni el reintento pasan por el SSIM intermedio; el 0 es umbral."""
+
+    def _run(self, extra, val=0.5):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            entregas = []
+            job = {
+                "job_id": 998, "name": "x", "out_path": "/tmp/x.mkv",
+                "preset": "P", "path": "/media/x.mkv",
+                "cmd": ["HandBrakeCLI", "-i", "/media/x.mkv", "-o", "/tmp/x.mkv"],
+                "ssim_midcheck": True, "ssim_min": 0, "ssim_retry": True,
+                "ssim_skip_start": 0, "ssim_skip_end": 0,
+            }
+            job.update(extra)
+            with mock.patch.object(worker, "LOGS", d), \
+                 mock.patch.object(worker, "local_cmd", lambda cmd, local_file=None: list(cmd)), \
+                 mock.patch.object(worker, "check_cmd", lambda cmd: True), \
+                 mock.patch.object(worker, "check_out_path", lambda p: os.path.join(d, "out.mkv")), \
+                 mock.patch.object(worker, "_ssim_info", return_value={
+                     "w": 1920, "h": 1080, "dur": 3600.0, "diez": False}), \
+                 mock.patch.object(worker, "_midcheck_ssim", return_value=val) as mid, \
+                 mock.patch.object(worker, "_remux_mkv", return_value=True), \
+                 mock.patch.object(worker, "post", return_value={"cancel": False, "pause": False}), \
+                 mock.patch.object(worker, "deliver",
+                                   side_effect=lambda jid, rc, tail: entregas.append((jid, rc, tail))), \
+                 mock.patch.object(worker, "nice", return_value=[
+                     "sh", "-c", "i=0; while [ $i -lt 8 ]; do "
+                     "echo 'Encoding: task 1 of 1, 30.00 % fps'; sleep 0.5; "
+                     "i=$((i+1)); done; exit 0"]):
+                worker.run_job(job)
+            self.assertEqual(entregas[0][1], 0)
+            return mid
+
+    def test_trabajo_test_no_mide(self):
+        mid = self._run({"kind": "test"})
+        mid.assert_not_called()
+
+    def test_reintento_no_vuelve_a_medir(self):
+        mid = self._run({"_ssim_retried": True})
+        mid.assert_not_called()
+
+    def test_umbral_cero_no_convierte_en_cero_noventa_y_cinco(self):
+        mid = self._run({})
+        mid.assert_called()
+
+
 class TestVariasALaVez(unittest.TestCase):
     """Con más huecos, el agente pide trabajos hasta llenarlos, cada uno en su hilo."""
 

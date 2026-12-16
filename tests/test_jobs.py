@@ -35,6 +35,21 @@ class TestCola(Base):
             self.assertEqual(jobs.claim("local")["job_id"], b)
             self.assertIsNone(jobs.claim("local"))
 
+    def test_claim_excluye_pruebas_y_respeta_ssim_min_cero(self):
+        settings.update({"ssim_midcheck": True, "ssim_min": 0})
+        a = self.add_job("a.mkv", kind="test")
+        b = self.add_job("b.mkv")
+        with mock.patch.object(jobs, "_build_cmd",
+                               return_value=(["true"], "/tmp/salida.mkv", "")):
+            ra = jobs.claim("local")
+            rb = jobs.claim("local")
+        self.assertEqual(ra["job_id"], a)
+        self.assertFalse(ra["ssim_midcheck"])
+        self.assertEqual(ra["kind"], "test")
+        self.assertEqual(rb["job_id"], b)
+        self.assertTrue(rb["ssim_midcheck"])
+        self.assertEqual(rb["ssim_min"], 0.0)
+
     def test_mover_en_la_cola(self):
         a = self.add_job("a.mkv")
         b = self.add_job("b.mkv")

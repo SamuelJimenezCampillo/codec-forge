@@ -8800,15 +8800,18 @@ def claim(worker_name, extra=False):
                 return None
         if (job.get("kind") or "") == "test":
             _pause_for_test(worker_name)        # si toca, pausa los encodes en marcha
-        mid = bool(cfg.get("ssim_midcheck"))
+        mid = (bool(cfg.get("ssim_midcheck"))
+               and (job.get("kind") or "") not in ("test", "bench"))
         return {"job_id": job["id"], "name": job["name"], "cmd": cmd,
                 "out_path": out_path, "note": note or "", "preset": job["preset"],
+                "kind": job.get("kind"),
                 "path": job.get("path"), "ssim_midcheck": mid,
                 "ssim_retry": bool(mid and cfg.get("ssim_retry")),
                 "ssim_retry_step": int(cfg.get("ssim_retry_step")
                                         if cfg.get("ssim_retry_step") is not None else 5),
                 "ssim_complete": bool(mid and cfg.get("ssim_complete")),
-                "ssim_min": float(cfg.get("ssim_min") or 0.95),
+                "ssim_min": float(cfg.get("ssim_min")
+                                  if cfg.get("ssim_min") is not None else 0.95),
                 "ssim_skip_start": int(cfg.get("ssim_skip_start") if cfg.get("ssim_skip_start") is not None else 90),
                 "ssim_skip_end": int(cfg.get("ssim_skip_end") if cfg.get("ssim_skip_end") is not None else 90)}
     finally:
