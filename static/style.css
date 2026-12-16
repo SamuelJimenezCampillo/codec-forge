@@ -998,3 +998,18 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
   .setlinks{flex-direction:row;flex-wrap:wrap}
   .setlinks a{border-left:0}
 }
+
+/* ---------- cambio de pestaña ---------- */
+.top .tabs{position:relative}
+.top .tabs .tab{position:relative;z-index:1}
+.top .tabs.has-ind .tab.on{background:transparent;box-shadow:none}
+.tabind{position:absolute;top:3px;bottom:3px;left:0;width:0;border-radius:8px;background:var(--panel);
+  box-shadow:var(--shadow-sm);pointer-events:none;
+  transition:transform .32s var(--ease),width .32s var(--ease),opacity .2s}
+/* con «left» y no «transform»: un transform haría que lo fijo de la vista
+   (Guardar de Ajustes, barra de selección) se moviera con ella */
+.view-in-r,.view-in-l{position:relative}
+.view-in-r{animation:view-in-r .22s var(--ease) both}
+.view-in-l{animation:view-in-l .22s var(--ease) both}
+@keyframes view-in-r{from{opacity:0;left:14px}to{opacity:1;left:0}}
+@keyframes view-in-l{from{opacity:0;left:-14px}to{opacity:1;left:0}}

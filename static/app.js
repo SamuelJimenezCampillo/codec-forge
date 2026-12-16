@@ -3290,7 +3290,48 @@ async function watchSsim(id) {
 }
 
 /* ---------------- vistas ---------------- */
+// orden de las pestañas: la vista nueva entra desde el lado hacia el que se va
+const VIEW_ORDER = ["lib", "pending", "queue", "tests", "presets", "settings"];
+
+function animateView(prev, v) {
+  if (!prev || prev === v) return;
+  const el = $("#view-" + v);
+  if (!el) return;
+  const cls = VIEW_ORDER.indexOf(v) > VIEW_ORDER.indexOf(prev) ? "view-in-r" : "view-in-l";
+  el.classList.remove("view-in-r", "view-in-l");
+  void el.offsetWidth;                       // reinicia la animación
+  el.classList.add(cls);
+  el.addEventListener("animationend", () => el.classList.remove(cls), { once: true });
+}
+
+// fondo de la pestaña activa que se desliza de una a otra
+function moveTabIndicator(instant) {
+  const nav = $(".top .tabs");
+  if (!nav) return;
+  let ind = nav.querySelector(".tabind");
+  if (!ind) {
+    ind = document.createElement("span");
+    ind.className = "tabind";
+    nav.prepend(ind);
+    nav.classList.add("has-ind");
+    instant = true;
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(() => moveTabIndicator(true));
+      nav.querySelectorAll(".tab").forEach((t) => ro.observe(t));
+    }
+    window.addEventListener("resize", () => moveTabIndicator(true));
+  }
+  const on = nav.querySelector(".tab.on");
+  if (!on) { ind.style.opacity = "0"; return; }
+  if (instant) ind.style.transition = "none";
+  ind.style.opacity = "1";
+  ind.style.width = on.offsetWidth + "px";
+  ind.style.transform = `translateX(${on.offsetLeft}px)`;
+  if (instant) { void ind.offsetWidth; ind.style.transition = ""; }
+}
+
 function setView(v) {
+  const prevView = state.view;
   state.view = v;
   $("#view-lib").hidden = v !== "lib";
   $("#view-queue").hidden = v !== "queue";
@@ -3304,6 +3345,8 @@ function setView(v) {
   $("#tab-pending").classList.toggle("on", v === "pending");
   $("#tab-tests").classList.toggle("on", v === "tests");
   $("#tab-settings").classList.toggle("on", v === "settings");
+  moveTabIndicator();
+  animateView(prevView, v);
   $("#search").style.display = v === "lib" ? "" : "none";
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
   if (v === "lib") load();
@@ -5616,6 +5659,7 @@ $("#presetsclear").addEventListener("click", async () => {
   await loadSettings();
   applyTheme(state.settings.theme);
   applyI18n();
+  moveTabIndicator(true);
   await loadPresets();
   await loadWorkers();
   await load();
