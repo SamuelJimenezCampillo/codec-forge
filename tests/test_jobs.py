@@ -3588,6 +3588,41 @@ class TestPruebaConversion(Base):
         self.assertEqual(jobs.job_counts()[""], 1)
         self.assertEqual(len(jobs.list_tests()), 1)
 
+    def test_movimiento_se_prepara_sin_bloquear_la_prueba(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "peli-movil2.mkv"), b"O" * 100)
+        iniciado, soltar = threading.Event(), threading.Event()
+
+        def lento(*_a, **_k):
+            iniciado.set()
+            soltar.wait(3)
+
+        def monta(path, inicios, seconds, ext):
+            return self.write(os.path.join(OUT, "pruebas", ".fuente-movil2.mkv"),
+                              b"S" * 60)
+
+        with mock.patch.object(jobs, "_probe_duration", side_effect=[3600.0, 60.0]), \
+                mock.patch.object(jobs, "_cut_test_montage", side_effect=monta), \
+                mock.patch.object(jobs, "_add_motion_test", side_effect=lento), \
+                mock.patch.object(jobs, "start_worker", lambda: None):
+            t0 = time.time()
+            ids, skipped = jobs.start_test([src], "AV1 Prueba", "local")
+            tardanza = time.time() - t0
+        try:
+            self.assertEqual(skipped, [])
+            self.assertEqual(len(ids), 1)
+            self.assertLess(tardanza, 1.5, "start_test esperó al escaneo de movimiento")
+            self.assertTrue(iniciado.wait(2), "no se lanzó el escaneo de movimiento")
+        finally:
+            soltar.set()
+
+    def test_movimiento_timeout_segun_tamano(self):
+        with mock.patch.object(jobs.os.path, "getsize",
+                               return_value=14 * 1024 ** 3), \
+                mock.patch.object(jobs.subprocess, "run",
+                                  side_effect=jobs.subprocess.TimeoutExpired("ffprobe", 1)) as run:
+            self.assertIsNone(jobs._pick_motion_start("peli-grande.mkv", 6000.0, 10.0))
+        self.assertGreaterEqual(run.call_args.kwargs["timeout"], 300.0)
+
     def test_video_corto_reparte_sus_tres_trozos_sin_solaparse(self):
         src = self.write(os.path.join(LIB, "Peliculas", "corta.mkv"), b"O" * 100)
         hecho = {}

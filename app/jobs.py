@@ -5345,10 +5345,23 @@ def _pick_motion_start(src, dur, seconds=10.0):
     seconds = float(seconds)
     if dur <= 0:
         return None
+    # Leer los paquetes de una película grande por NFS lleva su tiempo (unos
+    # 110 MB/s: 2 min para 14 GB). El límite se calcula por tamaño para no
+    # abortar siempre en películas largas.
+    limite = 45.0
+    try:
+        limite = max(limite, os.path.getsize(src) / (30.0 * 1024 * 1024))
+    except OSError:
+        pass
+    limite = min(limite, 1800.0)
     try:
         cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0",
                "-show_entries", "packet=pts_time,size", "-of", "csv=p=0", src]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=limite)
+    except subprocess.TimeoutExpired:
+        print(f"[prueba] ffprobe tardó más de {limite:.0f} s en {os.path.basename(src)}: "
+              "sin prueba de movimiento", flush=True)
+        return None
     except Exception:  # noqa: BLE001
         return None
     if r.returncode != 0:
@@ -5471,6 +5484,8 @@ def _add_motion_test(parent_id, src, rel, name, preset, preset_full, worker,
             return None
         m_at = _pick_motion_start(src, dur, m_sec)
         if m_at is None:
+            print(f"[prueba] no se pudo localizar el trozo con más movimiento para "
+                  f"#{parent_id} ({os.path.basename(src)})", flush=True)
             return None
         src_ext = os.path.splitext(src)[1].lower()
         if src_ext not in (".mkv", ".mp4", ".avi", ".mov", ".ts", ".m4v"):
@@ -5594,11 +5609,13 @@ def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=Non
             # fragmentos del afinado (tune_id): se añade a las pruebas manuales
             # y, al terminar bien, a la prueba independiente del afinado.
             if parent_id and not verify_tune:
-                _add_motion_test(
-                    parent_id, p, p[len(LIBRARY_ROOT) + 1:],
-                    fila["name"] if fila else os.path.basename(p),
-                    leaf, preset, worker or LOCAL_WORKER, quality,
-                    prio + 1, dur, ahora)
+                threading.Thread(
+                    target=_add_motion_test,
+                    args=(parent_id, p, p[len(LIBRARY_ROOT) + 1:],
+                          fila["name"] if fila else os.path.basename(p),
+                          leaf, preset, worker or LOCAL_WORKER, quality,
+                          prio + 1, dur, ahora),
+                    name=f"prueba-mov-{parent_id}", daemon=True).start()
         except Exception:
             conn.rollback()
             _rm_file(clip)
