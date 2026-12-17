@@ -1025,6 +1025,7 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 
 /* ---------- asistente: perfil para estos ficheros ---------- */
 .wizbox{width:min(640px,100%)}
+.wizbox:focus{outline:none}
 .wizbody{display:flex;flex-direction:column;gap:12px;overflow:auto;max-height:68vh}
 .wizfoot{justify-content:flex-end}
 .wizfoot #wiznote{margin-right:auto}

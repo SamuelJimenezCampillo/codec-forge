@@ -109,7 +109,8 @@ def selection_summary(paths):
                         key=lambda f: f.get("size") or 0)
     muestra = candidatos[len(candidatos) // 2]["path"] if candidatos else (rutas[0] if rutas else None)
     comun = os.path.commonpath(rutas) if len(rutas) > 1 else os.path.dirname(rutas[0])
-    carpeta = _folder_name(comun)
+    raiz = os.path.normpath(jobs.LIBRARY_ROOT) if getattr(jobs, "LIBRARY_ROOT", None) else ""
+    carpeta = "" if raiz and os.path.normpath(comun) == raiz else _folder_name(comun)
     # píxeles × segundos de vídeo a convertir: con la velocidad medida de la
     # máquina da el tiempo (por resolución de salida, ver estimate())
     pixeles = [(f.get("duration") or 0, f.get("width") or 0, f.get("height") or 0, f.get("fps") or 0)
@@ -302,15 +303,20 @@ def pick_machine(worker, codec):
 
 
 # ------------------------------------------------------------ parecidos
-def similar_presets(encoder, quality, resolution, folder=""):
+def similar_presets(encoder, quality, resolution, folder="", height=0):
     """Perfiles que ya existen y servirían igual, para no crear duplicados.
 
     Primero los hechos para esta carpeta (su nombre la lleva) con el mismo
     codificador, aunque su RF sea otro: suelen estar afinados para ella.
     Después, los del mismo codificador con un RF parecido. En los dos casos,
-    con el mismo tope de resolución.
+    con la misma resolución de salida: la que daría el perfil (su tope, o la
+    del original si no tiene) tiene que ser la misma que se pide. Con
+    «mantener» (resolution="") eso excluye los perfiles capados por debajo de
+    la resolución de los ficheros: ofrecer uno de 1080p para un 4K sería
+    recortar sin avisar.
     """
     alto = int(jobs.CREATOR_RESOLUTIONS[resolution][1]) if resolution in jobs.CREATOR_RESOLUTIONS else None
+    height = int(height or 0)
     carpeta = (folder or "").strip().lower()
     propios, parecidos = [], []
     for p in jobs.visible_presets():
@@ -319,7 +325,13 @@ def similar_presets(encoder, quality, resolution, folder=""):
         if p.get("quality_type") not in (None, 2):
             continue
         tope = int(p.get("height") or 0) or None
-        if alto and tope and tope != alto:
+        if height:
+            # altura de salida real: HandBrake nunca agranda
+            sale = min(height, tope) if tope else height
+            quiere = min(height, alto) if alto else height
+            if sale != quiere:
+                continue
+        elif alto and tope and tope != alto:
             continue
         item = {"full": p["full"], "name": p["name"], "quality": p["quality"],
                 "encoder": p.get("encoder")}
@@ -359,6 +371,7 @@ def propose(paths, worker=jobs.LOCAL_WORKER, codec="av1", goal="balanced",
                           "size": tam, "seconds": seg})
     calidad = suggest_quality(elegido["encoder"], target, altura, puntos)
     estereo = sel.get("max_channels", 0) <= 2
+    alto_max = max((h for _d, _w, h, _f in sel.get("_pixels") or []), default=0)
     nombre_fmt = "AV1" if codec == "av1" else "H.265"
     sel = {k: v for k, v in sel.items() if not k.startswith("_")}
     return {
@@ -375,7 +388,7 @@ def propose(paths, worker=jobs.LOCAL_WORKER, codec="av1", goal="balanced",
         "audio_hint": "stereo" if estereo else "multichannel",
         "name": f"{(sel.get('folder') or '').strip() or nombre_fmt} — {nombre_fmt} {round(target * 100)} %"[:80],
         "similar": similar_presets(elegido["encoder"], calidad["quality"], resolution,
-                                   sel.get("folder", "")),
+                                   sel.get("folder", ""), alto_max),
     }
 
 

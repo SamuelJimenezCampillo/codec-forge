@@ -147,3 +147,67 @@ class TestAsistentePerfil(Base):
         self.assertEqual(sim[0]["full"], "Importados/Cursos — AV1 98 %")     # RF 44, pero es suyo
         self.assertTrue(sim[0]["for_folder"])
         self.assertIn("AV1 Prueba", [p["full"] for p in sim])                # RF 30, parecido
+
+    def test_perfil_parecido_con_la_misma_resolucion_de_salida(self):
+        # con «mantener», un perfil capado por debajo de los ficheros recortaría
+        def p(full, height=None):
+            return {"full": full, "encoder": "svt_av1", "quality": 30, "quality_type": 2,
+                    "height": height, "name": full}
+        perfiles = [p("P/1080", 1080), p("P/2160", 2160), p("P/sin"), p("P/720", 720)]
+        with mock.patch.object(jobs, "visible_presets", return_value=perfiles):
+            cuatro_k = [x["full"] for x in wizard.similar_presets("svt_av1", 30, "", "", 2160)]
+            hd = [x["full"] for x in wizard.similar_presets("svt_av1", 30, "", "", 1080)]
+            capado = [x["full"] for x in wizard.similar_presets("svt_av1", 30, "720", "", 1080)]
+        self.assertEqual(cuatro_k, ["P/2160", "P/sin"])
+        self.assertEqual(hd, ["P/1080", "P/2160", "P/sin"])
+        self.assertEqual(capado, ["P/720"])
+
+    def test_vt_h265_sube_la_calidad_al_subir_el_valor(self):
+        # en VideoToolbox el número es calidad, no RF: al revés que SVT
+        q = {g: wizard.suggest_quality("vt_h265", g, 1080)["quality"] for g in (0.99, 0.98, 0.96)}
+        self.assertGreater(q[0.99], q[0.98])
+        self.assertGreater(q[0.98], q[0.96])
+        sel = {"size": 1000, "_pixels": [(100, 1920, 1080, 24)]}
+        params = (0.4, 60.0, 1e9)
+        bajo = wizard.estimate(sel, "vt_h265", 62, params)[0]
+        alto = wizard.estimate(sel, "vt_h265", 70, params)[0]
+        self.assertGreater(alto, bajo)                  # más calidad, más tamaño
+
+    def test_seleccion_de_mas_de_500_ficheros(self):
+        paths, rows = [], []
+        for i in range(510):
+            ruta = os.path.join(LIB, "Cursos", f"f{i:04d}.mp4")
+            paths.append(ruta)
+            rows.append((ruta, f"f{i:04d}.mp4", os.path.dirname(ruta), 10, 1920, 1080, "h264"))
+        self.conn.executemany("INSERT INTO files (path, name, dir, size, width, height, vcodec)"
+                              " VALUES (?,?,?,?,?,?,?)", rows)
+        self.conn.commit()
+        sel = wizard.selection_summary(paths)
+        self.assertEqual((sel["count"], sel["known"], len(sel["_pixels"])), (510, 510, 510))
+        self.assertEqual(sel["folder"], "Cursos")
+
+    def test_ficheros_en_la_raiz_no_dan_nombre_de_carpeta(self):
+        ruta = os.path.join(LIB, "suelto.mp4")
+        self.conn.execute("INSERT INTO files (path, name, dir, size, height, vcodec)"
+                          " VALUES (?,?,?,?,?,?)",
+                          (ruta, "suelto.mp4", LIB, 100, 1080, "h264"))
+        self.conn.commit()
+        self.assertEqual(wizard.selection_summary([ruta])["folder"], "")
+
+    def test_api_propuesta_y_creacion(self):
+        ruta = os.path.join(LIB, "Cursos", "c.mp4")
+        self.conn.execute("INSERT INTO files (path, name, dir, size, width, height, fps, duration, vcodec)"
+                          " VALUES (?,?,?,?,?,?,?,?,?)",
+                          (ruta, "c.mp4", os.path.dirname(ruta), 1000, 1920, 1080, 24, 100, "h264"))
+        self.conn.commit()
+        c = TestClient(main.app, base_url=URL)
+        r = c.post("/api/presets/wizard", json={"paths": [ruta], "worker": "local",
+                                                "codec": "av1", "goal": "balanced"})
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        r = c.post("/api/presets/wizard/create", json={"fields": {
+            "name": d["name"], "encoder": d["encoder"]["encoder"],
+            "ten_bit": d["encoder"]["ten_bit"], "quality": d["quality"]["quality"],
+            "resolution": "", "audio": "copy"}})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(r.json()["full"], [p["full"] for p in jobs.load_presets()])

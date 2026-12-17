@@ -192,6 +192,9 @@ function applyI18n(root = document) {
   root.querySelectorAll("[data-i18n-title]").forEach((el) => {
     el.title = t(el.dataset.i18nTitle);
   });
+  root.querySelectorAll("[data-i18n-aria]").forEach((el) => {
+    el.setAttribute("aria-label", t(el.dataset.i18nAria));
+  });
   document.documentElement.lang = LANG;
   document.title = t("title");
 }
@@ -843,6 +846,7 @@ function renderWizard() {
   ok.textContent = f.tune ? L("Crear y afinar", "Create and tune") : L("Crear y convertir", "Create and convert");
   ok.disabled = !encs.length;
   $("#wizonly").hidden = !!f.tune;
+  $("#wizonly").disabled = !encs.length;
   $("#wizonly").textContent = L("Solo crear", "Just create");
   $("#wizcancel").textContent = L("Cancelar", "Cancel");
   $("#wiznote").textContent = "";
@@ -872,15 +876,24 @@ function renderWizardTune() {
 
 async function wizPollTune() {
   clearTimeout(wiz.timer);
-  if (!wiz.tune || $("#wizmodal").hidden) return;
+  if (!wiz.tune) return;
+  const visible = !$("#wizmodal").hidden;
   try {
     const d = await (await fetch("/api/tunes?limit=10")).json();
     const t = (d.tunes || []).find((x) => x.id === wiz.tune.id);
     if (t) wiz.tune = t;
+    else if (visible) { wiz.tune = null; renderWizard(); return; }
   } catch (e) { /* se reintenta */ }
-  renderWizard();
-  if (wiz.tune.status === "running") wiz.timer = setTimeout(wizPollTune, 2000);
-  else loadPresets();                           // el RF nuevo en el desplegable
+  if (visible) renderWizard();
+  if (wiz.tune.status === "running") { wiz.timer = setTimeout(wizPollTune, 2000); return; }
+  // terminado (aunque el modal esté cerrado: «seguir en segundo plano»):
+  // el RF nuevo al desplegable y aviso si no se está mirando
+  await loadPresets();
+  if (wiz.tune.status === "done") {
+    const rf = `${wiz.d.quality_name || "RF"} ${wiz.tune.result_quality} (${fmtSsim(wiz.tune.ssim)})`;
+    toast(visible ? L(`Afinado terminado: ${rf}`, `Tuning finished: ${rf}`)
+                  : L(`Afinado terminado en «${wiz.f.name}»: ${rf}`, `Tuning finished for “${wiz.f.name}”: ${rf}`), "ok");
+  }
 }
 
 function openWizard() {
@@ -894,6 +907,7 @@ function openWizard() {
   wiz.tune = null;
   wiz.dirty = {};
   wiz.adv = false;
+  wiz.ret = document.activeElement;
   wiz.f = { goal: "balanced", codec: "av1", worker: state.worker || "local", encoder: null,
             resolution: "", audio: "copy", tune: false };
   $("#wiztitle").textContent = L(`Nuevo perfil para ${paths.length} fichero${paths.length === 1 ? "" : "s"}`,
@@ -904,12 +918,17 @@ function openWizard() {
   $("#wizcancel").textContent = L("Cancelar", "Cancel");
   $("#wiznote").textContent = "";
   $("#wizmodal").hidden = false;
+  $("#wizmodal .modalbox").focus();             // el teclado entra en el diálogo
   wizPropose();
 }
 
 function closeWizard() {
   clearTimeout(wiz.timer);
+  const abierto = !$("#wizmodal").hidden;
   $("#wizmodal").hidden = true;
+  if (abierto && wiz.ret && document.contains(wiz.ret)) {
+    wiz.ret.focus();                            // devuelve el foco a donde estaba
+  }
 }
 
 // pasa al panel de Convertir con lo elegido (la selección sigue marcada)
@@ -1008,7 +1027,8 @@ async function wizCreate(convertir) {
     const b = $("#wizok"), o = $("#wizonly");
     b.disabled = o.disabled = true;
     try { await wizCreate(convertir); } finally {
-      if (!$("#wizmodal").hidden && !wiz.tune) b.disabled = o.disabled = false;
+      const hay = !!(wiz.d && (wiz.d.encoders || []).length);
+      if (!$("#wizmodal").hidden && !wiz.tune) b.disabled = o.disabled = !hay;
     }
   };
   $("#wizok").addEventListener("click", () => {
@@ -1021,7 +1041,11 @@ async function wizCreate(convertir) {
   });
   $("#wizonly").addEventListener("click", () => crear(false));
   $("#newpreset").addEventListener("click", openWizard);
-  $("#wizmodal").addEventListener("keydown", (e) => { if (e.key === "Escape") closeWizard(); });
+  // Escape cierra desde cualquier sitio del diálogo (el foco puede estar en
+  // un botón que se acaba de repintar); los clics sí van acotados al cuerpo
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("#wizmodal").hidden) closeWizard();
+  });
 })();
 
 /* ---------------- máquinas ---------------- */
