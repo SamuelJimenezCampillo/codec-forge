@@ -597,6 +597,27 @@ avanzadas del codificador, capítulos…) se copia tal cual. Se guarda en
   dice qué pistas salen. Un codificador de tarjeta que este servidor no tenga
   falla aquí aunque funcione en otra máquina.
 
+### Un perfil a medida desde la Biblioteca <a id="asistente-perfil"></a>
+
+En **Biblioteca**, con ficheros marcados, el botón **Nuevo perfil…** abre un
+asistente que mira lo seleccionado (resoluciones, códecs, audio y tamaño) y
+propone un perfil para esos ficheros:
+
+- Si ya tienes uno que sirve lo enseña primero (**Solo elegirlo** o **Usar y
+  convertir**), dando prioridad al creado para esa carpeta y evitando los que
+  recortarían la resolución de los elegidos.
+- Si no, se elige cuánto ahorrar (**Máxima calidad 99 %**, **Equilibrado 98 %**
+  recomendado, **Máximo ahorro 96 %**) y el formato (**AV1** u **H.265**), con
+  una estimación de tamaño y tiempo si hay medidas.
+- **Más opciones** deja fijar máquina, codificador (10 bits si existe),
+  resolución máxima, audio (copiar u Opus estéreo), CRF, nombre y **Afinar el
+  CRF**: si se marca, antes de convertir se prueban varios CRF con HandBrake
+  sobre trozos del fichero y el perfil se queda con el que acierta la calidad
+  pedida. El afinado sigue aunque se cierre la ventana; arriba se ve su
+  progreso y al terminar se actualiza el perfil y avisa con el RF nuevo.
+- **Crear y convertir** encola la conversión de lo seleccionado; **Solo crear**
+  guarda el perfil en **Importados** sin encolar nada.
+
 ### Cambiar el CRF y la velocidad de un perfil <a id="cambiar-el-crf-y-la-velocidad-de-un-perfil"></a>
 
 Cada fila del panel tiene **Editar**, que abre el editor del perfil con
@@ -1293,7 +1314,9 @@ del original con su deshacer, los filtros de la API, el agente y el comando
 `/status` del bot (texto, escapado, pausa, chat ajeno) y la calidad en el aviso
 de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
-chat ajeno). Ahora mismo son **506 pruebas**. La CI las pasa sin root y sin
+chat ajeno), el asistente de perfil desde la Biblioteca (resolución de los
+parecidos, selección de más de 500 ficheros, signo de VideoToolbox y API
+completa). Ahora mismo son **524 pruebas**. La CI las pasa sin root y sin
 `/data`: todo lo que escriben va a una carpeta temporal.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación

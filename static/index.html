@@ -204,6 +204,9 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
   <span id="selcount">0 seleccionados</span>
   <label class="dim" for="preset" data-i18n="lib.profile">Perfil:</label>
   <select id="preset"></select>
+  <button id="newpreset" class="btn ghost" type="button" data-i18n="lib.newPreset"
+          data-i18n-title="lib.newPreset.title"
+          title="Crea un perfil pensado para los ficheros marcados, sin salir de la Biblioteca">Nuevo perfil…</button>
   <label class="dim" for="worker" data-i18n="lib.machine">Máquina:</label>
   <select id="worker"></select>
   <button id="convert" class="btn" data-i18n="lib.convert">Convertir</button>
@@ -245,6 +248,22 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
       <span class="dim small" id="tracksnote"></span>
       <button class="btn tiny ghost" id="trackscancel"></button>
       <button class="btn" id="tracksok"></button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="wizmodal" hidden>
+  <div class="modalbox wizbox" role="dialog" aria-modal="true" aria-labelledby="wiztitle" tabindex="-1">
+    <div class="modalhead">
+      <b id="wiztitle"></b>
+      <button class="btn tiny ghost" id="wizclose" aria-label="Cerrar" data-i18n-aria="close">✕</button>
+    </div>
+    <div class="wizbody" id="wizbody"></div>
+    <div class="modalactions wizfoot">
+      <span class="dim small" id="wiznote"></span>
+      <button class="btn ghost" id="wizcancel"></button>
+      <button class="btn ghost" id="wizonly"></button>
+      <button class="btn" id="wizok"></button>
     </div>
   </div>
 </div>

@@ -44,5 +44,5 @@ jobs:
         run: |
           coverage run --source=app,worker -m unittest \
             tests.test_core tests.test_jobs tests.test_api tests.test_worker \
-            tests.test_bot tests.test_imagen
+            tests.test_bot tests.test_imagen tests.test_wizard
           coverage report -m
