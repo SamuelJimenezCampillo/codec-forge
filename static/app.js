@@ -876,13 +876,19 @@ function renderWizardTune() {
 
 async function wizPollTune() {
   clearTimeout(wiz.timer);
+  wiz.timer = null;
   if (!wiz.tune) return;
   const visible = !$("#wizmodal").hidden;
   try {
     const d = await (await fetch("/api/tunes?limit=10")).json();
     const t = (d.tunes || []).find((x) => x.id === wiz.tune.id);
     if (t) wiz.tune = t;
-    else if (visible) { wiz.tune = null; renderWizard(); return; }
+    else {
+      // ya no está en la lista (reinicio, poda…): dejar de sondear
+      wiz.tune = null;
+      if (visible) renderWizard();
+      return;
+    }
   } catch (e) { /* se reintenta */ }
   if (visible) renderWizard();
   if (wiz.tune.status === "running") { wiz.timer = setTimeout(wizPollTune, 2000); return; }
@@ -903,6 +909,8 @@ function openWizard() {
     return;
   }
   wiz.paths = paths;
+  clearTimeout(wiz.timer);
+  wiz.timer = null;
   wiz.d = null;
   wiz.tune = null;
   wiz.dirty = {};
@@ -915,6 +923,7 @@ function openWizard() {
   $("#wizbody").innerHTML = `<div class="dim small">${L("Mirando los ficheros…", "Looking at the files…")}</div>`;
   $("#wizok").textContent = L("Crear y elegir", "Create and select");
   $("#wizok").disabled = true;
+  $("#wizonly").disabled = true;
   $("#wizcancel").textContent = L("Cancelar", "Cancel");
   $("#wiznote").textContent = "";
   $("#wizmodal").hidden = false;
@@ -923,7 +932,12 @@ function openWizard() {
 }
 
 function closeWizard() {
-  clearTimeout(wiz.timer);
+  // con un afinado en marcha se sigue escuchando al cerrar: al terminar se
+  // refrescan los perfiles y se avisa; si no, se para el sondeo
+  if (!(wiz.tune && wiz.tune.status === "running")) {
+    clearTimeout(wiz.timer);
+    wiz.timer = null;
+  }
   const abierto = !$("#wizmodal").hidden;
   $("#wizmodal").hidden = true;
   if (abierto && wiz.ret && document.contains(wiz.ret)) {
@@ -940,6 +954,11 @@ function wizConvert() {
 async function wizCreate(convertir) {
   const f = wiz.f;
   if (!String(f.name || "").trim()) { toast(L("Ponle un nombre al perfil", "Give the profile a name"), "bad"); $("#wizname").focus(); return; }
+  const q = String(f.quality ?? "").trim();
+  if (!q || !Number.isFinite(Number(q))) {
+    toast(L("Pon un RF/ICQ válido", "Enter a valid CRF/ICQ"), "bad");
+    wiz.adv = true; renderWizard(); $("#wizq")?.focus(); return;
+  }
   const r = await fetch("/api/presets/wizard/create", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { name: f.name.trim(), encoder: f.encoder, ten_bit: f.ten_bit,

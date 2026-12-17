@@ -262,7 +262,9 @@ def _measured(encoder, target_codec, worker):
     if rate is None:
         rate = general.get("throughput")
     if ratio is None and general.get("ratio"):
-        ratio, q_ref = general["ratio"], None
+        # sin perfiles del codificador medidos: el ratio general del formato,
+        # referido a un RF típico para que los objetivos no den todos lo mismo
+        ratio, q_ref = general["ratio"], float(TYPICAL_Q.get(encoder) or 0) or None
     return ratio, q_ref, rate
 
 
@@ -410,11 +412,21 @@ def create(fields):
     base = _base_preset(enc)
     if not base:
         return None, jobs._T("no hay ningún perfil del que partir", "there is no profile to start from")
+    lo, hi = jobs.quality_range(enc)
+    raw = f.get("quality")
+    try:
+        q = float(raw) if isinstance(raw, (int, float, str)) and not isinstance(raw, bool) else None
+    except ValueError:
+        q = None
+    if q is None:
+        return None, jobs._T("calidad no válida", "invalid quality")
+    if not lo <= q <= hi:
+        return None, jobs._T("calidad fuera de rango", "quality out of range")
     campos = {
         "name": f.get("name"),
         "encoder": enc,
         "ten_bit": bool(f.get("ten_bit")),
-        "quality": f.get("quality"),
+        "quality": int(q) if q.is_integer() else q,
         "format": "av_mkv",
         # «mantener» = sin bajar de 4K (HandBrake no agranda nunca)
         "resolution": f.get("resolution") or "2160",

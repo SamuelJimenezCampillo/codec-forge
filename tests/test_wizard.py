@@ -194,6 +194,12 @@ class TestAsistentePerfil(Base):
         self.conn.commit()
         self.assertEqual(wizard.selection_summary([ruta])["folder"], "")
 
+    def test_calidad_obligatoria_y_en_rango(self):
+        for mala in (None, "", "abc", 999, True):
+            r, err = wizard.create({"name": "X", "encoder": "svt_av1", "quality": mala})
+            self.assertIsNone(r, mala)
+            self.assertTrue(err, mala)
+
     def test_api_propuesta_y_creacion(self):
         ruta = os.path.join(LIB, "Cursos", "c.mp4")
         self.conn.execute("INSERT INTO files (path, name, dir, size, width, height, fps, duration, vcodec)"
