@@ -1047,3 +1047,34 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 @media (max-width:560px){.wrow{grid-template-columns:1fr}}
 .tprog{display:flex;flex-direction:column;gap:2px}
 .tprog .bar{margin:4px 0 2px}
+
+/* asistente simple: objetivos con consecuencias y «Más opciones» plegado */
+.wsim{flex-wrap:wrap}
+.wsimbtns{display:flex;gap:6px;flex:none}
+.wor{display:flex;align-items:center;gap:10px;text-transform:uppercase;letter-spacing:.5px;font-size:10.5px}
+.wor::before,.wor::after{content:"";flex:1;border-top:1px solid var(--line)}
+.wq{font-weight:600;font-size:14px}
+.wgoals{display:flex;flex-direction:column;gap:6px}
+.wgoal{display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:left;width:100%;
+  padding:10px 14px;border-radius:12px;border:1.5px solid var(--line);background:var(--panel2);color:var(--txt);
+  font:inherit;cursor:pointer;transition:border-color .15s,background .15s}
+.wgoal:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+.wgoal.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--panel2))}
+.wgname{display:flex;flex-direction:column;gap:2px;font-weight:600}
+.wgname b{color:var(--accent)}
+.wgname small{font-weight:400;color:var(--dim)}
+.wgest{font-variant-numeric:tabular-nums;font-size:13px;text-align:right;white-space:nowrap}
+.wrec{font-size:10.5px;font-weight:600;color:var(--h265);border:1px solid color-mix(in srgb,var(--h265) 45%,transparent);
+  border-radius:999px;padding:0 7px;margin-left:4px}
+.wadv{border:1px solid var(--line);border-radius:12px;padding:0 12px}
+.wadv > summary{cursor:pointer;list-style:none;display:flex;flex-direction:column;gap:2px;padding:10px 0}
+.wadv > summary::-webkit-details-marker{display:none}
+.wadv > summary span::before{content:"▸ ";color:var(--dim)}
+.wadv[open] > summary span::before{content:"▾ "}
+.wadv > summary small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wadvbody{display:flex;flex-direction:column;gap:12px;padding:4px 0 12px}
+@media (max-width:560px){.wgoal{flex-direction:column;align-items:flex-start}.wgest{text-align:left}}
+.wgest{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.wgest small{font-size:11px}
+.wgest.wbig{color:var(--other)}
+@media (max-width:560px){.wgest{align-items:flex-start}}
