@@ -775,7 +775,7 @@ function wizAdvancedSummary(d, f) {
   const maq = f.worker === "local" ? localName("este servidor", "this server") : f.worker;
   const res = f.resolution ? L(`máx. ${f.resolution}p`, `max ${f.resolution}p`) : L("misma resolución", "same resolution");
   const audio = f.audio === "opus_stereo" ? L("audio Opus estéreo", "Opus stereo audio") : L("audio copiado", "audio copied");
-  return `${enc} · ${d.quality_name || "RF"} ${f.quality} · ${maq} · ${res} · ${audio}`;
+  return `${enc} · ${d.quality_name || "RF"} ${f.quality}${f.tune ? L(" (se afinará)", " (will be tuned)") : ""} · ${maq} · ${res} · ${audio}`;
 }
 
 function renderWizard() {
@@ -834,11 +834,13 @@ function renderWizard() {
             <div class="dim small">${esc(wizBasisText(d.quality, encName))}</div></div></div>
         <div class="wrow"><label for="wizname">${L("Nombre", "Name")}</label><input id="wizname" type="text" maxlength="80" value="${esc(f.name || "")}"></div>
         <label class="wtune"><input type="checkbox" id="wiztune"${f.tune ? " checked" : ""}${sel.sample ? "" : " disabled"}>
-          <span>${L("Comprobar antes la calidad con unos trozos", "Check the quality first with a few clips")} <span class="dim">— ${L("ajusta el", "adjusts the")} ${esc(d.quality_name || "RF")} ${L("con", "using")} «${esc((sel.sample || "").split("/").pop())}» (${L("unos minutos", "a few minutes")})</span></span></label>
+          <span>${L(`Afinar el ${d.quality_name || "RF"} antes de convertir`, `Tune the ${d.quality_name || "RF"} before converting`)}
+            <span class="dim small wtunehelp">${L(`Prueba varios ${d.quality_name || "RF"} con 3 trozos de «${(sel.sample || "").split("/").pop()}» y guarda en el perfil el que da la calidad elegida. Tarda unos minutos.`,
+                                              `Tries several ${d.quality_name || "RF"} values on 3 clips of “${(sel.sample || "").split("/").pop()}” and saves into the profile the one that gives the chosen quality. Takes a few minutes.`)}</span></span></label>
       </div>
     </details>`;
   const ok = $("#wizok");
-  ok.textContent = f.tune ? L("Crear y comprobar", "Create and check") : L("Crear y convertir", "Create and convert");
+  ok.textContent = f.tune ? L("Crear y afinar", "Create and tune") : L("Crear y convertir", "Create and convert");
   ok.disabled = !encs.length;
   $("#wizonly").hidden = !!f.tune;
   $("#wizonly").textContent = L("Solo crear", "Just create");
@@ -864,7 +866,7 @@ function renderWizardTune() {
   $("#wizok").textContent = fin ? L("Convertir ahora", "Convert now") : L("Seguir en segundo plano", "Keep going in the background");
   $("#wizok").disabled = false;
   $("#wizonly").hidden = true;
-  $("#wizcancel").textContent = fin ? L("Cerrar", "Close") : L("Cancelar comprobación", "Cancel the check");
+  $("#wizcancel").textContent = fin ? L("Cerrar", "Close") : L("Cancelar afinado", "Cancel tuning");
   $("#wiznote").textContent = "";
 }
 

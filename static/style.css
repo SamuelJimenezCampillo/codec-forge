@@ -1078,3 +1078,6 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 .wgest small{font-size:11px}
 .wgest.wbig{color:var(--other)}
 @media (max-width:560px){.wgest{align-items:flex-start}}
+/* los selectores segmentados miden lo que sus botones, no toda la fila */
+.wrow > .seg,.wrow > div > .seg{justify-self:start;width:max-content;max-width:100%}
+.wtunehelp{display:block;margin-top:2px}
