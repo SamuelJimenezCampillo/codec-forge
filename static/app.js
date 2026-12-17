@@ -810,7 +810,8 @@ function renderWizardTune() {
   body.innerHTML = `
     <div class="wtunebox">
       <div><b>${esc(tuneStatusText(t))}</b> · ${L("objetivo", "target")} ${esc(fmtSsim(t.target, null))}</div>
-      ${hist ? `<div class="tunehistory">${hist}</div>` : `<div class="dim small">${L("Cortando y convirtiendo los fragmentos de prueba…", "Cutting and converting the test clips…")}</div>`}
+      ${t.status === "running" ? tuneProgressHtml(t) : ""}
+      ${hist ? `<div class="tunehistory">${hist}</div>` : ""}
       ${t.status === "done" ? `<div class="cnote">${L(`Guardado en el perfil: ${esc(wiz.d.quality_name || "RF")} <b>${esc(String(t.result_quality))}</b> (${esc(fmtSsim(t.ssim))}).`, `Saved into the profile: ${esc(wiz.d.quality_name || "RF")} <b>${esc(String(t.result_quality))}</b> (${esc(fmtSsim(t.ssim))}).`)}</div>` : ""}
       ${fin && t.status !== "done" ? `<div class="cwarn">${esc(t.message || tuneStatusText(t))}</div>` : ""}
       ${fin ? "" : `<div class="dim small">${L("Puedes cerrar: el RF se guarda en el perfil al terminar (lo ves en Perfiles). Si conviertes antes, se usa el RF propuesto.", "You can close this: the RF is saved into the profile when done (see Perfiles). If you convert before, the suggested RF is used.")}</div>`}
@@ -5357,6 +5358,87 @@ function tuneStatusText(t) {
   return L("No convergió", "Did not converge");
 }
 
+// Progreso estimado de un afinado (0-100) y su texto. No se sabe de antemano
+// cuántas vueltas hará: se estiman con lo medido (cuánto cambia el SSIM por
+// punto de RF y lo lejos que queda el objetivo; con medidas a ambos lados,
+// 1-2 vueltas de bisección) y la vuelta en curso avanza con sus 3 trozos. La
+// comprobación final cuenta como una vuelta más. Nunca va hacia atrás.
+const TUNE_MAX_ITER = 12;
+const _tuneShown = new Map();
+
+function tuneProgress(t) {
+  if (t.status !== "running") return { pct: 100, label: tuneStatusText(t) };
+  const hist = t.history || [];
+  const parts = t.parts || [];
+  const target = Number(t.target), margin = Number(t.margin) || 0.005;
+  // vueltas que faltan contando la que está en marcha: se simulan los
+  // mismos pasos que da el servidor (_tune_next: saltos de 5 lejos del
+  // objetivo, de 2 cerca, y bisección al pasarse) con la pendiente medida
+  let quedan = 3;                                // sin medidas aún: típico
+  const ult = hist[hist.length - 1];
+  if (ult) {
+    let pendiente = 0.0015;                       // SSIM por punto de RF, sin dos medidas
+    if (hist.length >= 2) {
+      const a = hist[hist.length - 2];
+      const dq = Math.abs(ult.quality - a.quality);
+      if (dq > 0) pendiente = Math.max(0.0002, Math.abs(ult.ssim - a.ssim) / dq);
+    }
+    const cruzado = hist.some((h) => h.ssim > target) && hist.some((h) => h.ssim <= target);
+    let ssim = Number(ult.ssim);
+    quedan = 0;
+    if (Math.abs(ssim - target) > margin) {
+      if (cruzado) quedan = 1;
+      else {
+        while (quedan < TUNE_MAX_ITER) {
+          const diff = ssim - target;
+          if (Math.abs(diff) <= margin) break;
+          const paso = Math.abs(diff) <= margin * 2 ? 2 : 5;
+          const nuevo = ssim - Math.sign(diff) * paso * pendiente;   // más RF, menos SSIM
+          quedan += 1;
+          if (Math.sign(nuevo - target) !== Math.sign(diff)) {        // se pasa: bisección
+            if (Math.abs(nuevo - target) > margin) quedan += 1;
+            break;
+          }
+          ssim = nuevo;
+        }
+      }
+    }
+  }
+  const hechas = hist.length;
+  // vueltas en total (la en marcha incluida) y una unidad más: la comprobación
+  const vueltas = t.verify ? hechas : Math.min(TUNE_MAX_ITER, hechas + Math.max(1, quedan));
+  const total = vueltas + 1;
+  let enCurso = 0, label;
+  if (t.verify) {
+    enCurso = (Number(t.verify.progress) || 0) / 100;
+    label = L("Comprobación final con 3 fragmentos de 20 s…", "Final check with 3 clips of 20 s…");
+    const pct = ((total - 1) + enCurso) / total * 100;
+    return tuneProgressKeep(t, pct, label);
+  }
+  if (!parts.length && !hechas) {
+    return tuneProgressKeep(t, 2, L("Cortando los fragmentos de prueba…", "Cutting the test clips…"));
+  }
+  enCurso = parts.length ? parts.reduce((n, p) => n + (p.status === "done" ? 100 : Number(p.progress) || 0), 0) / (parts.length * 100) : 0;
+  const vuelta = hechas + 1;
+  const resto = Math.max(0, vueltas - vuelta);
+  label = L(`Vuelta ${vuelta}${resto ? ` · quedan ~${resto}` : ""} y la comprobación final`,
+            `Round ${vuelta}${resto ? ` · ~${resto} to go` : ""} and the final check`);
+  return tuneProgressKeep(t, (hechas + enCurso) / total * 100, label);
+}
+
+function tuneProgressKeep(t, pct, label) {
+  const antes = _tuneShown.get(t.id) || 0;
+  const v = Math.max(antes, Math.min(99, pct));
+  _tuneShown.set(t.id, v);
+  return { pct: v, label };
+}
+
+function tuneProgressHtml(t) {
+  const p = tuneProgress(t);
+  return `<div class="tprog"><div class="bar"><div class="bar-fill" style="width:${p.pct.toFixed(1)}%"></div></div>
+    <div class="dim small">${esc(p.label)}${t.status === "running" ? ` · ${Math.round(p.pct)} %` : ""}</div></div>`;
+}
+
 async function renderTuneBox() {
   const box = $("#tunebox");
   if (!box || !presetsShown()) return;
@@ -5370,6 +5452,7 @@ async function renderTuneBox() {
     + (t.status === "running" ? ` <button class="btn tiny ghost" data-tunecancel="${t.id}">${L("Cancelar", "Cancel")}</button>` : ` <button class="btn tiny ghost" data-tunehide="${t.id}">${L("Ocultar", "Hide")}</button>`)
     + `</div>`;
   let body = `<div class="dim small">${esc(t.name || "")} · ${esc(t.worker === "local" ? localName("esta máquina", "this machine") : t.worker)} · SSIM ${esc(fmtSsim(t.target, null))} ± ${esc(fmtSsim(t.margin, null))}</div>`;
+  if (t.status === "running") body += tuneProgressHtml(t);
   const hist = (t.history || []).map((h) => {
     const det = (h.parts || []).map((v, i) => L(`Trozo ${i + 1}: ${fmtSsim(v)}`, `Clip ${i + 1}: ${fmtSsim(v)}`)).join(" · ");
     const tipParts = [];
