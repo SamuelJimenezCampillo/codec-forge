@@ -14,6 +14,7 @@ Afinar sigue siendo opcional: el asistente puede lanzar el afinado de siempre
 """
 import json
 import os
+import re
 from collections import Counter
 
 from . import db, jobs
@@ -60,6 +61,19 @@ def _height_bucket(h):
     return 480 if h else 0
 
 
+# carpetas que no dicen nada del contenido: se usa la de arriba
+_GENERIC_DIR = re.compile(r"^(t|s|temporada|season|series?|disco?|disc|cd|dvd)[\s._-]*\d+$|^\d+$", re.I)
+
+
+def _folder_name(path):
+    """Nombre de carpeta que describe la selección («Serie X», no «T1»)."""
+    partes = [p for p in (path or "").split(os.sep) if p]
+    for parte in reversed(partes):
+        if not _GENERIC_DIR.match(parte.strip()):
+            return parte
+    return partes[-1] if partes else ""
+
+
 # ------------------------------------------------------------ la selección
 def selection_summary(paths):
     """Qué hay en los ficheros elegidos (según la caché del escaneo)."""
@@ -94,9 +108,8 @@ def selection_summary(paths):
     candidatos = sorted((f for f in filas if _height_bucket(f.get("height")) == principal),
                         key=lambda f: f.get("size") or 0)
     muestra = candidatos[len(candidatos) // 2]["path"] if candidatos else (rutas[0] if rutas else None)
-    carpeta = os.path.basename(os.path.commonpath(rutas)) if rutas else ""
-    if len(rutas) == 1:
-        carpeta = os.path.basename(os.path.dirname(rutas[0]))
+    comun = os.path.commonpath(rutas) if len(rutas) > 1 else os.path.dirname(rutas[0])
+    carpeta = _folder_name(comun)
     return {
         "count": len(rutas),
         "known": len(filas),

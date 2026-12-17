@@ -666,12 +666,292 @@ async function loadPresets() {
     }
     html += "</optgroup>";
   }
-  sel.innerHTML = html || `<option value="">${L("(sin perfiles)", "(no profiles)")}</option>`;
+  if (!html) html = `<option value="">${L("(sin perfiles)", "(no profiles)")}</option>`;
+  html += `<option value="${WIZ_OPTION}">${L("+ Crear perfil para estos ficheros…", "+ Create a profile for these files…")}</option>`;
+  sel.innerHTML = html;
   if (!sel.dataset.bound) {
-    sel.addEventListener("change", () => { state.preset = sel.value; });
+    sel.addEventListener("change", () => {
+      if (sel.value === WIZ_OPTION) {
+        sel.value = state.preset || "";        // la opción no se queda elegida
+        openWizard();
+        return;
+      }
+      state.preset = sel.value;
+    });
     sel.dataset.bound = "1";
   }
 }
+
+/* ---------------- asistente: perfil para estos ficheros ---------------- */
+// Crear un perfil sin salir de la Biblioteca. Propone codificador (de la
+// máquina elegida), RF/ICQ (del historial propio o un valor típico, sin
+// esperar), resolución, audio y nombre; avisa si ya hay un perfil que sirve.
+// Afinar es opcional: usa el motor de «Afinar perfil» con un fichero de la
+// selección y enseña el progreso aquí mismo.
+const WIZ_OPTION = "__wizard__";
+const wiz = { paths: [], d: null, f: {}, dirty: {}, seq: 0, tune: null, timer: null };
+
+const WIZ_GOALS = () => [
+  ["quality", L("Máxima calidad", "Best quality"), "99 %"],
+  ["balanced", L("Equilibrado", "Balanced"), "98 %"],
+  ["saving", L("Máximo ahorro", "Smallest files"), "96 %"],
+];
+const ENC_LABEL = {
+  svt_av1: "SVT-AV1", qsv_av1: "Intel QSV", nvenc_av1: "NVIDIA NVENC", vce_av1: "AMD VCE",
+  x265: "x265", qsv_h265: "Intel QSV", nvenc_h265: "NVIDIA NVENC", vce_h265: "AMD VCE", vt_h265: "Apple VideoToolbox",
+};
+
+function wizSelectionText(sel) {
+  if (!sel || !sel.count) return "";
+  const alturas = Object.entries(sel.heights || {}).map(([h, n]) =>
+    `${n} ${L("en", "in")} ${h === "0" ? "?" : (h === "480" ? "SD" : h + "p")}`).join(", ");
+  const codecs = Object.keys(sel.codecs || {}).map((c) => codecLabel(c, {})).slice(0, 3).join(", ");
+  const audio = sel.max_channels > 2
+    ? L(`audio hasta ${channelsName(sel.max_channels)}`, `audio up to ${channelsName(sel.max_channels)}`)
+    : L("audio estéreo", "stereo audio");
+  return `${alturas} · ${codecs} · ${audio}`;
+}
+
+function wizBasisText(q, encName) {
+  if (!q) return "";
+  if (q.basis === "history") {
+    return L(`Según ${q.samples} conversiones tuyas medidas con ${encName} (media ${fmtSsim(q.avg_ssim)}).`,
+             `From ${q.samples} of your measured conversions with ${encName} (average ${fmtSsim(q.avg_ssim)}).`);
+  }
+  if (q.basis === "history_one") {
+    return L(`Calculado a partir de ${q.samples} conversiones tuyas con ${encName} (media ${fmtSsim(q.avg_ssim)}).`,
+             `Worked out from ${q.samples} of your conversions with ${encName} (average ${fmtSsim(q.avg_ssim)}).`);
+  }
+  return L(`Valor típico: aún no tienes conversiones medidas con ${encName}. Si te quedas corto, la comprobación al 25 % y al 50 % lo detecta.`,
+           `Typical value: you have no measured conversions with ${encName} yet. If it falls short, the 25%/50% check catches it.`);
+}
+
+async function wizPropose() {
+  const seq = ++wiz.seq;
+  const f = wiz.f;
+  let d;
+  try {
+    const r = await fetch("/api/presets/wizard", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths: wiz.paths, worker: f.worker, codec: f.codec, goal: f.goal,
+                             encoder: f.encoder || null, resolution: f.resolution }),
+    });
+    d = await r.json();
+    if (!r.ok) throw new Error(d.detail || r.status);
+  } catch (e) {
+    if (seq === wiz.seq) toast(L(`No se pudo preparar la propuesta: ${e.message}`, `Could not prepare the proposal: ${e.message}`), "bad");
+    return;
+  }
+  if (seq !== wiz.seq) return;                  // llegó una respuesta más nueva
+  wiz.d = d;
+  if (d.encoder) {
+    f.encoder = d.encoder.encoder;
+    f.ten_bit = d.encoder.ten_bit;
+  }
+  // lo que el usuario ha tocado a mano se respeta
+  if (!wiz.dirty.quality && d.quality) f.quality = d.quality.quality;
+  if (!wiz.dirty.name) f.name = d.name;
+  renderWizard();
+}
+
+function wizSeg(name, value, options) {
+  return `<div class="seg" role="radiogroup">${options.map(([v, txt, sub]) =>
+    `<button type="button" class="segb${value === v ? " on" : ""}" data-wseg="${name}" data-v="${esc(v)}" role="radio" aria-checked="${value === v}">${esc(txt)}${sub ? `<small>${esc(sub)}</small>` : ""}</button>`).join("")}</div>`;
+}
+
+function renderWizard() {
+  const d = wiz.d || {};
+  const f = wiz.f;
+  const sel = d.selection || {};
+  const body = $("#wizbody");
+  if (wiz.tune) { renderWizardTune(); return; }
+  const encs = d.encoders || [];
+  const encName = ENC_LABEL[f.encoder] || f.encoder || "";
+  const maquinas = (state.workers && state.workers.length ? state.workers : [{ name: "local" }]);
+  const [lo, hi] = d.quality_range || [0, 63];
+  const parecidos = (d.similar || []).map((p) =>
+    `<div class="wsim"><span>${L("Ya tienes", "You already have")} <b>${esc(p.name)}</b> <span class="dim">(${esc(d.quality_name || "RF")} ${esc(String(p.quality))})</span>, ${L("que sirve para esto.", "which fits this.")}</span>
+      <button type="button" class="btn tiny" data-wuse="${esc(p.full)}">${L("Usar ese", "Use it")}</button></div>`).join("");
+  body.innerHTML = `
+    <div class="wsel dim small">${esc(wizSelectionText(sel))}</div>
+    ${parecidos}
+    ${d.error ? `<div class="cwarn">${esc(d.error)}</div>` : ""}
+    <div class="wrow"><label>${L("Objetivo", "Goal")}</label>${wizSeg("goal", f.goal, WIZ_GOALS())}</div>
+    <div class="wrow"><label>${L("Formato", "Format")}</label>${wizSeg("codec", f.codec, [["av1", "AV1", L("más ahorro", "smaller")], ["hevc", "H.265", L("más compatible", "more compatible")]])}</div>
+    <div class="wrow"><label for="wizworker">${L("Máquina", "Machine")}</label>
+      <select id="wizworker">${maquinas.map((w) => `<option value="${esc(w.name)}"${w.name === f.worker ? " selected" : ""}>${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}${w.online === false ? L(" (sin conexión)", " (offline)") : ""}</option>`).join("")}</select></div>
+    <div class="wrow"><label for="wizenc">${L("Codificador", "Encoder")}</label>
+      <div><select id="wizenc"${encs.length ? "" : " disabled"}>${encs.map((o) =>
+        `<option value="${o.encoder}"${o.encoder === f.encoder ? " selected" : ""}>${esc(ENC_LABEL[o.encoder] || o.encoder)}${o.ten_bit ? " · 10 bits" : ""} — ${o.hardware ? L("por hardware, rápido", "hardware, fast") : L("por software, mejor calidad por MB", "software, best quality per MB")}</option>`).join("")}</select></div></div>
+    <div class="wrow"><label>${L("Resolución", "Resolution")}</label>${wizSeg("resolution", f.resolution, [["", L("Mantener", "Keep")], ["1080", L("Máx. 1080p", "Max 1080p")], ["720", L("Máx. 720p", "Max 720p")]])}</div>
+    <div class="wrow"><label>${L("Audio", "Audio")}</label><div>${wizSeg("audio", f.audio, [["copy", L("Copiar si se puede", "Copy when possible")], ["opus_stereo", L("Opus estéreo", "Opus stereo")]])}
+      <div class="dim small">${f.audio === "opus_stereo"
+        ? L("Recodifica todo a Opus estéreo (128 kbps): ideal para cursos y grabaciones.", "Re-encodes everything to stereo Opus (128 kbps): great for courses and recordings.")
+        : L("Copia el audio tal cual; lo que el formato no admita pasa a Opus.", "Copies the audio as is; anything the format can't hold becomes Opus.")}</div></div></div>
+    <div class="wrow"><label for="wizq">${esc(d.quality_name || "RF")}</label>
+      <div><input id="wizq" type="number" step="1" min="${lo}" max="${hi}" value="${esc(String(f.quality ?? ""))}">
+        ${wiz.dirty.quality ? ` <button type="button" class="tadd" data-wreset="quality">${L("Volver a lo propuesto", "Back to the suggestion")}</button>` : ""}
+        <div class="dim small">${esc(wizBasisText(d.quality, encName))}</div></div></div>
+    <div class="wrow"><label for="wizname">${L("Nombre", "Name")}</label><input id="wizname" type="text" maxlength="80" value="${esc(f.name || "")}"></div>
+    <label class="wtune"><input type="checkbox" id="wiztune"${f.tune ? " checked" : ""}${sel.sample ? "" : " disabled"}>
+      <span>${L("Afinar ahora", "Tune now")} <span class="dim">— ${L("busca el RF exacto con", "finds the exact RF with")} «${esc((sel.sample || "").split("/").pop())}» (${L("unos minutos", "a few minutes")})</span></span></label>`;
+  $("#wizok").textContent = f.tune ? L("Crear y afinar", "Create and tune") : L("Crear y elegir", "Create and select");
+  $("#wizok").disabled = !encs.length;
+  $("#wizcancel").textContent = L("Cancelar", "Cancel");
+  $("#wiznote").textContent = L("Se guarda en «Importados».", "Saved under «Importados».");
+}
+
+function renderWizardTune() {
+  const t = wiz.tune;
+  const body = $("#wizbody");
+  const hist = (t.history || []).map((h) =>
+    `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}">${esc(wiz.d.quality_name || "RF")} ${esc(String(h.quality))} → ${esc(fmtSsim(h.ssim))}</span>`).join("");
+  const fin = t.status !== "running";
+  body.innerHTML = `
+    <div class="wtunebox">
+      <div><b>${esc(tuneStatusText(t))}</b> · ${L("objetivo", "target")} ${esc(fmtSsim(t.target, null))}</div>
+      ${hist ? `<div class="tunehistory">${hist}</div>` : `<div class="dim small">${L("Cortando y convirtiendo los fragmentos de prueba…", "Cutting and converting the test clips…")}</div>`}
+      ${t.status === "done" ? `<div class="cnote">${L(`Guardado en el perfil: ${esc(wiz.d.quality_name || "RF")} <b>${esc(String(t.result_quality))}</b> (${esc(fmtSsim(t.ssim))}).`, `Saved into the profile: ${esc(wiz.d.quality_name || "RF")} <b>${esc(String(t.result_quality))}</b> (${esc(fmtSsim(t.ssim))}).`)}</div>` : ""}
+      ${fin && t.status !== "done" ? `<div class="cwarn">${esc(t.message || tuneStatusText(t))}</div>` : ""}
+      ${fin ? "" : `<div class="dim small">${L("Puedes cerrar: el RF se guarda en el perfil al terminar (lo ves en Perfiles). Si conviertes antes, se usa el RF propuesto.", "You can close this: the RF is saved into the profile when done (see Perfiles). If you convert before, the suggested RF is used.")}</div>`}
+    </div>`;
+  $("#wizok").textContent = fin ? L("Listo", "Done") : L("Seguir en segundo plano", "Keep going in the background");
+  $("#wizok").disabled = false;
+  $("#wizcancel").textContent = fin ? L("Cerrar", "Close") : L("Cancelar afinado", "Cancel tuning");
+  $("#wiznote").textContent = "";
+}
+
+async function wizPollTune() {
+  clearTimeout(wiz.timer);
+  if (!wiz.tune || $("#wizmodal").hidden) return;
+  try {
+    const d = await (await fetch("/api/tunes?limit=10")).json();
+    const t = (d.tunes || []).find((x) => x.id === wiz.tune.id);
+    if (t) wiz.tune = t;
+  } catch (e) { /* se reintenta */ }
+  renderWizard();
+  if (wiz.tune.status === "running") wiz.timer = setTimeout(wizPollTune, 2000);
+  else loadPresets();                           // el RF nuevo en el desplegable
+}
+
+function openWizard() {
+  const paths = [...state.selected];
+  if (!paths.length) {
+    toast(L("Marca primero los ficheros para los que quieres el perfil", "First tick the files you want the profile for"), "bad");
+    return;
+  }
+  wiz.paths = paths;
+  wiz.d = null;
+  wiz.tune = null;
+  wiz.dirty = {};
+  wiz.f = { goal: "balanced", codec: "av1", worker: state.worker || "local", encoder: null,
+            resolution: "", audio: "copy", tune: false };
+  $("#wiztitle").textContent = L(`Nuevo perfil para ${paths.length} fichero${paths.length === 1 ? "" : "s"}`,
+                                 `New profile for ${paths.length} file${paths.length === 1 ? "" : "s"}`);
+  $("#wizbody").innerHTML = `<div class="dim small">${L("Mirando los ficheros…", "Looking at the files…")}</div>`;
+  $("#wizok").textContent = L("Crear y elegir", "Create and select");
+  $("#wizok").disabled = true;
+  $("#wizcancel").textContent = L("Cancelar", "Cancel");
+  $("#wiznote").textContent = "";
+  $("#wizmodal").hidden = false;
+  wizPropose();
+}
+
+function closeWizard() {
+  clearTimeout(wiz.timer);
+  $("#wizmodal").hidden = true;
+}
+
+async function wizCreate() {
+  const f = wiz.f;
+  if (!String(f.name || "").trim()) { toast(L("Ponle un nombre al perfil", "Give the profile a name"), "bad"); $("#wizname").focus(); return; }
+  const r = await fetch("/api/presets/wizard/create", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fields: { name: f.name.trim(), encoder: f.encoder, ten_bit: f.ten_bit,
+                                     quality: f.quality, resolution: f.resolution, audio: f.audio } }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(d.detail || L("No se pudo crear el perfil", "Could not create the profile"), "bad", 7000); return; }
+  // queda elegido, y con la máquina del asistente (la que tiene el codificador)
+  state.preset = d.full;
+  await loadPresets();
+  state.worker = f.worker;
+  if ($("#worker")) $("#worker").value = f.worker;
+  renderSelbar();
+  if (!f.tune) {
+    closeWizard();
+    toast(L(`Perfil «${d.name}» creado y elegido`, `Profile “${d.name}” created and selected`), "ok");
+    return;
+  }
+  try {
+    const rt = await fetch("/api/tunes", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preset: d.full, path: wiz.d.selection.sample, worker: f.worker,
+                             target: wiz.d.target }),
+    });
+    const dt = await rt.json().catch(() => ({}));
+    if (!rt.ok) throw new Error(dt.detail || rt.status);
+    wiz.tune = dt.tune;
+    renderWizard();
+    wizPollTune();
+  } catch (e) {
+    closeWizard();
+    toast(L(`Perfil creado, pero no se pudo afinar: ${e.message}`, `Profile created, but tuning failed: ${e.message}`), "bad", 8000);
+  }
+}
+
+(() => {
+  const body = $("#wizbody");
+  body.addEventListener("click", (e) => {
+    const seg = e.target.closest("[data-wseg]");
+    if (seg) {
+      const k = seg.dataset.wseg;
+      wiz.f[k] = seg.dataset.v;
+      if (k === "audio") { wiz.dirty.audio = true; renderWizard(); return; }
+      if (k === "codec") wiz.f.encoder = null;      // el codificador depende del formato
+      wizPropose();
+      return;
+    }
+    const use = e.target.closest("[data-wuse]");
+    if (use) {
+      state.preset = use.dataset.wuse;
+      $("#preset").value = state.preset;
+      state.worker = wiz.f.worker;
+      if ($("#worker")) $("#worker").value = wiz.f.worker;
+      closeWizard();
+      toast(L("Perfil elegido", "Profile selected"), "ok");
+      return;
+    }
+    const reset = e.target.closest("[data-wreset]");
+    if (reset) { wiz.dirty[reset.dataset.wreset] = false; wizPropose(); }
+  });
+  body.addEventListener("change", (e) => {
+    const id = e.target.id;
+    if (id === "wizworker") { wiz.f.worker = e.target.value; wiz.f.encoder = null; wizPropose(); }
+    else if (id === "wizenc") { wiz.f.encoder = e.target.value; wiz.dirty.quality = false; wizPropose(); }
+    else if (id === "wiztune") { wiz.f.tune = e.target.checked; renderWizard(); }
+  });
+  body.addEventListener("input", (e) => {
+    const id = e.target.id;
+    if (id === "wizq") { wiz.f.quality = e.target.value; wiz.dirty.quality = true; }
+    else if (id === "wizname") { wiz.f.name = e.target.value; wiz.dirty.name = true; }
+  });
+  $("#wizclose").addEventListener("click", closeWizard);
+  $("#wizcancel").addEventListener("click", async () => {
+    if (wiz.tune && wiz.tune.status === "running") {
+      await fetch(`/api/tunes/${wiz.tune.id}`, { method: "DELETE" }).catch(() => null);
+      toast(L("Afinado cancelado: el perfil se queda con el RF propuesto", "Tuning cancelled: the profile keeps the suggested RF"));
+    }
+    closeWizard();
+  });
+  $("#wizok").addEventListener("click", async () => {
+    if (wiz.tune) { closeWizard(); return; }
+    const b = $("#wizok");
+    b.disabled = true;
+    try { await wizCreate(); } finally { if (!$("#wizmodal").hidden && !wiz.tune) b.disabled = false; }
+  });
+  $("#wizmodal").addEventListener("keydown", (e) => { if (e.key === "Escape") closeWizard(); });
+})();
 
 /* ---------------- máquinas ---------------- */
 async function loadWorkers() {

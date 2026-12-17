@@ -249,6 +249,21 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
   </div>
 </div>
 
+<div class="modal" id="wizmodal" hidden>
+  <div class="modalbox wizbox" role="dialog" aria-modal="true" aria-labelledby="wiztitle">
+    <div class="modalhead">
+      <b id="wiztitle"></b>
+      <button class="btn tiny ghost" id="wizclose" aria-label="Cerrar">✕</button>
+    </div>
+    <div class="wizbody" id="wizbody"></div>
+    <div class="modalactions wizfoot">
+      <span class="dim small" id="wiznote"></span>
+      <button class="btn ghost" id="wizcancel"></button>
+      <button class="btn" id="wizok"></button>
+    </div>
+  </div>
+</div>
+
 <div class="modal" id="confirmmodal" hidden>
   <div class="modalbox confirmbox" role="alertdialog" aria-modal="true" aria-labelledby="confirmtitle">
     <div class="modalhead"><b id="confirmtitle"></b></div>

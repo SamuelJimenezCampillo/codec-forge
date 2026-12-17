@@ -94,3 +94,9 @@ class TestAsistentePerfil(Base):
         self.assertEqual(c.post("/api/presets/wizard", json={"paths": []}).status_code, 400)
         r = c.post("/api/presets/wizard/create", json={"fields": {"name": "X", "encoder": "nada"}})
         self.assertEqual(r.status_code, 400)
+
+    def test_nombre_de_carpeta_con_sentido(self):
+        self.assertEqual(wizard._folder_name("/media/Series/Serie X/T1"), "Serie X")
+        self.assertEqual(wizard._folder_name("/media/Series/Lost/Temporada 2"), "Lost")
+        self.assertEqual(wizard._folder_name("/media/Series/Lost/Season.03"), "Lost")
+        self.assertEqual(wizard._folder_name("/media/Cursos/Python"), "Python")
