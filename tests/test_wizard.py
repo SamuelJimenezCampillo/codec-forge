@@ -100,3 +100,43 @@ class TestAsistentePerfil(Base):
         self.assertEqual(wizard._folder_name("/media/Series/Lost/Temporada 2"), "Lost")
         self.assertEqual(wizard._folder_name("/media/Series/Lost/Season.03"), "Lost")
         self.assertEqual(wizard._folder_name("/media/Cursos/Python"), "Python")
+
+    def test_estimacion_de_tamano_y_tiempo(self):
+        sel = {"size": 1000, "_pixels": [(100, 1920, 1080, 24)]}
+        rate = 1920 * 1080 * 24 * 4                     # 4× tiempo real
+        # medido: 40 % del tamaño con RF 30; con RF 36 (6 más) la mitad
+        tam, seg = wizard.estimate(sel, "svt_av1", 36, (0.4, 30.0, rate))
+        self.assertEqual(tam, 200)
+        self.assertEqual(seg, 25)
+        # con tope de 720p se convierten menos píxeles: más rápido
+        _t, seg720 = wizard.estimate(sel, "svt_av1", 36, (0.4, 30.0, rate), "720")
+        self.assertLess(seg720, seg)
+        # sin medidas no se inventa nada
+        self.assertEqual(wizard.estimate(sel, "svt_av1", 36, (None, None, None)), (None, None))
+
+    def test_los_objetivos_traen_su_estimacion(self):
+        ruta = os.path.join(LIB, "Cursos", "b.mp4")
+        self.conn.execute("INSERT INTO files (path, name, dir, size, width, height, fps, duration, vcodec)"
+                          " VALUES (?,?,?,?,?,?,?,?,?)",
+                          (ruta, "b.mp4", os.path.dirname(ruta), 1000, 1920, 1080, 24, 100, "h264"))
+        jid = self.add_job("B.mkv", status="done", preset_full="AV1 Prueba", ssim=0.98)
+        self.conn.execute("INSERT INTO stats (job_id, preset_full, target, in_size, out_size, duration,"
+                          " seconds, width, height, fps, worker) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                          (jid, "AV1 Prueba", "av1", 1000, 400, 100, 25, 1920, 1080, 24, "local"))
+        self.conn.commit()
+        d = wizard.propose([ruta], "local", "av1", "balanced")
+        self.assertEqual([g["goal"] for g in d["goals"]], ["quality", "balanced", "saving"])
+        tam = [g["size"] for g in d["goals"]]
+        self.assertTrue(tam[0] > tam[1] > tam[2])         # más calidad, más tamaño
+        self.assertTrue(all(g["seconds"] for g in d["goals"]))
+        self.assertNotIn("_pixels", d["selection"])
+
+    def test_cambia_a_una_maquina_que_pueda(self):
+        tiene = {"local": ["x265"], "ganimedes": ["qsv_av1"]}
+        with mock.patch.object(jobs, "machine_encoders", side_effect=lambda w: tiene.get(w or "local")), \
+             mock.patch.object(jobs, "workers_status", return_value=[
+                 {"name": "local", "online": True}, {"name": "ganimedes", "online": True}]):
+            self.assertEqual(wizard.pick_machine("local", "hevc"), ("local", None))
+            maquina, aviso = wizard.pick_machine("local", "av1")
+        self.assertEqual(maquina, "ganimedes")
+        self.assertIn("ganimedes", aviso)

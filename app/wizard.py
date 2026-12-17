@@ -86,7 +86,7 @@ def selection_summary(paths):
         for i in range(0, len(rutas), 500):
             trozo = rutas[i:i + 500]
             filas += [dict(r) for r in conn.execute(
-                "SELECT path, height, vcodec, size, duration, audios FROM files"
+                "SELECT path, width, height, fps, vcodec, size, duration, audios FROM files"
                 f" WHERE path IN ({','.join('?' * len(trozo))})", trozo)]
     finally:
         conn.close()
@@ -110,9 +110,14 @@ def selection_summary(paths):
     muestra = candidatos[len(candidatos) // 2]["path"] if candidatos else (rutas[0] if rutas else None)
     comun = os.path.commonpath(rutas) if len(rutas) > 1 else os.path.dirname(rutas[0])
     carpeta = _folder_name(comun)
+    # píxeles × segundos de vídeo a convertir: con la velocidad medida de la
+    # máquina da el tiempo (por resolución de salida, ver estimate())
+    pixeles = [(f.get("duration") or 0, f.get("width") or 0, f.get("height") or 0, f.get("fps") or 0)
+               for f in filas]
     return {
         "count": len(rutas),
         "known": len(filas),
+        "_pixels": pixeles,
         "size": sum(f.get("size") or 0 for f in filas),
         "duration": sum(f.get("duration") or 0 for f in filas),
         "heights": {str(k): v for k, v in alturas.most_common()},
@@ -183,7 +188,7 @@ def _fit(puntos):
     return ms - b * mq, b
 
 
-def suggest_quality(encoder, target, height=1080):
+def suggest_quality(encoder, target, height=1080, puntos=None):
     """RF/ICQ propuesto y en qué se basa.
 
     Devuelve {"quality", "basis": history|history_one|typical, "samples",
@@ -192,7 +197,7 @@ def suggest_quality(encoder, target, height=1080):
     """
     lo, hi = jobs.quality_range(encoder)
     slope_def = SLOPE.get(encoder, DEFAULT_SLOPE)
-    puntos = _history(encoder)
+    puntos = _history(encoder) if puntos is None else puntos
     # mejor con la misma resolución, si hay bastantes
     mismos = [p for p in puntos if _height_bucket(p[2]) == _height_bucket(height)]
     if len(mismos) >= MIN_POINTS_FIT:
@@ -220,6 +225,80 @@ def suggest_quality(encoder, target, height=1080):
     avg = (sum(s for _q, s, _h in puntos) / len(puntos)) if puntos else None
     return {"quality": round(q), "basis": basis, "samples": len(puntos),
             "avg_ssim": round(avg, 4) if avg is not None else None}
+
+
+# ------------------------------------------------------------ estimación
+RF_HALVES = 6          # puntos de RF/ICQ que reducen el tamaño más o menos a la mitad
+
+
+def _measured(encoder, target_codec, worker):
+    """Lo medido con ese codificador: (ratio de tamaño, RF medio, píxeles/s en
+    esa máquina). Cada cosa puede ser None. Si no hay nada del codificador,
+    el ratio y la velocidad generales del formato (jobs.estimates)."""
+    perfiles = {p["full"]: p for p in jobs.load_presets()}
+    conn = db.connect()
+    try:
+        filas = [dict(r) for r in conn.execute(
+            "SELECT preset_full, worker, in_size, out_size, duration, seconds, width, height, fps"
+            " FROM stats WHERE target = ?", (target_codec,)).fetchall()]
+        general = jobs.estimates(conn, target_codec, None, worker)
+    finally:
+        conn.close()
+    mias = [(f, perfiles[f["preset_full"]]) for f in filas
+            if f["preset_full"] in perfiles and _base(perfiles[f["preset_full"]].get("encoder")) == encoder]
+    con_tam = [(f, p) for f, p in mias if f["in_size"] and f["out_size"] and p.get("quality") is not None]
+    ratio = q_ref = None
+    if con_tam:
+        ratio = sum(f["out_size"] for f, _p in con_tam) / sum(f["in_size"] for f, _p in con_tam)
+        q_ref = sum(float(p["quality"]) for _f, p in con_tam) / len(con_tam)
+    en_maquina = [f for f, _p in mias if (f["worker"] or jobs.LOCAL_WORKER) == (worker or jobs.LOCAL_WORKER)
+                  and f["duration"] and f["seconds"]]
+    rate = None
+    if en_maquina:
+        px = sum(jobs._px_rate(f["width"], f["height"], f["fps"]) * f["duration"] for f in en_maquina)
+        seg = sum(f["seconds"] for f in en_maquina)
+        rate = px / seg if seg else None
+    if rate is None:
+        rate = general.get("throughput")
+    if ratio is None and general.get("ratio"):
+        ratio, q_ref = general["ratio"], None
+    return ratio, q_ref, rate
+
+
+def estimate(sel, encoder, quality, measured, resolution=""):
+    """Tamaño (bytes) y tiempo (s) estimados para la selección, o None."""
+    ratio, q_ref, rate = measured
+    tam = seg = None
+    if ratio and sel.get("size"):
+        if q_ref is not None:
+            # más RF = fichero más pequeño (VideoToolbox va al revés)
+            sentido = 1 if GOAL_STEP.get(encoder, DEFAULT_STEP) > 0 else -1
+            escala = abs(GOAL_STEP.get(encoder, DEFAULT_STEP)) / DEFAULT_STEP
+            ratio = ratio * 2 ** (-sentido * (float(quality) - q_ref) / (RF_HALVES * escala))
+        tam = int(sel["size"] * min(ratio, 1.5))
+    if rate:
+        tope = int(jobs.CREATOR_RESOLUTIONS[resolution][1]) if resolution in jobs.CREATOR_RESOLUTIONS else 0
+        px = 0.0
+        for dur, w, h, fps in sel.get("_pixels") or []:
+            f = (tope / h) ** 2 if tope and h and h > tope else 1.0
+            px += jobs._px_rate(w, h, fps) * dur * f
+        seg = int(px / rate) if px else None
+    return tam, seg
+
+
+def pick_machine(worker, codec):
+    """La máquina en la que convertir: la elegida si tiene algún codificador
+    del formato; si no, la primera conectada que lo tenga. (máquina, aviso)."""
+    worker = worker or jobs.LOCAL_WORKER
+    if encoder_options(worker, codec):
+        return worker, None
+    for w in jobs.workers_status():
+        nombre = w.get("name")
+        if nombre and nombre != worker and w.get("online") and encoder_options(nombre, codec):
+            quien = jobs._server_name() if nombre == jobs.LOCAL_WORKER else nombre
+            return nombre, jobs._T(f"Se convertirá en {quien}: la máquina elegida no tiene codificador de ese formato.",
+                                   f"It will run on {quien}: the chosen machine has no encoder for that format.")
+    return worker, None
 
 
 # ------------------------------------------------------------ parecidos
@@ -250,20 +329,33 @@ def propose(paths, worker=jobs.LOCAL_WORKER, codec="av1", goal="balanced",
     codec = codec if codec in ENCODER_PREF else "av1"
     goal = goal if goal in GOALS else "balanced"
     sel = selection_summary(paths)
+    worker, aviso_maquina = pick_machine(worker, codec)
     opciones = encoder_options(worker, codec)
     if not opciones:
-        return {"selection": sel, "encoders": [], "error": jobs._T(
+        return {"selection": {k: v for k, v in sel.items() if not k.startswith("_")},
+                "encoders": [], "error": jobs._T(
             "esa máquina no tiene ningún codificador de ese formato",
             "that machine has no encoder for that format")}
     elegido = next((o for o in opciones if o["encoder"] == encoder), opciones[0])
     alto = int(jobs.CREATOR_RESOLUTIONS[resolution][1]) if resolution in jobs.CREATOR_RESOLUTIONS else 0
     altura = min(alto or sel.get("main_height") or 1080, sel.get("main_height") or alto or 1080)
     target = GOALS[goal]
-    calidad = suggest_quality(elegido["encoder"], target, altura)
+    puntos = _history(elegido["encoder"])
+    medido = _measured(elegido["encoder"], codec, worker)
+    objetivos = []
+    for g, t in GOALS.items():
+        q = suggest_quality(elegido["encoder"], t, altura, puntos)
+        tam, seg = estimate(sel, elegido["encoder"], q["quality"], medido, resolution)
+        objetivos.append({"goal": g, "target": t, "quality": q["quality"],
+                          "size": tam, "seconds": seg})
+    calidad = suggest_quality(elegido["encoder"], target, altura, puntos)
     estereo = sel.get("max_channels", 0) <= 2
     nombre_fmt = "AV1" if codec == "av1" else "H.265"
+    sel = {k: v for k, v in sel.items() if not k.startswith("_")}
     return {
         "selection": sel,
+        "worker": worker, "machine_note": aviso_maquina,
+        "goals": objetivos,
         "codec": codec, "goal": goal, "target": target,
         "encoders": opciones, "encoder": elegido,
         "quality": calidad,
