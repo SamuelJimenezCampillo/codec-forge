@@ -302,24 +302,33 @@ def pick_machine(worker, codec):
 
 
 # ------------------------------------------------------------ parecidos
-def similar_presets(encoder, quality, resolution):
-    """Perfiles que ya existen y servirían igual (mismo codificador, RF
-    parecido y mismo tope de resolución): para no crear duplicados."""
+def similar_presets(encoder, quality, resolution, folder=""):
+    """Perfiles que ya existen y servirían igual, para no crear duplicados.
+
+    Primero los hechos para esta carpeta (su nombre la lleva) con el mismo
+    codificador, aunque su RF sea otro: suelen estar afinados para ella.
+    Después, los del mismo codificador con un RF parecido. En los dos casos,
+    con el mismo tope de resolución.
+    """
     alto = int(jobs.CREATOR_RESOLUTIONS[resolution][1]) if resolution in jobs.CREATOR_RESOLUTIONS else None
-    out = []
+    carpeta = (folder or "").strip().lower()
+    propios, parecidos = [], []
     for p in jobs.visible_presets():
         if _base(p.get("encoder")) != encoder or p.get("quality") is None:
             continue
         if p.get("quality_type") not in (None, 2):
             continue
-        if abs(float(p["quality"]) - float(quality)) > 2:
-            continue
         tope = int(p.get("height") or 0) or None
         if alto and tope and tope != alto:
             continue
-        out.append({"full": p["full"], "name": p["name"], "quality": p["quality"],
-                    "encoder": p.get("encoder")})
-    return out[:3]
+        item = {"full": p["full"], "name": p["name"], "quality": p["quality"],
+                "encoder": p.get("encoder")}
+        if carpeta and carpeta in (p.get("name") or "").lower():
+            item["for_folder"] = True
+            propios.append(item)
+        elif abs(float(p["quality"]) - float(quality)) <= 2:
+            parecidos.append(item)
+    return (propios + parecidos)[:3]
 
 
 # ------------------------------------------------------------ propuesta
@@ -365,7 +374,8 @@ def propose(paths, worker=jobs.LOCAL_WORKER, codec="av1", goal="balanced",
         "audio": "copy",
         "audio_hint": "stereo" if estereo else "multichannel",
         "name": f"{(sel.get('folder') or '').strip() or nombre_fmt} — {nombre_fmt} {round(target * 100)} %"[:80],
-        "similar": similar_presets(elegido["encoder"], calidad["quality"], resolution),
+        "similar": similar_presets(elegido["encoder"], calidad["quality"], resolution,
+                                   sel.get("folder", "")),
     }
 
 

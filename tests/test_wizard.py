@@ -140,3 +140,10 @@ class TestAsistentePerfil(Base):
             maquina, aviso = wizard.pick_machine("local", "av1")
         self.assertEqual(maquina, "ganimedes")
         self.assertIn("ganimedes", aviso)
+
+    def test_primero_el_perfil_hecho_para_esa_carpeta(self):
+        wizard.create({"name": "Cursos — AV1 98 %", "encoder": "svt_av1", "quality": 44})
+        sim = wizard.similar_presets("svt_av1", 32, "", "Cursos")
+        self.assertEqual(sim[0]["full"], "Importados/Cursos — AV1 98 %")     # RF 44, pero es suyo
+        self.assertTrue(sim[0]["for_folder"])
+        self.assertIn("AV1 Prueba", [p["full"] for p in sim])                # RF 30, parecido
