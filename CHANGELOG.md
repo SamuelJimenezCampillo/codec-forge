@@ -1,5 +1,33 @@
 # Cambios
 
+## 1.5.7 — 2026-12-17
+
+- **«Nuevo perfil…» en la Biblioteca** (PR #28 de @dgongut, con los arreglos de
+  la revisión): con ficheros marcados, un asistente mira lo seleccionado
+  (resoluciones, códecs, audio y tamaño) y propone un perfil. Si ya hay uno que
+  sirve lo enseña primero (**Solo elegirlo** / **Usar y convertir**); si no,
+  se elige cuánto ahorrar (**Máxima calidad 99 %**, **Equilibrado 98 %**
+  recomendado, **Máximo ahorro 96 %**) y el formato (**AV1** u **H.265**), con
+  estimación de tamaño y tiempo si hay medidas. **Más opciones** deja fijar
+  máquina, codificador (10 bits si existe), resolución máxima, audio (copiar u
+  Opus estéreo), CRF, nombre y **Afinar el CRF** con barra de progreso que
+  nunca retrocede. **Crear y convertir** encola la conversión; **Solo crear**
+  guarda el perfil en **Importados**. El afinado sigue en segundo plano si se
+  cierra el diálogo, refresca los perfiles y avisa al terminar con el RF nuevo.
+- **Arreglos de la revisión**:
+  - Los perfiles parecidos comparan la resolución de salida real (tope del
+    perfil o la del original): con «Mantener» ya no se ofrece uno que recorte.
+  - El diálogo coge el foco al abrir, Escape cierra desde cualquier control y
+    el foco vuelve a donde estaba; el botón de cerrar lleva `aria-label`
+    traducido.
+  - `create()` exige calidad numérica dentro del rango del codificador (un RF
+    vacío ya no guarda en silencio el del perfil base); «Solo crear» se
+    deshabilita mientras carga la propuesta y sin codificador disponible.
+  - La estimación sin medidas del codificador escala por RF con el valor
+    típico (los tres objetivos ya no dan el mismo tamaño).
+  - Ficheros en la raíz de la biblioteca ya no generan nombre de carpeta.
+  - Pruebas del asistente de 12 a 18 (524 en total) y apartado en el README.
+
 ## 1.5.6 — 2026-12-16
 
 - **«Ver vídeo» en Safari** (PR #23 de dgongut): Safari no abre MKV, así que
