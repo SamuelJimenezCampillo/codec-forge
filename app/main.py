@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, bot, db, jobs, scanner, settings
+from . import auth, bot, db, jobs, scanner, settings, wizard
 from . import version
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
@@ -708,6 +708,40 @@ def presets_creator():
 def presets_create(body: PresetCreate):
     """Crea un perfil en «Importados» a partir de otro, cambiando solo lo pedido."""
     res, err = jobs.create_preset(body.base, body.fields)
+    if err:
+        raise HTTPException(400, err)
+    return res
+
+
+class WizardIn(BaseModel):
+    paths: list[str] = []
+    worker: str = jobs.LOCAL_WORKER
+    codec: str = "av1"
+    goal: str = "balanced"
+    encoder: str | None = None
+    resolution: str = ""
+
+
+@app.post("/api/presets/wizard")
+def presets_wizard(body: WizardIn):
+    """Propuesta de perfil para unos ficheros (asistente de la Biblioteca)."""
+    if not body.paths:
+        raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
+    return wizard.propose(body.paths, body.worker, body.codec, body.goal,
+                          body.encoder, body.resolution)
+
+
+class WizardCreate(BaseModel):
+    fields: dict = {}
+
+
+@app.post("/api/presets/wizard/create")
+def presets_wizard_create(body: WizardCreate):
+    """Crea el perfil del asistente en «Importados»."""
+    try:
+        res, err = wizard.create(body.fields)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     if err:
         raise HTTPException(400, err)
     return res
