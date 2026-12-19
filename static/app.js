@@ -6086,12 +6086,27 @@ $("#presetslist").addEventListener("click", async (e) => {
       if (r0.ok) uso = await r0.json();
     } catch (e) { /* sin uso se pregunta como antes */ }
     const activos = uso ? (uso.activos || 0) + (uso.tunes || 0) : 0;
-    const pregunta = dele.dataset.imported
-      ? L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.${activos ? ` Tiene ${activos} trabajo${activos === 1 ? "" : "s"} en cola o en marcha: se cancelarán.` : ""}`,
-        `Delete the profile “${nombre}”? This cannot be undone.${activos ? ` It has ${activos} job${activos === 1 ? "" : "s"} queued or running: they will be cancelled.` : ""}`)
-      : L(`¿Quitar el perfil «${nombre}» de la lista? Es de fábrica: no se borra del fichero y lo puedes recuperar al final de la lista.${activos ? ` Tiene ${activos} trabajo${activos === 1 ? "" : "s"} en cola o en marcha: se cancelarán.` : ""}`,
-          `Remove the profile “${nombre}” from the list? It is built in: it is not deleted from the file and you can restore it at the end of the list.${activos ? ` It has ${activos} job${activos === 1 ? "" : "s"} queued or running: they will be cancelled.` : ""}`);
-    if (!await askConfirm(pregunta)) return;
+    const nombres = uso && Array.isArray(uso.nombres) ? uso.nombres : [];
+    const base = dele.dataset.imported
+      ? L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`,
+        `Delete the profile “${nombre}”? This cannot be undone.`)
+      : L(`¿Quitar el perfil «${nombre}» de la lista? Es de fábrica: no se borra del fichero y lo puedes recuperar al final de la lista.`,
+        `Remove the profile “${nombre}” from the list? It is built in: it is not deleted from the file and you can restore it at the end of the list.`);
+    let html = `<div class="ctext">${esc(base)}</div>`;
+    if (activos) {
+      html += `<div class="cwarn">⚠ ${esc(L(`Se cancelarán ${activos} trabajo${activos === 1 ? "" : "s"} en cola o en marcha:`,
+        `These ${activos} queued or running job${activos === 1 ? "" : "s"} will be cancelled:`))}</div>`;
+      if (nombres.length) {
+        html += `<ul class="clist">` + nombres.map((n) => {
+          const maq = n.worker && n.worker !== "local" ? n.worker : localName("esta máquina", "this machine");
+          const est = n.tune ? L("afinado", "tuning")
+            : n.status === "running" ? L("en marcha", "running") : L("en cola", "queued");
+          return `<li><b>${esc(n.name || L("(sin nombre)", "(unnamed)"))}</b> <span class="dim">· ${esc(est)} · ${esc(maq)}</span></li>`;
+        }).join("") + `</ul>`;
+      }
+    }
+    if (!await askConfirm({ html, danger: true,
+      ok: activos ? L("Borrar y cancelar", "Delete and cancel") : L("Borrar", "Delete") })) return;
     // la fila se va desvaneciendo y encogiendo antes de desaparecer
     const fila = dele.closest(".plitem");
     if (fila) {

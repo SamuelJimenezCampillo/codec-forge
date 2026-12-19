@@ -1752,9 +1752,24 @@ def preset_usage(full):
         tunes = conn.execute(
             "SELECT COUNT(*) FROM tunes WHERE preset_full = ?"
             " AND status = 'running'", (full,)).fetchone()[0]
+        # nombres para enseñarlos antes de cancelar: primero lo que está en
+        # marcha y luego lo que espera en la cola
+        filas = conn.execute(
+            "SELECT name, worker, status FROM jobs WHERE preset_full = ?"
+            " AND status IN ('queued','running')"
+            " ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END, id",
+            (full,)).fetchall()
+        nombres = [{"name": r["name"] or "", "worker": r["worker"] or "",
+                    "status": r["status"], "tune": False} for r in filas]
+        nombres += [{"name": r["name"] or "", "worker": r["worker"] or "",
+                     "status": "running", "tune": True}
+                    for r in conn.execute(
+                        "SELECT name, worker FROM tunes WHERE preset_full = ?"
+                        " AND status = 'running' ORDER BY id", (full,)).fetchall()]
     finally:
         conn.close()
-    return {"activos": activos, "terminados": terminados, "tunes": tunes}
+    return {"activos": activos, "terminados": terminados, "tunes": tunes,
+            "nombres": nombres}
 
 
 def _cancel_preset_jobs(full):

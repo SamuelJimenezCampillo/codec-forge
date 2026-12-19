@@ -2362,6 +2362,8 @@ class TestBorrarPerfil(Base):
         uso = jobs.preset_usage(full)
         self.assertEqual(uso["activos"], 1)
         self.assertEqual(uso["terminados"], 1)
+        self.assertEqual([(n["name"], n["status"], n["tune"]) for n in uso["nombres"]],
+                         [("a.mkv", "queued", False)])
 
     def test_importado_que_no_existe(self):
         ok, err = jobs.delete_preset("Importados/No existe")
