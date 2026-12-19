@@ -1,5 +1,26 @@
 # Cambios
 
+## 1.5.8 — 2026-12-19
+
+- **Atrás/Adelante con filtros en la URL** (PR #31 de @incari, con los arreglos
+  de la revisión): Biblioteca, Pendientes y Cola recuerdan vista, carpeta y
+  filtros al navegar en el historial; al volver se reconstruye la vista, se
+  recarga Pendientes si cambia la carpeta o cualquier filtro (formato, alcance,
+  perfil, máquina, ocultar convertidos) y los controles (desplegable de
+  formato, botones de alcance, perfil) reflejan el estado.
+- **Afinados visibles en Perfiles**: se ven todas las sesiones en marcha o,
+  si no hay ninguna, la última terminada, con botón fijo arriba a la derecha
+  (Ocultar ✕ / Cancelar).
+- **Afinador con combobox**: el vídeo se busca en directo al escribir, sin
+  Enter ni botón Buscar. «Guardar en copia duplicada» deja el resultado en un
+  perfil nuevo con el nombre pedido, sin tocar el original.
+- **Borrar perfiles con aviso y lista**: antes de borrar o quitar un perfil se
+  consultan los trabajos en cola o en marcha y se enseñan sus nombres, estado
+  y máquina; al confirmar se cancelan. Los remotos en marcha se marcan para
+  parar y cierran por el camino normal, sin dejar salidas parciales huérfanas.
+  Nuevo `GET /api/presets/usage` (incluye `nombres`).
+- Pruebas: 528 en total.
+
 ## 1.5.7 — 2026-12-17
 
 - **«Nuevo perfil…» en la Biblioteca** (PR #28 de @dgongut, con los arreglos de
