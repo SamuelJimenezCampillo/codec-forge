@@ -1739,38 +1739,93 @@ def _clear_imported():
     _presets_cache["mtime"] = None
 
 
-def delete_preset(full):
+def preset_usage(full):
+    """Cuántos trabajos (en cola/en marcha y terminados) usaron el perfil."""
+    conn = db.connect()
+    try:
+        activos = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE preset_full = ?"
+            " AND status IN ('queued','running')", (full,)).fetchone()[0]
+        terminados = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE preset_full = ?"
+            " AND status NOT IN ('queued','running')", (full,)).fetchone()[0]
+        tunes = conn.execute(
+            "SELECT COUNT(*) FROM tunes WHERE preset_full = ?"
+            " AND status = 'running'", (full,)).fetchone()[0]
+    finally:
+        conn.close()
+    return {"activos": activos, "terminados": terminados, "tunes": tunes}
+
+
+def _cancel_preset_jobs(full):
+    """Cancela lo que usa el perfil al borrarlo, para que no quede huérfano.
+
+    Los trabajos en cola se cancelan en la fila; los que están en marcha en
+    otra máquina se marcan y el agente los para en su siguiente latido; los
+    locales en marcha se paran por la cola. Las sesiones de afinado en
+    marcha con ese perfil se cancelan también. Devuelve cuántos eran.
+    """
+    conn = db.connect()
+    try:
+        ids = [r[0] for r in conn.execute(
+            "SELECT id FROM jobs WHERE preset_full = ?"
+            " AND status IN ('queued','running')", (full,)).fetchall()]
+        tune_ids = [r[0] for r in conn.execute(
+            "SELECT id FROM tunes WHERE preset_full = ? AND status = 'running'",
+            (full,)).fetchall()]
+        conn.execute(
+            "UPDATE jobs SET status = 'canceled', finished = ?,"
+            " message = 'perfil borrado'"
+            " WHERE preset_full = ? AND status IN ('queued','running')"
+            " AND COALESCE(worker, ?) != ?", (time.time(), full, LOCAL_WORKER, LOCAL_WORKER))
+        conn.commit()
+    finally:
+        conn.close()
+    # en marcha aquí: cancel() para HandBrake; en cola aquí: cancel() los marca
+    for jid in ids:
+        try:
+            cancel(jid)
+        except Exception:  # noqa: BLE001
+            pass
+    for tid in tune_ids:
+        try:
+            cancel_tune(tid)
+        except Exception:  # noqa: BLE001
+            pass
+    return len(ids) + len(tune_ids)
+
+
+def delete_preset(full, force=False):
     """Borra UN perfil. Devuelve (ok, error).
 
     Los de «Importados» se borran del fichero. Los de `presets.json` (los de
     fábrica y los de la GUI) no se pueden tocar en disco: se quitan de la
     lista (se ocultan) y se pueden recuperar.
-    Si hay trabajos en cola o en marcha con ese perfil no se borra: se
-    quedarían sin perfil al arrancar. Se llevan también sus medidas (tabla
-    `stats`), que con el perfil fuera ya no valen para nada.
+    Con force=True se cancela antes lo que esté en cola o en marcha con ese
+    perfil: si no, al faltar el perfil esos trabajos ya no podrían arrancar.
+    Los trabajos terminados no se tocan (su historial se conserva). Se llevan
+    también sus medidas (tabla `stats`), que con el perfil fuera ya no valen.
     """
     full = (full or "").strip().strip("/")
     if not full:
         return False, _T("sin perfil", "no profile")
+    if not force:
+        uso = preset_usage(full)
+        if uso["activos"] or uso["tunes"]:
+            n = uso["activos"] + uso["tunes"]
+            return False, _T(
+                f"hay {n} trabajo{'s' if n != 1 else ''} en cola o en marcha con ese perfil: "
+                "espera a que termine o cámbialos de perfil antes de borrarlo",
+                f"{n} job{'s' if n != 1 else ''} queued or running use that profile: "
+                "wait for it to finish or switch them before deleting it")
     if not full.startswith("Importados/"):
-        return _hide_preset(full)
+        return _hide_preset(full, force=force)
     nombre = full.split("/", 1)[1]
     importados = {p.get("PresetName"): p for p in imported_nodes()}
     if nombre not in importados:
         return False, _T("no existe ese perfil importado", "no such imported profile")
-    conn = db.connect()
-    try:
-        n = conn.execute(
-            "SELECT COUNT(*) FROM jobs WHERE preset_full = ? AND status IN ('queued','running')",
-            (full,)).fetchone()[0]
-    finally:
-        conn.close()
-    if n:
-        return False, _T(
-            f"hay {n} trabajo{'s' if n != 1 else ''} en cola o en marcha con ese perfil: "
-            "espera a que termine o cámbialos de perfil antes de borrarlo",
-            f"{n} job{'s' if n != 1 else ''} queued or running use that profile: "
-            "wait for it to finish or switch them before deleting it")
+    if force:
+        _cancel_preset_jobs(full)
     importados.pop(nombre)
     out = {"VersionMajor": 1, "VersionMinor": 0, "VersionMicro": 0,
            "PresetList": list(importados.values())}
@@ -1828,7 +1883,7 @@ def visible_presets():
     return [p for p in load_presets() if p["full"] not in ocultos]
 
 
-def _hide_preset(full):
+def _hide_preset(full, force=False):
     """Quita de la lista un perfil de presets.json (no se borra del fichero)."""
     visibles = visible_presets()
     if not any(p["full"] == full for p in visibles):
@@ -1836,13 +1891,16 @@ def _hide_preset(full):
     if len(visibles) <= 1:
         return False, _T("es el único perfil que queda: no se puede quitar",
                          "it is the only profile left: it cannot be removed")
-    n = _jobs_using(full)
-    if n:
-        return False, _T(
-            f"hay {n} trabajo{'s' if n != 1 else ''} en cola o en marcha con ese perfil: "
-            "espera a que termine o cámbialos de perfil antes de borrarlo",
-            f"{n} job{'s' if n != 1 else ''} queued or running use that profile: "
-            "wait for it to finish or switch them before deleting it")
+    if not force:
+        n = _jobs_using(full)
+        if n:
+            return False, _T(
+                f"hay {n} trabajo{'s' if n != 1 else ''} en cola o en marcha con ese perfil: "
+                "espera a que termine o cámbialos de perfil antes de borrarlo",
+                f"{n} job{'s' if n != 1 else ''} queued or running use that profile: "
+                "wait for it to finish or switch them before deleting it")
+    else:
+        _cancel_preset_jobs(full)
     _set_hidden_presets(hidden_presets() + [full])
     if (cfg.get("default_preset") or "").strip() == full:
         cfg.update({"default_preset": ""})
@@ -6414,8 +6472,12 @@ def _tune_prepare(tune_id, src, ext, worker):
 
 
 def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005,
-               background=False):
-    """Crea una sesión de afinado y encola la primera iteración (3 trozos de 10 s)."""
+               background=False, result_preset_name=None):
+    """Crea una sesión de afinado y encola la primera iteración (3 trozos de 10 s).
+
+    Con result_preset_name el RF afinado se guarda en una copia en
+    «Importados» con ese nombre, sin tocar el perfil original.
+    """
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
         raise ValueError(_T("perfil desconocido", "unknown profile"))
@@ -6427,6 +6489,15 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005,
         raise ValueError(_T("ese perfil no tiene RF/ICQ que afinar", "that profile has no RF/ICQ to tune"))
     q0 = float(q0)
     qmin, qmax = p.get("quality_min"), p.get("quality_max")
+    destino = (result_preset_name or "").strip()[:80] or None
+    if destino:
+        if "/" in destino or "\\" in destino or destino in (".", ".."):
+            raise ValueError(_T("el nombre del perfil resultante no puede llevar «/»",
+                                "the resulting profile name cannot contain «/»"))
+        gui_names = {x["name"] for x in load_presets() if not x["imported"]}
+        if destino in gui_names:
+            raise ValueError(_T("ya hay un perfil de HandBrake con ese nombre",
+                                "a HandBrake profile already has that name"))
     target = _tune_num(target, "el SSIM objetivo", "the target SSIM")
     margin = _tune_num(margin, "el margen", "the margin")
     if not 0 < target < 1:
@@ -6446,8 +6517,9 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005,
     try:
         fila = conn.execute(
             "SELECT id FROM tunes WHERE status IN ('running', 'queued')"
-            " AND path = ? AND preset_full = ? AND worker = ? ORDER BY id LIMIT 1",
-            (src, preset, worker or LOCAL_WORKER)).fetchone()
+            " AND path = ? AND preset_full = ? AND worker = ?"
+            " AND COALESCE(result_preset_name, '') = ? ORDER BY id LIMIT 1",
+            (src, preset, worker or LOCAL_WORKER, destino or "")).fetchone()
         if fila:
             return _tune_fields(_tune_get(conn, fila["id"]), with_parts=True)
     finally:
@@ -6460,10 +6532,10 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005,
         try:
             cur = conn.execute(
                 "INSERT INTO tunes (preset_full, preset_name, path, name, worker, target, margin,"
-                " quality, iteration, status, history, clips, created, message)"
-                " VALUES (?,?,?,?,?,?,?,?,?, 'running', '[]', '[]', ?, ?)",
+                " quality, iteration, status, history, clips, result_preset_name, created, message)"
+                " VALUES (?,?,?,?,?,?,?,?,?, 'running', '[]', '[]', ?, ?, ?)",
                 (preset, p["name"], src, os.path.basename(src), worker or LOCAL_WORKER,
-                 target, margin, q0, 1, time.time(),
+                 target, margin, q0, 1, destino, time.time(),
                  _T("preparando los fragmentos del afinado…",
                     "preparing the tuning clips…")))
             tune_id = cur.lastrowid
@@ -6506,10 +6578,10 @@ def start_tune(preset, path, worker=LOCAL_WORKER, target=0.98, margin=0.005,
         try:
             cur = conn.execute(
                 "INSERT INTO tunes (preset_full, preset_name, path, name, worker, target, margin,"
-                " quality, iteration, status, history, clips, created)"
-                " VALUES (?,?,?,?,?,?,?,?,?, 'running', '[]', ?, ?)",
+                " quality, iteration, status, history, clips, result_preset_name, created)"
+                " VALUES (?,?,?,?,?,?,?,?,?, 'running', '[]', ?, ?, ?)",
                 (preset, p["name"], src, os.path.basename(src), worker or LOCAL_WORKER,
-                 target, margin, q0, 1, json.dumps(clips, ensure_ascii=False), time.time()))
+                 target, margin, q0, 1, json.dumps(clips, ensure_ascii=False), destino, time.time()))
             tune_id = cur.lastrowid
             tune = _tune_get(conn, tune_id)
             _tune_enqueue(conn, tune, q0, 1)
@@ -6600,6 +6672,47 @@ def _tune_next(history, target, margin, qmin, qmax):
     return cand
 
 
+def _tune_save_copy(full, quality, destino):
+    """Guarda el RF afinado en una copia en «Importados» con otro nombre.
+
+    Nunca pisa el perfil original (ni aunque ya sea importado): si el nombre
+    ya existe, se le añade « (1)», « (2)»… para no sobrescribir nada.
+    """
+    nodo = _preset_node(full)
+    if nodo is None:
+        return None, _T("no existe ese perfil", "no such profile")
+    if nodo.get("VideoQualityType") not in (None, 2):
+        return None, _T("ese perfil usa bitrate, no CRF", "that profile uses bitrate, not CRF")
+    try:
+        q = float(str(quality).replace(",", "."))
+    except (TypeError, ValueError):
+        return None, _T("la calidad (CRF) tiene que ser un número",
+                        "quality (CRF) must be a number")
+    lo, hi = quality_range(nodo.get("VideoEncoder"))
+    if not lo <= q <= hi:
+        return None, _T(f"la calidad de {nodo.get('VideoEncoder') or 'este perfil'} va de {lo:g} a {hi:g}",
+                        f"quality for {nodo.get('VideoEncoder') or 'this profile'} goes from {lo:g} to {hi:g}")
+    nodo["VideoQualityType"] = 2
+    nodo["VideoQualitySlider"] = round(q, 2)
+    importados = {p.get("PresetName"): p for p in imported_nodes()}
+    gui_names = {p["name"] for p in load_presets() if not p["imported"]}
+    nombre = destino
+    if nombre in gui_names:
+        nombre = f"{nombre} (importado)"
+    base, n = nombre, 1
+    while nombre in importados:
+        nombre = f"{base} ({n})"
+        n += 1
+    nodo["PresetName"] = nombre
+    importados[nombre] = nodo
+    _guardar_importados(importados)
+    full_nuevo = f"Importados/{nombre}"
+    return {"full": full_nuevo, "name": nombre,
+            "quality": nodo.get("VideoQualitySlider"),
+            "speed": nodo.get("VideoPreset"),
+            "samples": count_preset_stats(full_nuevo)}, None
+
+
 def _tune_finish(tune_id, quality, ssim, history, status, message, launch_test=True):
     """Guarda el RF en el perfil y cierra la sesión (limpia los trozos)."""
     with _TUNE_LOCK:
@@ -6613,6 +6726,9 @@ def _tune_finish(tune_id, quality, ssim, history, status, message, launch_test=T
         res_full = res_name = None
         err = None
         actual = None
+        destino = (tune.get("result_preset_name") or "").strip() or None
+        _tune_orig_full = tune["preset_full"]
+        _tune_orig_name = tune["preset_name"]
         try:
             for p in load_presets():
                 if p["full"] == tune["preset_full"]:
@@ -6620,7 +6736,16 @@ def _tune_finish(tune_id, quality, ssim, history, status, message, launch_test=T
                     break
         except Exception:  # noqa: BLE001
             pass
-        if quality is not None and actual is not None and abs(float(actual) - float(quality)) < 1e-6:
+        if destino:
+            # guarda en una copia con el nombre pedido, sin tocar el original
+            if quality is not None:
+                try:
+                    res, err = _tune_save_copy(tune["preset_full"], quality, destino)
+                    if res:
+                        res_full, res_name = res.get("full"), res.get("name")
+                except Exception as e:  # noqa: BLE001
+                    err = f"{type(e).__name__}: {e}"[:160]
+        elif quality is not None and actual is not None and abs(float(actual) - float(quality)) < 1e-6:
             # ya tenía ese RF: no hace falta tocar el perfil
             res_full, res_name = tune["preset_full"], tune["preset_name"]
         elif quality is not None:

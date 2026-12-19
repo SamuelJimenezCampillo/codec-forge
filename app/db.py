@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS tunes (
     message     TEXT,
     history     TEXT,       -- JSON: [{quality, ssim, parts:[...]}]
     clips       TEXT,       -- JSON: [{at, src, duration}]
+    result_preset_name TEXT,  -- si se afina guardando en una copia con otro nombre
     created     REAL,
     finished    REAL
 );
@@ -176,6 +177,7 @@ MIGRATIONS = [
     # prueba independiente que valida el RF antes de guardarlo en el perfil
     ("jobs", "verify_tune", "INTEGER"),
     ("tunes", "verify_job", "INTEGER"),
+    ("tunes", "result_preset_name", "TEXT"),
     ("jobs", "est_size", "INTEGER"),
     ("jobs", "est_seconds", "REAL"),
     # pistas completas de audio/subtítulos de la biblioteca (JSON)

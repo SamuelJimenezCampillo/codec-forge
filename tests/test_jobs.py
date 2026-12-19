@@ -2319,6 +2319,35 @@ class TestBorrarPerfil(Base):
         ok, err = jobs.delete_preset("Importados/AV1 Prueba (editado)")
         self.assertTrue(ok, err)
 
+    def test_borrar_con_force_cancela_lo_en_cola_y_borra(self):
+        jobs.edit_preset("AV1 Prueba", quality=28)
+        jid = self.add_job("peli.mkv", status="queued",
+                           preset_full="Importados/AV1 Prueba (editado)")
+        fin = self.add_job("fin.mkv", status="done",
+                           preset_full="Importados/AV1 Prueba (editado)")
+        ok, err = jobs.delete_preset("Importados/AV1 Prueba (editado)", force=True)
+        self.assertTrue(ok, err)
+        self.assertNotIn("Importados/AV1 Prueba (editado)", self.nombres())
+        cola = self.job(jid)
+        self.assertEqual(cola["status"], "canceled")   # no queda huérfano
+        self.assertEqual(self.job(fin)["status"], "done")  # el historial se queda
+
+    def test_borrar_con_force_tambien_con_perfil_de_la_gui(self):
+        jid = self.add_job("peli.mkv", status="queued", preset_full="H265 Prueba")
+        ok, err = jobs.delete_preset("H265 Prueba", force=True)
+        self.assertTrue(ok, err)
+        self.assertNotIn("H265 Prueba", self.visibles())
+        self.assertEqual(self.job(jid)["status"], "canceled")
+
+    def test_el_uso_cuenta_lo_activo_y_lo_terminado(self):
+        jobs.edit_preset("AV1 Prueba", quality=28)
+        full = "Importados/AV1 Prueba (editado)"
+        self.add_job("a.mkv", status="queued", preset_full=full)
+        self.add_job("b.mkv", status="done", preset_full=full)
+        uso = jobs.preset_usage(full)
+        self.assertEqual(uso["activos"], 1)
+        self.assertEqual(uso["terminados"], 1)
+
     def test_importado_que_no_existe(self):
         ok, err = jobs.delete_preset("Importados/No existe")
         self.assertFalse(ok)
