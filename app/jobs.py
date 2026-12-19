@@ -1761,9 +1761,11 @@ def _cancel_preset_jobs(full):
     """Cancela lo que usa el perfil al borrarlo, para que no quede huérfano.
 
     Los trabajos en cola se cancelan en la fila; los que están en marcha en
-    otra máquina se marcan y el agente los para en su siguiente latido; los
-    locales en marcha se paran por la cola. Las sesiones de afinado en
-    marcha con ese perfil se cancelan también. Devuelve cuántos eran.
+    otra máquina se marcan (cancel_requested) y el agente los para en su
+    siguiente latido, cerrando por _close_job como cualquier cancelado (si no,
+    la salida parcial del agente se quedaría huérfana); los locales en marcha
+    se paran por la cola. Las sesiones de afinado en marcha con ese perfil se
+    cancelan también. Devuelve cuántos eran.
     """
     conn = db.connect()
     try:
@@ -1773,12 +1775,6 @@ def _cancel_preset_jobs(full):
         tune_ids = [r[0] for r in conn.execute(
             "SELECT id FROM tunes WHERE preset_full = ? AND status = 'running'",
             (full,)).fetchall()]
-        conn.execute(
-            "UPDATE jobs SET status = 'canceled', finished = ?,"
-            " message = 'perfil borrado'"
-            " WHERE preset_full = ? AND status IN ('queued','running')"
-            " AND COALESCE(worker, ?) != ?", (time.time(), full, LOCAL_WORKER, LOCAL_WORKER))
-        conn.commit()
     finally:
         conn.close()
     # en marcha aquí: cancel() para HandBrake; en cola aquí: cancel() los marca

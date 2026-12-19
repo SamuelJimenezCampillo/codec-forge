@@ -2339,6 +2339,21 @@ class TestBorrarPerfil(Base):
         self.assertNotIn("H265 Prueba", self.visibles())
         self.assertEqual(self.job(jid)["status"], "canceled")
 
+    def test_borrar_con_force_deja_cerrar_el_remoto_en_marcha(self):
+        # el remoto en marcha NO se marca cancelado a hueso: se le pide que
+        # pare y su cierre pasa por _close_job (si no, no se borra su salida)
+        jobs.edit_preset("AV1 Prueba", quality=28)
+        full = "Importados/AV1 Prueba (editado)"
+        en_marcha = self.add_job("peli.mkv", status="running", worker="pcsamuel",
+                                 preset_full=full)
+        en_cola = self.add_job("otra.mkv", status="queued", worker="pcsamuel",
+                               preset_full=full)
+        ok, err = jobs.delete_preset(full, force=True)
+        self.assertTrue(ok, err)
+        j = self.job(en_marcha)
+        self.assertEqual((j["status"], j["cancel_requested"]), ("running", 1))
+        self.assertEqual(self.job(en_cola)["status"], "canceled")
+
     def test_el_uso_cuenta_lo_activo_y_lo_terminado(self):
         jobs.edit_preset("AV1 Prueba", quality=28)
         full = "Importados/AV1 Prueba (editado)"

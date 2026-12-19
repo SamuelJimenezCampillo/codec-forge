@@ -6425,11 +6425,14 @@ function libFromParams(p) {
 }
 function pendingFromParams(p) {
   return {
-    scope: ["pending", "all", "other"].includes(p.get("ps")) ? p.get("ps") : null,
-    target: ["av1", "hevc"].includes(p.get("pt")) ? p.get("pt") : null,
+    // los valores por defecto no viajan en la URL: si faltan, son estos
+    scope: ["pending", "all", "other"].includes(p.get("ps")) ? p.get("ps") : "pending",
+    target: ["av1", "hevc"].includes(p.get("pt")) ? p.get("pt") : "av1",
     preset: p.get("pp") || null,
-    worker: p.get("pw") || null,
-    hideConvertedPending: p.get("ph") === null ? null : p.get("ph") !== "0",
+    worker: p.get("pw") || "",
+    hideConvertedPending: p.get("ph") === null
+      ? localStorage.getItem("hideConvertedPending") !== "0"
+      : p.get("ph") !== "0",
   };
 }
 (async function init() {
@@ -6443,11 +6446,11 @@ function pendingFromParams(p) {
   state.order = lib0.order;
   state.hideConvertedLib = lib0.hideConvertedLib;
   const pen0 = pendingFromParams(p);
-  if (pen0.scope) state.pendingScope = pen0.scope;
-  if (pen0.target) state.pendingTarget = pen0.target;
-  if (pen0.preset) state.pendingPreset = pen0.preset;
-  if (pen0.worker) state.pendingWorker = pen0.worker;
-  if (pen0.hideConvertedPending !== null) state.hideConvertedPending = pen0.hideConvertedPending;
+  state.pendingScope = pen0.scope;
+  state.pendingTarget = pen0.target;
+  state.pendingPreset = pen0.preset;
+  state.pendingWorker = pen0.worker;
+  state.hideConvertedPending = pen0.hideConvertedPending;
   if (p.get("jf")) state.jobFilter = p.get("jf");
   const buscador0 = $("#search");
   if (buscador0 && state.q) buscador0.value = state.q;
@@ -6475,6 +6478,9 @@ window.addEventListener("popstate", () => {
     ? p.get("v") : "lib";
   const lib = libFromParams(p);
   const pen = pendingFromParams(p);
+  const penChanged = state.pendingScope !== pen.scope || state.pendingTarget !== pen.target
+    || state.pendingPreset !== pen.preset || state.pendingWorker !== pen.worker
+    || state.hideConvertedPending !== pen.hideConvertedPending;
   const jf = p.get("jf") || "";
   const libChanged = libFilterKey() !== [lib.path, lib.recursive ? "1" : "0", lib.q,
     lib.sort, lib.order, lib.hideConvertedLib ? "1" : "0",
@@ -6493,17 +6499,18 @@ window.addEventListener("popstate", () => {
     if (buscador && buscador.value !== state.q) buscador.value = state.q;
     clearTimeout(searchTimer);
   }
-  if (pen.scope) state.pendingScope = pen.scope;
-  if (pen.target) state.pendingTarget = pen.target;
-  if (pen.preset) state.pendingPreset = pen.preset;
-  if (pen.worker) state.pendingWorker = pen.worker;
-  if (pen.hideConvertedPending !== null) state.hideConvertedPending = pen.hideConvertedPending;
+  state.pendingScope = pen.scope;
+  state.pendingTarget = pen.target;
+  state.pendingPreset = pen.preset;
+  state.pendingWorker = pen.worker;
+  state.hideConvertedPending = pen.hideConvertedPending;
   if (state.jobFilter !== jf) {
     state.jobFilter = jf;
     state.jobLimit = JOB_PAGE;
     if (view === "queue") pollJobs();
   }
-  if (libChanged) {
+  // Pendientes recarga si cambia la carpeta o cualquiera de sus filtros
+  if (libChanged || (view === "pending" && penChanged)) {
     if (view === "lib") load();
     else if (view === "pending") { updateScopeLabels(); loadPending(); }
   }
