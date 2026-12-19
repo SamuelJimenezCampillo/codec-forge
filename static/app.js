@@ -6504,6 +6504,8 @@ window.addEventListener("popstate", () => {
   state.pendingPreset = pen.preset;
   state.pendingWorker = pen.worker;
   state.hideConvertedPending = pen.hideConvertedPending;
+  const tselPend = $("#targetsel");
+  if (tselPend && tselPend.value !== state.pendingTarget) tselPend.value = state.pendingTarget;
   if (state.jobFilter !== jf) {
     state.jobFilter = jf;
     state.jobLimit = JOB_PAGE;
