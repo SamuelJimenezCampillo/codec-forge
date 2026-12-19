@@ -676,6 +676,7 @@ def file_tracks(body: FilePath):
 
 class PresetDelete(BaseModel):
     full: str = ""
+    force: bool = False
 
 
 @app.post("/api/presets/restore")
@@ -684,13 +685,28 @@ def presets_restore():
     return {"restored": jobs.restore_hidden_presets()}
 
 
+@app.get("/api/presets/usage")
+def presets_usage(full: str = ""):
+    """Trabajos que usan el perfil: para avisar antes de borrarlo."""
+    return jobs.preset_usage((full or "").strip().strip("/"))
+
+
 @app.post("/api/presets/delete")
 def presets_delete(body: PresetDelete):
-    """Borra un perfil importado, o quita de la lista uno de presets.json."""
-    ok, err = jobs.delete_preset(body.full)
+    """Borra un perfil importado, o quita de la lista uno de presets.json.
+
+    Sin force, si hay trabajos en cola o en marcha con ese perfil no
+    borra (409); con force los cancela y borra igualmente.
+    """
+    uso = jobs.preset_usage(body.full)
+    if not body.force and (uso["activos"] or uso["tunes"]):
+        raise HTTPException(409, jobs._T(
+            "hay trabajos en cola o en marcha con ese perfil",
+            "jobs are queued or running with that profile"))
+    ok, err = jobs.delete_preset(body.full, force=body.force)
     if err:
         raise HTTPException(400, err)
-    return {"ok": ok}
+    return {"ok": ok, "usage": uso}
 
 
 class PresetCreate(BaseModel):
@@ -815,6 +831,7 @@ class TuneRequest(BaseModel):
     worker: str = "local"
     target: float | None = None
     margin: float | None = None
+    result_preset_name: str | None = None
 
 
 @app.post("/api/tunes")
@@ -829,7 +846,8 @@ def tune_create(req: TuneRequest):
         if margin is None:
             margin = float(cfg.get("tune_margin", 0.005))
         return {"tune": jobs.start_tune(req.preset, req.path, req.worker,
-                                        target, margin, background=True)}
+                                        target, margin, background=True,
+                                        result_preset_name=req.result_preset_name)}
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 

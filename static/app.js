@@ -361,6 +361,7 @@ function renderChips(d) {
     state.recursive = rb.checked;
     state.offset = 0;
     window.scrollTo({ top: 0 });
+    pushIfLibChanged();
     load();
   });
   const hc = el.querySelector("#hideconvlib");
@@ -368,6 +369,7 @@ function renderChips(d) {
     state.hideConvertedLib = hc.checked;
     localStorage.setItem("hideConvertedLib", hc.checked ? "1" : "0");
     state.offset = 0;
+    pushIfLibChanged();
     load();
   });
   el.querySelectorAll(".chip").forEach((c) =>
@@ -377,6 +379,7 @@ function renderChips(d) {
       else if (state.codecs.has(codec)) state.codecs.delete(codec);
       else state.codecs.add(codec);
       state.offset = 0;
+      pushIfLibChanged();
       load();
     }));
 }
@@ -540,18 +543,55 @@ function renderFooter(d) {
   });
 }
 
-function syncUrl() {
+function syncUrl(push = false) {
   const p = new URLSearchParams();
   if (state.path) p.set("p", state.path);
   if (state.codecs.size) p.set("c", [...state.codecs].join(","));
   if (state.recursive) p.set("r", "1");
-  history.replaceState(null, "", p.toString() ? "?" + p.toString() : location.pathname);
+  if (state.view === "lib") {
+    // los filtros de Biblioteca también son navegación: Atrás los deshace
+    if (state.q) p.set("q", state.q);
+    if (state.sort && state.sort !== "name") p.set("s", state.sort);
+    if (state.order && state.order !== "asc") p.set("o", state.order);
+    if (state.hideConvertedLib) p.set("h", "1");
+  }
+  if (state.view && state.view !== "lib") p.set("v", state.view);
+  if (state.view === "pending") {
+    if (state.pendingScope && state.pendingScope !== "pending") p.set("ps", state.pendingScope);
+    if (state.pendingTarget && state.pendingTarget !== "av1") p.set("pt", state.pendingTarget);
+    if (state.pendingPreset) p.set("pp", state.pendingPreset);
+    if (state.pendingWorker) p.set("pw", state.pendingWorker);
+    if (state.hideConvertedPending === false) p.set("ph", "0");
+  }
+  if (state.view === "queue" && state.jobFilter) p.set("jf", state.jobFilter);
+  const url = p.toString() ? "?" + p.toString() : location.pathname;
+  // push solo en la navegación que el usuario pide (carpeta, pestaña o
+  // filtro): el botón Atrás/Adelante sale entonces de la historia de esta
+  // SPA y no de la web. El resto (refrescos, «Cargar más», sondeos) sigue
+  // con replaceState, para no llenar el historial de entradas inútiles.
+  if (push) history.pushState({}, "", url);
+  else history.replaceState(null, "", url);
+}
+
+// clave de los filtros de Biblioteca que van en la URL: si no cambia, no
+// merece entrada nueva en el historial (p. ej. repulsar el chip puesto)
+const libFilterKey = () => [state.path, state.recursive ? "1" : "0", state.q || "",
+  state.sort || "", state.order || "", state.hideConvertedLib ? "1" : "0",
+  [...state.codecs].sort().join(",")].join("|");
+let _libFilterSeen = libFilterKey();
+function pushIfLibChanged() {
+  const k = libFilterKey();
+  if (k === _libFilterSeen) return;
+  _libFilterSeen = k;
+  syncUrl(true);
 }
 
 function go(path) {
   state.path = path || "";
   state.offset = 0;
   window.scrollTo({ top: 0 });
+  _libFilterSeen = libFilterKey();
+  syncUrl(true);
   load();
 }
 
@@ -2822,6 +2862,7 @@ $("#jobchips").addEventListener("click", (e) => {
   state.jobFilter = c.dataset.jf && c.dataset.jf !== state.jobFilter ? c.dataset.jf : "";
   localStorage.setItem("jobFilter", state.jobFilter);
   state.jobLimit = JOB_PAGE;      // cada filtro empieza por su primera página
+  syncUrl(true);
   renderJobs();                   // al momento con lo cargado; luego, del servidor
   pollJobs();
 });
@@ -3818,7 +3859,8 @@ function moveTabIndicator(instant) {
   if (instant) { void ind.offsetWidth; ind.style.transition = ""; }
 }
 
-function setView(v) {
+function setView(v, push = false) {
+  if (!["lib", "pending", "queue", "tests", "presets", "settings"].includes(v)) v = "lib";
   const prevView = state.view;
   state.view = v;
   $("#view-lib").hidden = v !== "lib";
@@ -3844,14 +3886,15 @@ function setView(v) {
   if (v === "settings") renderSettings();
   if (v === "presets") openPresets(true);
   renderSelbar();
-  syncUrl();
+  syncUrl(push);
   syncQueueSticky();       // cada vista deja la cabecera con otro alto
 }
-$("#tab-lib").addEventListener("click", () => setView("lib"));
-$("#tab-queue").addEventListener("click", () => setView("queue"));
-$("#tab-tests").addEventListener("click", () => setView("tests"));
-$("#tab-pending").addEventListener("click", () => setView("pending"));
-$("#tab-settings").addEventListener("click", () => setView("settings"));
+/* clic en una pestaña: entra en el historial del navegador, para que
+   Atrás/Adelante vuelvan a estas vistas dentro de la SPA */
+["lib", "queue", "tests", "pending", "settings"].forEach((v) => {
+  const el = $("#tab-" + v);
+  if (el) el.addEventListener("click", () => setView(v, true));
+});
 
 /* ---------------- pendientes ---------------- */
 const TARGET_LABEL = { av1: "AV1", hevc: "H.265" };
@@ -3898,6 +3941,7 @@ function fillPendingWorker() {
       // que su desplegable lo refleje ya (antes tardaba hasta 20 s)
       const lib = $("#worker");
       if (lib && [...lib.options].some((o) => o.value === sel.value)) lib.value = sel.value;
+      syncUrl(true);
       loadPending();
     });
     sel.dataset.bound = "1";
@@ -3939,12 +3983,14 @@ function updateScopeLabels() {
   box.querySelectorAll(".sbtn").forEach((b) => b.addEventListener("click", () => {
     state.pendingScope = b.dataset.scope;
     box.querySelectorAll(".sbtn").forEach((x) => x.classList.toggle("on", x === b));
+    syncUrl(true);
     loadPending();
   }));
   const hc = box.querySelector("#hideconvpending");
   if (hc) hc.addEventListener("change", () => {
     state.hideConvertedPending = hc.checked;
     localStorage.setItem("hideConvertedPending", hc.checked ? "1" : "0");
+    syncUrl(true);
     loadPending();
   });
 }
@@ -4116,9 +4162,9 @@ function renderPending(d, other) {
 
 function gotoPending(path) {
   state.path = path || "";
-  syncUrl();
+  if (state.view !== "pending") setView("pending", true);
+  else syncUrl(true);
   loadPending();
-  if (state.view !== "pending") setView("pending");
 }
 
 document.addEventListener("change", async (e) => {
@@ -4153,11 +4199,13 @@ $("#targetsel").addEventListener("change", (e) => {
   state.pendingTarget = e.target.value;
   state.pendingPreset = null;
   updateScopeLabels();
+  syncUrl(true);
   loadPending();
 });
 
 $("#pendingpreset").addEventListener("change", (e) => {
   state.pendingPreset = e.target.value;
+  syncUrl(true);
   loadPending();          // las estimaciones dependen del perfil: recalcularlas
 });
 
@@ -4207,6 +4255,7 @@ $("#search").addEventListener("input", (e) => {
   searchTimer = setTimeout(() => {
     state.q = e.target.value.trim();
     state.offset = 0;
+    pushIfLibChanged();
     load();
   }, 300);
 });
@@ -4218,6 +4267,7 @@ $$("#table th.sortable").forEach((th) => {
     if (state.sort === col) state.order = state.order === "asc" ? "desc" : "asc";
     else { state.sort = col; state.order = "asc"; }
     state.offset = 0;
+    pushIfLibChanged();
     load();
   });
 });
@@ -5379,11 +5429,21 @@ function tuneFormHtml(p) {
     </div>
     <div class="pltunerow">
       <label class="grow">${L("Vídeo de la biblioteca", "Library video")}
-        <input id="tune-video" type="text" placeholder="${esc(L("Escribe parte del nombre y busca", "Type part of the name and search"))}" value="${esc(state.tuneVideo ? state.tuneVideoRel || "" : "")}">
+        <span class="tunecombo">
+          <input id="tune-video" type="text" role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-autocomplete="list" autocomplete="off"
+            placeholder="${esc(L("Escribe para buscar en directo…", "Type to search live…"))}" value="${esc(state.tuneVideo ? state.tuneVideoRel || "" : "")}">
+          <span id="tunepickhint" class="dim small tunehint">${state.tuneVideo ? `${esc(L("Elegido", "Selected"))}: ${esc(state.tuneVideoRel || "")}` : ""}</span>
+          <span id="tuneresults" class="tuneresults tunecombo-list" role="listbox" hidden></span>
+        </span>
       </label>
-      <button class="btn tiny ghost" id="tune-searchbtn">${L("Buscar", "Search")}</button>
     </div>
-    <div id="tuneresults" class="tuneresults"></div>
+    <div class="pltunerow">
+      <label class="tunecopy"><input type="checkbox" id="tune-copy"> ${L("Guardar el resultado en una copia duplicada", "Save the result into a duplicated copy")}</label>
+      <label class="grow" id="tune-copyname-row" hidden>${L("Nombre de la copia", "Copy name")}
+        <input id="tune-copyname" type="text" placeholder="${esc(p.name)} (afinado)">
+      </label>
+      <span class="dim small" id="tune-copynote" hidden>${L("El perfil original no se toca.", "The original profile is not touched.")}</span>
+    </div>
     <div class="pltunerow">
       <label>${L("Máquina", "Machine")} <select id="tune-worker">${tuneWorkerOptions()}</select></label>
       <button class="btn tiny" id="tune-go">${L("Empezar afinado", "Start tuning")}</button>
@@ -5393,22 +5453,61 @@ function tuneFormHtml(p) {
   </div>`;
 }
 
-async function tuneSearch() {
-  const q = ($("#tune-video").value || "").trim();
+// combobox del afinado: mientras escribes busca en directo (con una pausa
+// corta) y abre el desplegable; si editas el texto tras elegir, la elección
+// deja de valer hasta que vuelvas a pulsar una opción.
+let tuneSearchTimer = null;
+let tuneSearchSeq = 0;
+function tuneComboClose() {
+  const box = $("#tuneresults");
+  const inp = $("#tune-video");
+  if (box) box.hidden = true;
+  if (inp) inp.setAttribute("aria-expanded", "false");
+}
+function tuneComboOpen(html) {
+  const box = $("#tuneresults");
+  const inp = $("#tune-video");
+  if (!box) return;
+  box.innerHTML = html;
+  box.hidden = !html;
+  if (inp) inp.setAttribute("aria-expanded", html ? "true" : "false");
+}
+function tuneComboMark() {
   const box = $("#tuneresults");
   if (!box) return;
-  if (!q) { box.innerHTML = ""; return; }
-  box.innerHTML = `<div class="dim small">${L("Buscando…", "Searching…")}</div>`;
+  const activo = box.querySelector(".tuneresult.activo");
+  box.querySelectorAll(".tuneresult").forEach((el) => el.classList.toggle("activo", el === activo));
+}
+async function tuneSearch() {
+  const inp = $("#tune-video");
+  const box = $("#tuneresults");
+  if (!inp || !box) return;
+  const q = (inp.value || "").trim();
+  const seq = ++tuneSearchSeq;
+  if (!q) { tuneComboClose(); return; }
+  tuneComboOpen(`<div class="dim small">${L("Buscando…", "Searching…")}</div>`);
   let d;
   try {
     d = await (await fetch(`/api/browse?q=${encodeURIComponent(q)}&recursive=true&limit=20`)).json();
   } catch (e) {
-    box.innerHTML = `<div class="dim small">${L("No se pudo buscar.", "Search failed.")}</div>`;
+    if (seq !== tuneSearchSeq) return;
+    tuneComboOpen(`<div class="dim small">${L("No se pudo buscar.", "Search failed.")}</div>`);
     return;
   }
+  if (seq !== tuneSearchSeq || document.activeElement !== inp) return;
   const files = d.files || [];
-  if (!files.length) { box.innerHTML = `<div class="dim small">${L("Ningún vídeo coincide.", "No video matches.")}</div>`; return; }
-  box.innerHTML = files.map((f) => `<button class="tuneresult" data-tunepick="${esc(f.path)}" data-tunerel="${esc(f.rel || f.name || "")}">${esc(f.rel || f.name || f.path)}</button>`).join("");
+  if (!files.length) { tuneComboOpen(`<div class="dim small">${L("Ningún vídeo coincide.", "No video matches.")}</div>`); return; }
+  tuneComboOpen(files.map((f, i) => `<button type="button" role="option" aria-selected="${i === 0}" class="tuneresult${i === 0 ? " activo" : ""}" data-tunepick="${esc(f.path)}" data-tunerel="${esc(f.rel || f.name || "")}">${esc(f.rel || f.name || f.path)}</button>`).join(""));
+}
+function tunePick(pick) {
+  state.tuneVideo = pick.dataset.tunepick;
+  state.tuneVideoRel = pick.dataset.tunerel || pick.dataset.tunepick;
+  const inp = $("#tune-video");
+  if (inp) inp.value = state.tuneVideoRel;
+  const hint = $("#tunepickhint");
+  if (hint) hint.textContent = `${L("Elegido", "Selected")}: ${state.tuneVideoRel}`;
+  tuneComboClose();
+  if (inp) inp.focus();
 }
 
 function renderTuneStarting() {
@@ -5425,7 +5524,11 @@ async function tuneStart(full) {
   const target = pctToSsim($("#tune-target"), NaN);
   const margin = pctToSsim($("#tune-margin"), NaN);
   const worker = $("#tune-worker").value || "local";
+  const copyOn = (() => { const c = $("#tune-copy"); return !!(c && c.checked); })();
+  const copyName = (() => { const i = $("#tune-copyname"); return i ? i.value.trim() : ""; })();
   if (!state.tuneVideo) { toast(L("Elige un vídeo de la biblioteca", "Choose a library video"), "bad"); return; }
+  if (copyOn && !copyName) { toast(L("Pon un nombre para la copia del perfil", "Enter a name for the profile copy"), "bad"); const i = $("#tune-copyname"); if (i) i.focus(); return; }
+  if (copyOn && /[/\\]/.test(copyName)) { toast(L("El nombre de la copia no puede llevar «/»", "The copy name cannot contain «/»"), "bad"); return; }
   if (!Number.isFinite(target) || target <= 0 || target >= 1) { toast(L("SSIM objetivo entre 0 y 100 %", "Target SSIM between 0 and 100%"), "bad"); return; }
   if (!Number.isFinite(margin) || margin <= 0 || margin > 0.05) { toast(L("Margen entre 0,1 y 5 %", "Margin between 0.1 and 5%"), "bad"); return; }
   // La ventana aparece antes de esperar al servidor: si no, el botón parece
@@ -5441,7 +5544,8 @@ async function tuneStart(full) {
   let r, d;
   try {
     r = await fetch("/api/tunes", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ preset: full, path: state.tuneVideo, worker, target, margin }) });
+      body: JSON.stringify({ preset: full, path: state.tuneVideo, worker, target, margin,
+        result_preset_name: copyOn ? copyName : null }) });
     d = await r.json();
   } catch (e) {
     state.tuneStarting = null;
@@ -5458,7 +5562,12 @@ async function tuneStart(full) {
     return;
   }
   state.tuneStarting = null;
-  state.tuneForm = null; state.tuneVideo = null; state.tuneVideoRel = ""; state.tuneHide = null;
+  state.tuneForm = null; state.tuneVideo = null; state.tuneVideoRel = "";
+  if (d && d.tune && d.tune.id != null) {
+    const hid = Array.isArray(state.tuneHideIds) ? state.tuneHideIds : [];
+    state.tuneHideIds = hid.filter((x) => x !== d.tune.id);
+  } else if (Array.isArray(state.tuneHideIds)) state.tuneHideIds = [];
+  if (state.tuneHide != null) state.tuneHide = null;
   toast(L("Afinado en marcha", "Tuning started"));
   await renderPresetsList();
   renderTuneBox();
@@ -5557,13 +5666,28 @@ async function renderTuneBox() {
   if (!box || !presetsShown()) return;
   if (state.tuneStarting) { renderTuneStarting(); return; }
   let d;
-  try { d = await (await fetch("/api/tunes?limit=5")).json(); } catch (e) { return; }
-  const list = d.tunes || [];
-  const t = list.find((x) => x.status === "running") || list[0];
-  if (!t || state.tuneHide === t.id) { box.innerHTML = ""; return; }
-  const head = `<div class="tunehead"><b>${esc(t.preset_name || t.preset_full)}</b> · ${esc(t.name || "")} · ${tuneStatusText(t)}`
-    + (t.status === "running" ? ` <button class="btn tiny ghost" data-tunecancel="${t.id}">${L("Cancelar", "Cancel")}</button>` : ` <button class="btn tiny ghost" data-tunehide="${t.id}">${L("Ocultar", "Hide")}</button>`)
-    + `</div>`;
+  try { d = await (await fetch("/api/tunes?limit=20")).json(); } catch (e) { return; }
+  const all = d.tunes || [];
+  const hidden = new Set(Array.isArray(state.tuneHideIds) ? state.tuneHideIds : []);
+  // en Perfiles solo se ve lo que está en marcha (todas las sesiones a la
+  // vez, para que una no tape a otra); si no hay ninguna en marcha, solo la
+  // última terminada, para ver su RF guardado. El resto queda en el
+  // historial del servidor y no ensucia la lista de perfiles.
+  const enMarcha = all.filter((t) => t.status === "running" && !hidden.has(t.id));
+  let visibles = enMarcha;
+  if (!visibles.length) {
+    const ultima = all.find((t) => !hidden.has(t.id));
+    visibles = ultima ? [ultima] : [];
+  }
+  if (!visibles.length) { box.innerHTML = ""; return; }
+  box.innerHTML = visibles.map((t) => tuneCardHtml(t)).join("");
+}
+
+function tuneCardHtml(t) {
+  const accion = t.status === "running"
+    ? `<button class="btn tiny ghost tune-corner" data-tunecancel="${t.id}">${L("Cancelar", "Cancel")}</button>`
+    : `<button class="btn tiny ghost tune-corner" data-tunehide="${t.id}" aria-label="${esc(L("Ocultar afinado", "Hide tuning"))}" title="${esc(L("Ocultar", "Hide"))}">✕</button>`;
+  const head = `<div class="tunehead"><b>${esc(t.preset_name || t.preset_full)}</b> · ${esc(t.name || "")} · ${tuneStatusText(t)}${accion}</div>`;
   let body = `<div class="dim small">${esc(t.name || "")} · ${esc(t.worker === "local" ? localName("esta máquina", "this machine") : t.worker)} · SSIM ${esc(fmtSsim(t.target, null))} ± ${esc(fmtSsim(t.margin, null))}</div>`;
   if (t.status === "running") body += tuneProgressHtml(t);
   const hist = (t.history || []).map((h) => {
@@ -5629,7 +5753,7 @@ async function renderTuneBox() {
       : `<div class="dim small">${L("No se guardó ningún RF.", "No RF was saved.")}</div>`;
     body += saved + (t.message ? `<div class="dim small">${esc(t.message)}</div>` : "");
   }
-  box.innerHTML = `<div class="tunebox">${head}${body}</div>`;
+  return `<div class="tunebox tuneone" data-tuneid="${t.id}">${head}${body}</div>`;
 }
 
 async function renderPresetsList() {
@@ -5739,10 +5863,65 @@ function creatorRestore() {
 }
 
 $("#presetslist").addEventListener("keydown", (e) => {
-  if (e.target.id === "tune-video" && e.key === "Enter") { e.preventDefault(); tuneSearch(); }
+  const inp = $("#tune-video");
+  if (!inp || e.target !== inp) return;
+  const box = $("#tuneresults");
+  const items = box ? [...box.querySelectorAll(".tuneresult")] : [];
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const activo = items.find((el) => el.classList.contains("activo")) || items[0];
+    if (activo) tunePick(activo);
+    else tuneSearch();
+    return;
+  }
+  if (!items.length) return;
+  let idx = items.findIndex((el) => el.classList.contains("activo"));
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    idx = e.key === "ArrowDown"
+      ? (idx < 0 ? 0 : Math.min(items.length - 1, idx + 1))
+      : (idx < 0 ? items.length - 1 : Math.max(0, idx - 1));
+    items.forEach((el, i) => {
+      el.classList.toggle("activo", i === idx);
+      el.setAttribute("aria-selected", i === idx ? "true" : "false");
+    });
+    if (box) box.hidden = false;
+    inp.setAttribute("aria-expanded", "true");
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    tuneComboClose();
+  }
+});
+$("#presetslist").addEventListener("input", (e) => {
+  if (e.target.id === "tune-video") {
+    // editar tras elegir invalida la elección: hay que volver a pulsar
+    state.tuneVideo = null; state.tuneVideoRel = "";
+    const hint = $("#tunepickhint");
+    if (hint) hint.textContent = "";
+    clearTimeout(tuneSearchTimer);
+    tuneSearchSeq++;
+    tuneSearchTimer = setTimeout(tuneSearch, 200);
+    return;
+  }
+  if (e.target.closest(".pcreate") && e.target.dataset.f && e.target.dataset.f !== "base") {
+    e.target.dataset.dirty = "1";
+  }
+});
+document.addEventListener("click", (e) => {
+  const box = $("#tuneresults");
+  if (!box || box.hidden) return;
+  if (!e.target.closest(".tunecombo")) tuneComboClose();
 });
 $("#presetslist").addEventListener("change", (e) => {
   if (e.target.id === "tune-worker") state.tuneWorker = e.target.value;
+  if (e.target.id === "tune-copy") {
+    const on = e.target.checked;
+    const row = $("#tune-copyname-row");
+    const note = $("#tune-copynote");
+    if (row) row.hidden = !on;
+    if (note) note.hidden = !on;
+    if (on) { const i = $("#tune-copyname"); if (i) i.focus(); }
+  }
 });
 $("#presetslist").addEventListener("input", (e) => {
   if (e.target.closest(".pcreate") && e.target.dataset.f && e.target.dataset.f !== "base") {
@@ -5867,13 +6046,17 @@ $("#presetsnew").addEventListener("click", async () => {
 $("#presetslist").addEventListener("click", async (e) => {
   const tn = e.target.closest("[data-tune]");
   if (tn) {
-    state.tuneForm = state.tuneForm === tn.dataset.tune ? null : tn.dataset.tune;
+    const nuevo = state.tuneForm === tn.dataset.tune ? null : tn.dataset.tune;
+    state.tuneForm = nuevo;
+    // al cambiar de perfil, el vídeo elegido para el anterior no vale
+    if (state.tuneForm !== state.tuneVideoPreset) {
+      state.tuneVideo = null; state.tuneVideoRel = ""; state.tuneVideoPreset = state.tuneForm;
+    }
     state.tuneEdit = null; state.presetEdit = null;
     if (state.tuneForm) await loadWorkers();
     await renderPresetsList();
     return;
   }
-  if (e.target.closest("#tune-searchbtn")) { await tuneSearch(); return; }
   if (e.target.closest("#tune-go")) {
     const box = e.target.closest("[data-tuneform]");
     if (box) await tuneStart(box.dataset.tuneform);
@@ -5886,12 +6069,7 @@ $("#presetslist").addEventListener("click", async (e) => {
   }
   const pick = e.target.closest("[data-tunepick]");
   if (pick) {
-    state.tuneVideo = pick.dataset.tunepick;
-    state.tuneVideoRel = pick.dataset.tunerel || pick.dataset.tunepick;
-    const inp = $("#tune-video");
-    if (inp) inp.value = state.tuneVideoRel;
-    const res = $("#tuneresults");
-    if (res) res.innerHTML = `<div class="dim small">${L("Elegido", "Selected")}: ${esc(state.tuneVideoRel)}</div>`;
+    tunePick(pick);
     return;
   }
   const pup = e.target.closest("[data-pup]");
@@ -5902,11 +6080,33 @@ $("#presetslist").addEventListener("click", async (e) => {
   if (dele) {
     const full = dele.dataset.delpreset;
     const nombre = full.split("/").pop();
-    const pregunta = dele.dataset.imported
-      ? L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`, `Delete the profile “${nombre}”? This cannot be undone.`)
+    let uso = null;
+    try {
+      const r0 = await fetch(`/api/presets/usage?full=${encodeURIComponent(full)}`);
+      if (r0.ok) uso = await r0.json();
+    } catch (e) { /* sin uso se pregunta como antes */ }
+    const activos = uso ? (uso.activos || 0) + (uso.tunes || 0) : 0;
+    const nombres = uso && Array.isArray(uso.nombres) ? uso.nombres : [];
+    const base = dele.dataset.imported
+      ? L(`¿Borrar el perfil «${nombre}»? No se puede deshacer.`,
+        `Delete the profile “${nombre}”? This cannot be undone.`)
       : L(`¿Quitar el perfil «${nombre}» de la lista? Es de fábrica: no se borra del fichero y lo puedes recuperar al final de la lista.`,
-          `Remove the profile “${nombre}” from the list? It is built in: it is not deleted from the file and you can restore it at the end of the list.`);
-    if (!await askConfirm(pregunta)) return;
+        `Remove the profile “${nombre}” from the list? It is built in: it is not deleted from the file and you can restore it at the end of the list.`);
+    let html = `<div class="ctext">${esc(base)}</div>`;
+    if (activos) {
+      html += `<div class="cwarn">⚠ ${esc(L(`Se cancelarán ${activos} trabajo${activos === 1 ? "" : "s"} en cola o en marcha:`,
+        `These ${activos} queued or running job${activos === 1 ? "" : "s"} will be cancelled:`))}</div>`;
+      if (nombres.length) {
+        html += `<ul class="clist">` + nombres.map((n) => {
+          const maq = n.worker && n.worker !== "local" ? n.worker : localName("esta máquina", "this machine");
+          const est = n.tune ? L("afinado", "tuning")
+            : n.status === "running" ? L("en marcha", "running") : L("en cola", "queued");
+          return `<li><b>${esc(n.name || L("(sin nombre)", "(unnamed)"))}</b> <span class="dim">· ${esc(est)} · ${esc(maq)}</span></li>`;
+        }).join("") + `</ul>`;
+      }
+    }
+    if (!await askConfirm({ html, danger: true,
+      ok: activos ? L("Borrar y cancelar", "Delete and cancel") : L("Borrar", "Delete") })) return;
     // la fila se va desvaneciendo y encogiendo antes de desaparecer
     const fila = dele.closest(".plitem");
     if (fila) {
@@ -5916,7 +6116,7 @@ $("#presetslist").addEventListener("click", async (e) => {
     }
     const r = await fetch("/api/presets/delete", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ full }),
+      body: JSON.stringify({ full, force: activos > 0 }),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) {
@@ -5930,7 +6130,9 @@ $("#presetslist").addEventListener("click", async (e) => {
     await renderPresetsList();
     if (state.view === "pending") loadPending();
     if (state.view === "settings") renderSettings();
-    toast(L("Perfil borrado", "Profile deleted"), "ok");
+    toast(activos
+      ? L(`Perfil borrado y ${activos} trabajo${activos === 1 ? "" : "s"} cancelado${activos === 1 ? "" : "s"}`, `Profile deleted and ${activos} job${activos === 1 ? "" : "s"} cancelled`)
+      : L("Perfil borrado", "Profile deleted"), "ok");
     return;
   }
   const restore = e.target.closest("[data-restorepresets]");
@@ -6102,7 +6304,13 @@ $("#tunebox").addEventListener("click", async (e) => {
     return;
   }
   const h = e.target.closest("[data-tunehide]");
-  if (h) { state.tuneHide = Number(h.dataset.tunehide); renderTuneBox(); }
+  if (h) {
+    const id = Number(h.dataset.tunehide);
+    const hid = Array.isArray(state.tuneHideIds) ? state.tuneHideIds : [];
+    if (!hid.includes(id)) hid.push(id);
+    state.tuneHideIds = hid;
+    renderTuneBox();
+  }
 });
 
 // Perfiles es una pestaña más: openPresets(true) pinta la lista y el afinado
@@ -6120,7 +6328,7 @@ function openPresets(on) {
   }, 2000);
 }
 
-$("#presetsbtn").addEventListener("click", () => setView("presets"));
+$("#presetsbtn").addEventListener("click", () => setView("presets", true));
 $("#videoclose").addEventListener("click", closeVideo);
 $("#videomodal").addEventListener("click", (e) => {
   if (e.target.id === "videomodal") closeVideo();
@@ -6219,13 +6427,49 @@ $("#presetsclear").addEventListener("click", async () => {
 });
 
 /* ---------------- init ---------------- */
+function libFromParams(p) {
+  return {
+    path: p.get("p") || "",
+    codecs: new Set((p.get("c") || "").split(",").filter(Boolean)),
+    recursive: p.get("r") === "1",
+    q: p.get("q") || "",
+    sort: p.get("s") || "name",
+    order: p.get("o") === "desc" ? "desc" : "asc",
+    hideConvertedLib: p.get("h") === "1",
+  };
+}
+function pendingFromParams(p) {
+  return {
+    // los valores por defecto no viajan en la URL: si faltan, son estos
+    scope: ["pending", "all", "other"].includes(p.get("ps")) ? p.get("ps") : "pending",
+    target: ["av1", "hevc"].includes(p.get("pt")) ? p.get("pt") : "av1",
+    preset: p.get("pp") || null,
+    worker: p.get("pw") || "",
+    hideConvertedPending: p.get("ph") === null
+      ? localStorage.getItem("hideConvertedPending") !== "0"
+      : p.get("ph") !== "0",
+  };
+}
 (async function init() {
   const p = new URLSearchParams(location.search);
-  state.path = p.get("p") || "";
-  if (p.get("c")) p.get("c").split(",").filter(Boolean).forEach((c) => state.codecs.add(c));
-  if (p.get("r") === "1") {
-    state.recursive = true;
-  }
+  const lib0 = libFromParams(p);
+  state.path = lib0.path;
+  state.codecs = lib0.codecs;
+  state.recursive = lib0.recursive;
+  state.q = lib0.q;
+  state.sort = lib0.sort;
+  state.order = lib0.order;
+  state.hideConvertedLib = lib0.hideConvertedLib;
+  const pen0 = pendingFromParams(p);
+  state.pendingScope = pen0.scope;
+  state.pendingTarget = pen0.target;
+  state.pendingPreset = pen0.preset;
+  state.pendingWorker = pen0.worker;
+  state.hideConvertedPending = pen0.hideConvertedPending;
+  if (p.get("jf")) state.jobFilter = p.get("jf");
+  const buscador0 = $("#search");
+  if (buscador0 && state.q) buscador0.value = state.q;
+  _libFilterSeen = libFilterKey();
   await loadSettings();
   applyTheme(state.settings.theme);
   applyI18n();
@@ -6236,10 +6480,59 @@ $("#presetsclear").addEventListener("click", async () => {
   renderSelbar();
   pollScan();
   pollJobs();
-  if (p.get("v") === "queue") setView("queue");
-  else if (p.get("v") === "tests") setView("tests");
-  else if (p.get("v") === "pending") setView("pending");
+  const v0 = ["queue", "tests", "pending", "presets", "settings"].includes(p.get("v")) ? p.get("v") : "";
+  if (v0) setView(v0);
 })();
+
+/* Atrás/Adelante del navegador: reconstruir vista y carpeta desde la URL
+   sin recargar la página. syncUrl() ya refleja cada estado con el que el
+   usuario navega (carpeta o pestaña); los refrescos usan replaceState. */
+window.addEventListener("popstate", () => {
+  const p = new URLSearchParams(location.search);
+  const view = ["pending", "queue", "tests", "presets", "settings"].includes(p.get("v"))
+    ? p.get("v") : "lib";
+  const lib = libFromParams(p);
+  const pen = pendingFromParams(p);
+  const penChanged = state.pendingScope !== pen.scope || state.pendingTarget !== pen.target
+    || state.pendingPreset !== pen.preset || state.pendingWorker !== pen.worker
+    || state.hideConvertedPending !== pen.hideConvertedPending;
+  const jf = p.get("jf") || "";
+  const libChanged = libFilterKey() !== [lib.path, lib.recursive ? "1" : "0", lib.q,
+    lib.sort, lib.order, lib.hideConvertedLib ? "1" : "0",
+    [...lib.codecs].sort().join(",")].join("|");
+  if (libChanged) {
+    state.path = lib.path;
+    state.codecs = lib.codecs;
+    state.recursive = lib.recursive;
+    state.q = lib.q;
+    state.sort = lib.sort;
+    state.order = lib.order;
+    state.hideConvertedLib = lib.hideConvertedLib;
+    state.offset = 0;
+    _libFilterSeen = libFilterKey();
+    const buscador = $("#search");
+    if (buscador && buscador.value !== state.q) buscador.value = state.q;
+    clearTimeout(searchTimer);
+  }
+  state.pendingScope = pen.scope;
+  state.pendingTarget = pen.target;
+  state.pendingPreset = pen.preset;
+  state.pendingWorker = pen.worker;
+  state.hideConvertedPending = pen.hideConvertedPending;
+  const tselPend = $("#targetsel");
+  if (tselPend && tselPend.value !== state.pendingTarget) tselPend.value = state.pendingTarget;
+  if (state.jobFilter !== jf) {
+    state.jobFilter = jf;
+    state.jobLimit = JOB_PAGE;
+    if (view === "queue") pollJobs();
+  }
+  // Pendientes recarga si cambia la carpeta o cualquiera de sus filtros
+  if (libChanged || (view === "pending" && penChanged)) {
+    if (view === "lib") load();
+    else if (view === "pending") { updateScopeLabels(); loadPending(); }
+  }
+  if (state.view !== view) setView(view);
+});
 
 /* ---------- campos numéricos fuera de rango: se dice al salir del campo ---------- */
 // En Ajustes el valor se ajusta a su límite y se explica al lado (y al

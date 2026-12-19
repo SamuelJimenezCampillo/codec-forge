@@ -628,11 +628,19 @@ input.invalid{border-color:#d29922 !important;box-shadow:0 0 0 1px #d29922}
 .pltunerow input[type=number]{width:84px}
 .pltunerow label.grow input{flex:1;min-width:160px}
 .tuneresults{display:flex;flex-direction:column;gap:2px;max-height:170px;overflow-y:auto}
+.tunecombo{position:relative;display:block;flex:1;min-width:0}
+.tunecombo>input{width:100%;box-sizing:border-box}
+.tunehint{display:block;margin-top:2px;min-height:1em}
+.tunecombo-list{position:absolute;left:0;right:0;top:100%;z-index:30;margin-top:2px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.tunecombo-list[hidden]{display:none}
 .tuneresult{text-align:left;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;cursor:pointer;font-size:12px}
-.tuneresult:hover{border-color:var(--accent)}
+.tuneresult:hover,.tuneresult.activo{border-color:var(--accent);background:var(--panel2)}
 .tunebox{margin:0 0 8px 0}
-.tunebox .tunebox{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;display:flex;flex-direction:column;gap:4px}
-.tunehead{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tuneone{display:block}
+.tuneone+.tuneone{margin-top:8px}
+.tunebox .tunebox{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;display:flex;flex-direction:column;gap:4px;position:relative}
+.tunehead{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-right:52px}
+.tune-corner{position:absolute;top:8px;right:8px;margin:0;padding:2px 8px;line-height:1.2;white-space:nowrap}
 .tuneparts,.tunehistory{display:flex;gap:6px;flex-wrap:wrap}
 .tunepart,.tunehist{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:1px 8px}
 .tunepart.ok,.tunehist.ok{border-color:var(--h265);color:var(--h265)}
