@@ -924,6 +924,41 @@ def test_video(test_id: int):
                         headers={"Cache-Control": "no-store"})
 
 
+def _test_job(test_id):
+    job = jobs.get_job(test_id)
+    if not job or (job.get("kind") or "") != "test" or job.get("tune_id") \
+            or job.get("status") != "done":
+        raise HTTPException(404, jobs._T("no existe esa prueba", "no such test"))
+    return job
+
+
+def _with_vcodec(job, st):
+    src, _dst = jobs.compat_file(job)
+    return dict(st, vcodec=jobs.video_codec(src) if src else "")
+
+
+@app.get("/api/tests/{test_id}/compat")
+def test_compat_status(test_id: int):
+    """Estado de la copia MP4 de una prueba (Safari no abre MKV)."""
+    job = _test_job(test_id)
+    return _with_vcodec(job, jobs.compat_status(job))
+
+
+@app.post("/api/tests/{test_id}/compat")
+def test_compat_start(test_id: int):
+    job = _test_job(test_id)
+    return _with_vcodec(job, jobs.compat_start(job))
+
+
+@app.get("/api/tests/{test_id}/compat.mp4")
+def test_compat_file(test_id: int):
+    _src, dst = jobs.compat_file(_test_job(test_id))
+    if not dst or not os.path.exists(dst):
+        raise HTTPException(404, jobs._T("la copia para este navegador aún no está",
+                                        "the copy for this browser is not ready yet"))
+    return FileResponse(dst, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/jobs/{job_id}/video")
 def job_video(job_id: int):
     """Vídeo de un trabajo terminado, para ver el resultado (admite Range)."""

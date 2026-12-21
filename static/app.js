@@ -1917,6 +1917,60 @@ function playerSetTrack(n) {
   else playerStopAudio();
 }
 
+// Safari no abre MKV y a veces ni da error (se queda en negro): como en «Ver
+// vídeo», ni se intenta y se va directo a la copia MP4.
+function testVideoSrc(t) {
+  const mkv = /\.mkv$/i.test(t.out_path || "");
+  return esSafari && mkv
+    ? `data-testvideo="${t.id}" data-needcompat="1"`
+    : `data-testvideo="${t.id}" src="/api/tests/${t.id}/video"`;
+}
+
+// Vídeo de una prueba que el navegador no abre (Safari con MKV): se pide la
+// misma copia MP4 que en «Ver vídeo» y se cambia la fuente cuando está.
+async function testVideoCompat(v) {
+  const id = v.dataset.testvideo;
+  if (!id || v.dataset.compat) return;
+  v.dataset.compat = "1";
+  const nota = document.querySelector(`[data-testvideonote="${id}"]`) || { textContent: "" };
+  const av1Mal = (st) => st.vcodec === "av1" && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"');
+  const sinAv1 = L("Este navegador no puede reproducir AV1 (Safari solo lo hace en Mac con M3 o posterior y en iPhone 15 Pro o posterior). Ábrelo en Chrome o Firefox.",
+                   "This browser cannot play AV1 (Safari only does on Macs with M3 or later and iPhone 15 Pro or later). Open it in Chrome or Firefox.");
+  let st;
+  try {
+    st = await (await fetch(`/api/tests/${id}/compat`)).json();
+    if (av1Mal(st)) { nota.textContent = sinAv1; return; }
+    st = await (await fetch(`/api/tests/${id}/compat`, { method: "POST" })).json();
+  } catch (e) { st = { state: "error", error: String(e) }; }
+  while (v.isConnected && st.state === "running") {
+    nota.textContent = L(`Preparando el vídeo para este navegador… ${fmtNum(Number(st.pct || 0).toFixed(0))} % (solo la primera vez)`,
+                         `Preparing the video for this browser… ${Number(st.pct || 0).toFixed(0)}% (first time only)`);
+    await new Promise((ok) => setTimeout(ok, 1000));
+    try { st = await (await fetch(`/api/tests/${id}/compat`)).json(); } catch (e) { /* se reintenta */ }
+  }
+  if (!v.isConnected) return;
+  if (st.state !== "done") {
+    nota.textContent = L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
+                         `Could not prepare the video for this browser: ${st.error || "?"}`);
+    return;
+  }
+  nota.textContent = L("Copia en MP4 para este navegador: la imagen es idéntica a la de la prueba; el audio va en AAC estéreo solo para la vista previa.",
+                       "MP4 copy for this browser: the picture is identical to the test's; the audio is stereo AAC just for the preview.");
+  v.addEventListener("error", () => {
+    if (st.vcodec === "av1") nota.textContent = sinAv1;
+  }, { once: true });
+  v.src = `/api/tests/${id}/compat.mp4`;
+  v.load();
+}
+
+// «error» no sube por el DOM: se escucha en captura para todas las pruebas
+document.addEventListener("error", (e) => {
+  const v = e.target;
+  if (!(v instanceof HTMLVideoElement) || !v.dataset.testvideo || v.dataset.compat) return;
+  const code = v.error && v.error.code;
+  if (code === 3 || code === 4) testVideoCompat(v);
+}, true);
+
 async function openVideo(job) {
   const modal = $("#videomodal");
   if (!modal || !job) return;
@@ -2107,7 +2161,7 @@ function testMotionHtml(m) {
         "Visual quality (SSIM) of the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))
     : (m.ssim_requested ? `<span class="tag">${L("calidad visual: analizando…", "visual quality: analysing…")}</span>` : "");
   const video = (m.status === "done" && m.video && m.out_path)
-    ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${m.id}/video"></video>` : "";
+    ? `<video class="testvideo" controls playsinline preload="metadata" ${testVideoSrc(m)}></video><div class="dim small" data-testvideonote="${m.id}"></div>` : "";
   return `<div class="motiontest" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.12)">
     <div class="jobtop">
       <div class="jobname">${L("Escena muy movida (10 s)", "High-motion scene (10 s)")}</div>
@@ -2159,7 +2213,7 @@ function testCardHtml(t) {
     : t.message;
   const msg = msgTxt ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(msgTxt))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
   const video = (t.status === "done" && t.video && t.out_path)
-    ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${t.id}/video"></video>
+    ? `<video class="testvideo" controls playsinline preload="metadata" ${testVideoSrc(t)}></video><div class="dim small" data-testvideonote="${t.id}"></div>
        <div class="dim small">${L("Guardado en", "Saved in")}: <code>${esc(t.out_path)}</code></div>`
     : "";
   const checks = t.status === "done" ? testChecksHtml(t) : "";
@@ -2246,6 +2300,7 @@ function renderTests(list) {
     pos += 1;
   }
   for (const el of [...box.children]) if (!keep.has(el)) el.remove();
+  box.querySelectorAll("video[data-needcompat]:not([data-compat])").forEach(testVideoCompat);
 }
 
 async function pollTests() {

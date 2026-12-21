@@ -635,6 +635,23 @@ class TestCopiaParaSafari(Base):
         r = c.get(f"/api/jobs/{self.jid}/compat.mp4")
         self.assertEqual((r.status_code, r.headers["content-type"]), (200, "video/mp4"))
 
+    def test_copia_de_una_prueba(self):
+        c = TestClient(main.app, base_url=URL)
+        out = self.write(os.path.join(OUT, "pruebas", "s - prueba.mkv"), b"y" * 64)
+        tid = self.add_job("s.mkv", status="done", kind="test", out_path=out,
+                           preset_full=PRESET, verify_ok=1, duration=60)
+        with mock.patch.object(jobs, "video_codec", return_value="av1"):
+            st = c.get(f"/api/tests/{tid}/compat").json()
+        self.assertEqual((st["state"], st["vcodec"]), ("none", "av1"))
+        self.assertEqual(c.get(f"/api/tests/{tid}/compat.mp4").status_code, 404)
+        _src, dst = jobs.compat_file(self.job(tid))
+        with open(dst, "wb") as fh:
+            fh.write(b"mp4")
+        r = c.get(f"/api/tests/{tid}/compat.mp4")
+        self.assertEqual((r.status_code, r.headers["content-type"]), (200, "video/mp4"))
+        # un trabajo normal no se sirve por la ruta de las pruebas
+        self.assertEqual(c.get(f"/api/tests/{self.jid}/compat").status_code, 404)
+
     def test_progreso_y_error_de_ffmpeg(self):
         class Proc:
             def __init__(self, *a, **k):
