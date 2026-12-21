@@ -1,5 +1,24 @@
 # Cambios
 
+## 1.5.9 — 2026-12-21
+
+- **Afinado que no engorda** (PR #33 de @dgongut, con los arreglos de la
+  revisión): se para si al bajar el RF el trozo ya ocupa más que el original o
+  si el SSIM deja de subir; guarda el mejor RF que no engorda y lanza su prueba
+  final, y si ninguno cabe no toca el perfil y lo dice. El porcentaje de tamaño
+  del historial sale en rojo a partir de 101 % (servidor y web redondean igual)
+  y con la burbuja de ayuda de la casa en vez del `title` nativo.
+- **Los vídeos de las pruebas se ven en Safari**: si el navegador no abre MKV se
+  prepara la misma copia MP4 que en el visor de trabajos (AAC estéreo solo para
+  la vista previa) y, si el códec es AV1 y el navegador no lo reproduce, se
+  avisa en vez de dejar el vídeo en negro. La copia es ahora una sola función
+  para trabajos y pruebas.
+- **Aviso de HDR / Dolby Vision al encolar**: si el perfil elegido va a perder
+  el HDR (encoder de 8 bits) o el Dolby Vision, se avisa en el panel antes de
+  encolar; con Dolby Vision perfil 5 avisa además de los colores verdes y
+  morados.
+- Pruebas: 535 en total.
+
 ## 1.5.8 — 2026-12-19
 
 - **Atrás/Adelante con filtros en la URL** (PR #31 de @incari, con los arreglos
