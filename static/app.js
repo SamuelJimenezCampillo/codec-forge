@@ -892,11 +892,18 @@ function renderWizard() {
   $("#wiznote").textContent = "";
 }
 
+// tamaño de los trozos frente a la parte proporcional del original
+function tuneSizeTxt(h) {
+  if (h.size_ratio == null) return "";
+  const pct = Math.round(h.size_ratio * 100);
+  return ` · <span class="${pct > 100 ? "tunebig" : "dim"}" title="${esc(L("Tamaño frente al original", "Size vs. the original"))}">${pct} %</span>`;
+}
+
 function renderWizardTune() {
   const t = wiz.tune;
   const body = $("#wizbody");
   const hist = (t.history || []).map((h) =>
-    `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}">${esc(wiz.d.quality_name || "RF")} ${esc(String(h.quality))} → ${esc(fmtSsim(h.ssim))}</span>`).join("");
+    `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}">${esc(wiz.d.quality_name || "RF")} ${esc(String(h.quality))} → ${esc(fmtSsim(h.ssim))}${tuneSizeTxt(h)}</span>`).join("");
   const fin = t.status !== "running";
   body.innerHTML = `
     <div class="wtunebox">
@@ -5701,7 +5708,7 @@ function tuneCardHtml(t) {
         + (noPasa ? L(" · no llega al objetivo; se siguió afinando", " · misses the target; tuning continued") : ""));
     }
     const tip = tipParts.join(" — ");
-    return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(fmtSsim(h.ssim))}</span>`;
+    return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(fmtSsim(h.ssim))}${tuneSizeTxt(h)}</span>`;
   }).join(" ");
   if (t.status === "running" && !(t.parts || []).length) {
     body += `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:0%"></div></div>`
