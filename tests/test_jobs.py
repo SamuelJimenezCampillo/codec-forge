@@ -4340,6 +4340,112 @@ class TestRevision150(Base):
                                           {"quality": 35, "ssim": 0.988},
                                           {"quality": 37, "ssim": 0.97}], 0.985, 0.003, 0, 63), 36.0)
 
+    def test_aviso_hdr_y_dolby_vision(self):
+        def avisos(info, enc):
+            with mock.patch.object(jobs, "_hdr_info", return_value=info), \
+                    mock.patch.object(jobs, "_preset_node", return_value={"VideoEncoder": enc}):
+                return jobs.hdr_warnings("/x.mkv", "P")
+        self.assertEqual(avisos((None, None), "x264"), [])                 # SDR
+        self.assertIn("8 bits", avisos(("HDR10", None), "svt_av1")[0])     # HDR a 8 bits
+        self.assertEqual(avisos(("HDR10", None), "qsv_av1_10bit"), [])     # HDR10 sí pasa
+        self.assertEqual(avisos(("DV", 8), "svt_av1_10bit"), [])           # DV pasa
+        self.assertIn("HDR10", avisos(("DV", 8), "qsv_av1_10bit")[0])     # DV 8 → HDR10
+        self.assertIn("perfil 5", avisos(("DV", 5), "nvenc_h265_10bit")[0])
+
+    def test_hdr_info_usa_el_escaneo_si_no_es_dolby_vision(self):
+        ruta = os.path.join(jobs.LIBRARY_ROOT, "hdr.mkv")
+        conn = jobs.db.connect()
+        try:
+            conn.execute("INSERT OR REPLACE INTO files (path, dir, name, hdr) VALUES (?, ?, ?, 'HDR10')",
+                         (ruta, os.path.dirname(ruta), "hdr.mkv"))
+            conn.commit()
+        finally:
+            conn.close()
+        with mock.patch.object(jobs.subprocess, "run") as run:
+            self.assertEqual(jobs._hdr_info(ruta), ("HDR10", None))
+        run.assert_not_called()
+        dv = {"streams": [{"color_transfer": "smpte2084",
+                           "side_data_list": [{"side_data_type": "DOVI configuration record",
+                                               "dv_profile": 5}]}]}
+        with mock.patch.object(jobs.subprocess, "run",
+                               return_value=mock.Mock(stdout=json.dumps(dv))):
+            self.assertEqual(jobs._hdr_info("/no/escaneado.mkv"), ("DV", 5))
+
+    def test_afinar_para_si_ocupa_mas_que_el_original(self):
+        h = [{"quality": 30, "ssim": 0.93, "size_ratio": 0.6},
+             {"quality": 25, "ssim": 0.95, "size_ratio": 1.2}]
+        self.assertIsNotNone(jobs._tune_give_up(h, 0.98, 0.005, 0))
+        self.assertEqual(jobs._tune_best_not_bigger(h)["quality"], 30)
+        # si ya llega al objetivo no se corta aunque ocupe más
+        h2 = [{"quality": 25, "ssim": 0.978, "size_ratio": 1.2}]
+        self.assertIsNone(jobs._tune_give_up(h2, 0.98, 0.005, 0))
+
+    def test_afinar_para_con_el_mismo_redondeo_que_la_web(self):
+        # la web enseña el porcentaje redondeado: 100 % no es engordar y 101 sí
+        h = [{"quality": 25, "ssim": 0.95, "size_ratio": 1.004}]
+        self.assertIsNone(jobs._tune_give_up(h, 0.98, 0.005, 0))
+        self.assertEqual(jobs._tune_pct(1.004), 100)
+        self.assertEqual(jobs._tune_best_not_bigger(h)["quality"], 25)
+        h = [{"quality": 25, "ssim": 0.95, "size_ratio": 1.006}]
+        self.assertEqual(jobs._tune_pct(1.006), 101)
+        self.assertIn("(101 %)", jobs._tune_give_up(h, 0.98, 0.005, 0))
+        self.assertIsNone(jobs._tune_best_not_bigger(h))  # ninguna cabe: no hay RF que guardar
+
+    def test_afinar_para_en_la_asintota(self):
+        # datos reales: el SSIM apenas sube al bajar el RF (dibujos con artefactos)
+        h = [{"quality": 40, "ssim": 0.91934}, {"quality": 35, "ssim": 0.93547},
+             {"quality": 30, "ssim": 0.94354}]
+        self.assertIsNone(jobs._tune_give_up(h[:2], 0.98, 0.005, 0))
+        self.assertIsNone(jobs._tune_give_up(h, 0.98, 0.005, 0))
+        h.append({"quality": 25, "ssim": 0.94818})
+        self.assertIsNotNone(jobs._tune_give_up(h, 0.98, 0.005, 0))
+        # curva normal: buen ritmo y objetivo alcanzable, se sigue
+        n = [{"quality": 35, "ssim": 0.95}, {"quality": 30, "ssim": 0.965}]
+        self.assertIsNone(jobs._tune_give_up(n, 0.98, 0.005, 0))
+
+    def test_afinar_corta_y_guarda_el_rf_que_no_engorda(self):
+        from unittest.mock import patch
+        lib = jobs.LIBRARY_ROOT
+        video = self.write(os.path.join(lib, "Peliculas", "peli-grande.mkv"), b"V" * 6000)
+
+        def fake_cut(src, at, seconds, ext):
+            return self.write(os.path.join(jobs.OUTPUT_ROOT, "pruebas",
+                                           f"clip-{at:.1f}{ext}"), b"C" * 10)
+
+        conn = jobs.db.connect()
+        try:
+            conn.execute("INSERT OR REPLACE INTO files (path, dir, name, duration)"
+                         " VALUES (?, ?, ?, 600)",
+                         (video, os.path.dirname(video), os.path.basename(video)))
+            conn.commit()
+        finally:
+            conn.close()
+        with patch.object(jobs, "_cut_test_clip", side_effect=fake_cut), \
+                patch.object(jobs, "_probe_duration", return_value=10.0), \
+                patch.object(jobs, "start_worker", lambda: None), \
+                patch.object(jobs, "start_test", return_value=([], [])):
+            t = jobs.start_tune("AV1 Prueba", video, "local", 0.98, 0.005)
+            # cada trozo de 10 s del original son 100 bytes: 60 → cabe, 150 → engorda
+            for it, (ssim, out) in enumerate([(0.93, 60), (0.95, 150)], start=1):
+                conn = jobs.db.connect()
+                conn.execute("UPDATE jobs SET status='done', ssim=?, out_size=?, duration=10"
+                             " WHERE tune_id=? AND tune_iter=?", (ssim, out, t["id"], it))
+                conn.commit()
+                conn.close()
+                jobs._tune_advance(t["id"])
+            # la prueba final va en un hilo: que termine con start_test simulado
+            for hilo in threading.enumerate():
+                if hilo.name == f"tune-test-{t['id']}":
+                    hilo.join(10)
+            conn = jobs.db.connect()
+            tune = dict(conn.execute("SELECT * FROM tunes WHERE id=?", (t["id"],)).fetchone())
+            conn.close()
+        self.assertEqual(tune["status"], "failed")
+        hist = json.loads(tune["history"])
+        self.assertEqual([h["size_ratio"] for h in hist], [0.6, 1.5])
+        self.assertEqual(tune["result_quality"], hist[0]["quality"])
+        self.assertIn("original", tune["message"])
+
     def test_afinar_lanza_su_prueba_aunque_haya_otra_prueba_en_cola(self):
         from unittest.mock import patch
         lib = jobs.LIBRARY_ROOT

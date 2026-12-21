@@ -3289,6 +3289,78 @@ def job_selection(job):
         return None
 
 
+# HandBrake (1.8 y posteriores, comprobado con 1.9.2) pasa los metadatos
+# dinámicos (Dolby Vision y HDR10+) solo con estos codificadores; con los demás
+# se quedan por el camino. No tiene opción para cambiarlo.
+HDR_DYNAMIC_ENCODERS = {"x265_10bit", "x265_12bit", "svt_av1_10bit"}
+
+
+def _hdr_info(path):
+    """(etiqueta HDR del original, perfil Dolby Vision) — (None, None) si es SDR.
+
+    Usa lo que guardó el escaneo; solo vuelve a mirar el fichero si no está en
+    la base o si es Dolby Vision (hace falta su perfil, que no se guarda).
+    """
+    conn = db.connect()
+    try:
+        fila = conn.execute("SELECT hdr FROM files WHERE path = ?", (path,)).fetchone()
+    finally:
+        conn.close()
+    if fila is not None and fila["hdr"] != "DV":
+        return fila["hdr"] or None, None
+    try:
+        r = subprocess.run(
+            # -show_streams, como el escaneo: así trae side_data_list (Dolby Vision)
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "json",
+             "-show_streams", path],
+            capture_output=True, text=True, timeout=60)
+        v = (json.loads(r.stdout or "{}").get("streams") or [{}])[0]
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return (fila["hdr"] if fila is not None else None), None
+    perfil = None
+    for sd in v.get("side_data_list") or []:
+        if sd.get("dv_profile") is not None:
+            try:
+                perfil = int(sd["dv_profile"])
+            except (TypeError, ValueError):
+                pass
+    return scanner._hdr_label(v), perfil
+
+
+def hdr_warnings(path, preset_full):
+    """Avisos si el perfil va a estropear el HDR o el Dolby Vision del original."""
+    label, dv_profile = _hdr_info(path)
+    if not label:
+        return []
+    nodo = _preset_node(preset_full) or {}
+    enc = str(nodo.get("VideoEncoder") or "")
+    if not enc:
+        return []
+    avisos = []
+    if not re.search(r"(10|12)bit", enc):
+        avisos.append(_T(
+            f"el original es {label} y el perfil codifica en 8 bits ({enc}): se pierde el HDR "
+            f"y los colores saldrán lavados; usa un codificador de 10 bits",
+            f"the source is {label} and the profile encodes in 8 bits ({enc}): HDR is lost "
+            f"and colours will look washed out; use a 10-bit encoder"))
+    elif label == "DV" and enc not in HDR_DYNAMIC_ENCODERS:
+        if dv_profile == 5:
+            avisos.append(_T(
+                f"el original es Dolby Vision perfil 5 y {enc} no conserva Dolby Vision: "
+                f"ese perfil no tiene capa HDR10 de respaldo y los colores saldrán mal "
+                f"(verdes o morados); usa x265 o SVT-AV1 de 10 bits",
+                f"the source is Dolby Vision profile 5 and {enc} does not keep Dolby Vision: "
+                f"that profile has no HDR10 fallback layer and colours will be wrong "
+                f"(green or purple); use 10-bit x265 or SVT-AV1"))
+        else:
+            avisos.append(_T(
+                f"el original es Dolby Vision y {enc} no lo conserva: se queda en HDR10 "
+                f"(solo x265 y SVT-AV1 de 10 bits pasan Dolby Vision y HDR10+)",
+                f"the source is Dolby Vision and {enc} does not keep it: it becomes HDR10 "
+                f"(only 10-bit x265 and SVT-AV1 pass Dolby Vision and HDR10+ through)"))
+    return avisos
+
+
 def preview_tracks(path, preset_full, sel=None):
     """Pistas de audio y subtítulos previstas para la salida. No toca nada.
 
@@ -3308,6 +3380,11 @@ def preview_tracks(path, preset_full, sel=None):
     if a_src is None:
         res["warnings"].append(_T("ffprobe no pudo leer el fichero", "ffprobe could not read the file"))
         return res
+    # aparte de `warnings`: no depende de las pistas y la web lo enseña arriba
+    try:
+        res["hdr"] = hdr_warnings(path, preset_full)
+    except Exception:  # noqa: BLE001
+        res["hdr"] = []
     if sel:
         return _preview_sel(res, sel, a_src, s_src or [], pcfg)
 
@@ -6724,6 +6801,88 @@ def _tune_save_copy(full, quality, destino):
             "samples": count_preset_stats(full_nuevo)}, None
 
 
+# Asíntota: si al bajar el RF el SSIM sube menos de esto por cada punto de RF,
+# o al ritmo medido no se llegaría al objetivo antes del RF mínimo, se para.
+TUNE_MIN_GAIN_PER_POINT = 0.0002
+
+
+def _tune_size_ratio(conn, tune, rows):
+    """Tamaño de los trozos codificados / parte proporcional del original.
+
+    Mayor que 1 = con ese RF el vídeo ocuparía más que el original. None si
+    falta algún dato (duración del original, tamaño de alguna salida…).
+    """
+    try:
+        full_size = os.path.getsize(tune["path"])
+        fila = conn.execute("SELECT duration FROM files WHERE path = ?",
+                            (tune["path"],)).fetchone()
+        full_dur = float(fila["duration"]) if fila and fila["duration"] else 0.0
+        if full_dur <= 0:
+            full_dur = float(_probe_duration(tune["path"]) or 0)
+        if not full_size or full_dur <= 0:
+            return None
+        salida = parte = 0.0
+        for r in rows:
+            if not r.get("out_size") or not r.get("duration"):
+                return None
+            salida += float(r["out_size"])
+            parte += full_size * float(r["duration"]) / full_dur
+        return round(salida / parte, 4) if parte > 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _tune_pct(ratio):
+    """Tamaño frente al original en %, redondeado igual que la web (mitad hacia
+    arriba): 101 o más = engorda; 100 = cabe con el redondeo que se enseña."""
+    return int(float(ratio) * 100 + 0.5)
+
+
+def _tune_give_up(history, target, margin, qmin):
+    """Motivo para dejar de afinar aunque no se haya llegado al objetivo, o None.
+
+    Solo aplica cuando falta calidad (hay que bajar el RF): o el fichero ya
+    ocupa más que el original, o el SSIM se ha estancado y bajar más el RF solo
+    engordaría el fichero.
+    """
+    if not history:
+        return None
+    last = history[-1]
+    s, q = float(last["ssim"]), float(last["quality"])
+    if s >= target - margin:
+        return None
+    ratio = last.get("size_ratio")
+    if ratio is not None and _tune_pct(ratio) > 100:
+        return _T(f"con RF {q:g} ya ocupa más que el original ({_tune_pct(ratio)} %) "
+                  f"y el SSIM ({ssim_pct(s)}) sigue por debajo del objetivo",
+                  f"at RF {q:g} it is already larger than the original ({_tune_pct(ratio)} %) "
+                  f"and the SSIM ({ssim_pct(s)}) is still below the target")
+    # Estancamiento: comparar con la medición anterior de RF mayor.
+    previas = [h for h in history[:-1] if float(h["quality"]) > q]
+    if not previas:
+        return None
+    prev = min(previas, key=lambda h: float(h["quality"]) - q)
+    dq = float(prev["quality"]) - q
+    gain = (s - float(prev["ssim"])) / dq
+    suelo = float(qmin) if qmin is not None else 0.0
+    falta = (target - margin) - s
+    if gain < TUNE_MIN_GAIN_PER_POINT or q - falta / gain < suelo:
+        return _T(f"el SSIM se ha estancado ({ssim_pct(prev['ssim'])} con RF {float(prev['quality']):g}, "
+                  f"{ssim_pct(s)} con RF {q:g}): bajar más el RF solo engordaría el fichero "
+                  f"sin llegar a {ssim_pct(target, None)}",
+                  f"the SSIM has plateaued ({ssim_pct(prev['ssim'])} at RF {float(prev['quality']):g}, "
+                  f"{ssim_pct(s)} at RF {q:g}): lowering the RF further would only grow the file "
+                  f"without reaching {ssim_pct(target, None)}")
+    return None
+
+
+def _tune_best_not_bigger(history):
+    """La medición de más SSIM que no ocupe más que el original (o None)."""
+    validas = [h for h in history
+               if h.get("size_ratio") is None or _tune_pct(h["size_ratio"]) <= 100]
+    return max(validas, key=lambda h: float(h["ssim"])) if validas else None
+
+
 def _tune_finish(tune_id, quality, ssim, history, status, message, launch_test=True):
     """Guarda el RF en el perfil y cierra la sesión (limpia los trozos)."""
     with _TUNE_LOCK:
@@ -7090,7 +7249,7 @@ def _tune_advance_locked(tune_id):
             return
         it = tune["iteration"]
         rows = [dict(r) for r in conn.execute(
-            "SELECT id, status, ssim, message FROM jobs"
+            "SELECT id, status, ssim, message, out_size, duration FROM jobs"
             " WHERE tune_id = ? AND tune_iter = ? ORDER BY tune_part", (tune_id, it))]
         try:
             clips_actuales = json.loads(tune.get("clips") or "[]")
@@ -7119,9 +7278,13 @@ def _tune_advance_locked(tune_id):
         except (TypeError, ValueError):
             history, clips = [], []
         mean = sum(float(r["ssim"]) for r in rows) / len(rows)
-        history.append({"quality": float(tune["quality"]), "iteration": it,
-                         "ssim": round(mean, 5),
-                         "parts": [round(float(r["ssim"]), 5) for r in rows]})
+        entrada = {"quality": float(tune["quality"]), "iteration": it,
+                   "ssim": round(mean, 5),
+                   "parts": [round(float(r["ssim"]), 5) for r in rows]}
+        ratio = _tune_size_ratio(conn, tune, rows)
+        if ratio is not None:
+            entrada["size_ratio"] = ratio
+        history.append(entrada)
         objetivo, margen = float(tune["target"]), float(tune["margin"])
         prec = None
         try:
@@ -7143,6 +7306,24 @@ def _tune_advance_locked(tune_id):
             conn.commit()
             conn.close()
             _tune_start_verify(tune_id)
+            return
+        motivo = _tune_give_up(history, objetivo, margen, qmin)
+        if motivo:
+            best = _tune_best_not_bigger(history)
+            conn.execute("UPDATE tunes SET history = ? WHERE id = ?",
+                         (json.dumps(history, ensure_ascii=False), tune_id))
+            conn.commit()
+            conn.close()
+            if best is None:
+                msg = motivo + _T("; no se cambia el RF del perfil",
+                                  "; the profile RF is left unchanged")
+                _tune_finish(tune_id, None, float(history[-1]["ssim"]), history,
+                             "failed", msg, launch_test=False)
+            else:
+                msg = motivo + _T(f"; se guarda RF {float(best['quality']):g} ({ssim_pct(best['ssim'])})",
+                                  f"; saving RF {float(best['quality']):g} ({ssim_pct(best['ssim'])})")
+                _tune_finish(tune_id, float(best["quality"]), float(best["ssim"]), history,
+                             "failed", msg)
             return
         nxt = None if it >= TUNE_MAX_ITER else _tune_next(history, objetivo, margen, qmin, qmax)
         if nxt is None:

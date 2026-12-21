@@ -892,11 +892,19 @@ function renderWizard() {
   $("#wiznote").textContent = "";
 }
 
+// tamaño de los trozos frente a la parte proporcional del original
+function tuneSizeTxt(h) {
+  if (h.size_ratio == null) return "";
+  // mismo redondeo que _tune_pct en el servidor: 101 % o más ya engorda
+  const pct = Math.round(h.size_ratio * 100);
+  return ` · <span class="${pct > 100 ? "tunebig" : "dim"} tipper" data-tip="${esc(L("Tamaño del fichero que salió con ese RF frente al original", "Size of the file that RF produced vs. the original"))}">${pct} %</span>`;
+}
+
 function renderWizardTune() {
   const t = wiz.tune;
   const body = $("#wizbody");
   const hist = (t.history || []).map((h) =>
-    `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}">${esc(wiz.d.quality_name || "RF")} ${esc(String(h.quality))} → ${esc(fmtSsim(h.ssim))}</span>`).join("");
+    `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}">${esc(wiz.d.quality_name || "RF")} ${esc(String(h.quality))} → ${esc(fmtSsim(h.ssim))}${tuneSizeTxt(h)}</span>`).join("");
   const fin = t.status !== "running";
   body.innerHTML = `
     <div class="wtunebox">
@@ -1624,7 +1632,21 @@ function tracksAction(el) {
 
 // Abre el panel. `groups`: [{names, sample, plan, sel, items}]. `onOk(groups)`
 // devuelve un error (texto) para seguir en el panel, o null para cerrarlo.
-function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk }) {
+// Avisos de HDR / Dolby Vision de la previsualización, agrupados por mensaje
+function hdrWarningsHtml(items) {
+  const porAviso = new Map();
+  (items || []).forEach((it) => (it.hdr || []).forEach((w) => {
+    if (!porAviso.has(w)) porAviso.set(w, []);
+    porAviso.get(w).push(it.name);
+  }));
+  return [...porAviso.entries()].map(([w, nombres]) => {
+    const lista = nombres.slice(0, 5).map(esc).join(", ")
+      + (nombres.length > 5 ? L(` y ${nombres.length - 5} más`, ` and ${nombres.length - 5} more`) : "");
+    return `<div>⚠ <b>${esc(w)}</b><div class="small">${lista}</div></div>`;
+  }).join("");
+}
+
+function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk, hdr }) {
   tracksUI.groups = groups;
   tracksUI.opts = opts || {};
   tracksUI.onOk = onOk;
@@ -1632,6 +1654,8 @@ function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk }) {
   if (groups.length === 1) groups[0].open = true;
   $("#trackstitle").textContent = title;
   $("#trackshelp").textContent = help || "";
+  const hdrBox = $("#trackshdr");
+  if (hdrBox) { hdrBox.innerHTML = hdr || ""; hdrBox.hidden = !hdr; }
   $("#tracksnote").textContent = note || "";
   $("#tracksok").textContent = okLabel;
   $("#trackscancel").textContent = L("Cancelar", "Cancel");
@@ -1765,7 +1789,7 @@ $("#convert").addEventListener("click", async () => {
                 "What is ticked is what the profile would do (minus director's commentary). Open a group to pick tracks and how each audio comes out: it only applies to these conversions."),
         note: pv.unchecked ? L(`${pv.unchecked} sin comprobar: irán con el perfil`, `${pv.unchecked} not checked: they use the profile`) : "",
         okLabel: L(`Encolar ${total}`, `Queue ${total}`),
-        groups: grupos, opts,
+        groups: grupos, opts, hdr: hdrWarningsHtml(pv.items),
         onOk: (gs) => {
           const tracks = {};
           gs.forEach((g) => {
@@ -1856,6 +1880,45 @@ function playerCompatTrack() {
   for (let i = 0; i < at.length; i += 1) at[i].enabled = i === player.n - 1;
 }
 
+// AV1 en Safari solo con decodificador por hardware (M3/A17 Pro o posterior)
+function av1NoTxt() {
+  return L("Este navegador no puede reproducir AV1 (Safari solo lo hace en Mac con M3 o posterior y en iPhone 15 Pro o posterior). Ábrelo en Chrome o Firefox.",
+           "This browser cannot play AV1 (Safari only does on Macs with M3 or later and iPhone 15 Pro or later). Open it in Chrome or Firefox.");
+}
+
+// Copia MP4 para los navegadores que no abren MKV (Safari), igual para los
+// trabajos y para las pruebas: se pide, se espera con porcentaje y se deja `v`
+// apuntando a la copia. `base` es la URL del recurso («/api/jobs/12»,
+// «/api/tests/7»), `nota` donde se cuenta el progreso, `vivo()` dice si aún
+// tiene sentido seguir y `vcodec` es el del vídeo si ya se sabe. Devuelve el
+// estado final (con su `vcodec`) o null si no se llegó a poner.
+async function compatPoner(v, base, nota, vivo, vcodec) {
+  const av1Mal = (st) => (vcodec || st.vcodec) === "av1"
+    && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"');
+  let st;
+  try {
+    st = await (await fetch(`${base}/compat`)).json();
+    if (av1Mal(st)) { nota.textContent = av1NoTxt(); return null; }
+    st = await (await fetch(`${base}/compat`, { method: "POST" })).json();
+  } catch (e) { st = { state: "error", error: String(e) }; }
+  while (vivo() && st.state === "running") {
+    nota.textContent = L(`Preparando el vídeo para este navegador… ${fmtNum(Number(st.pct || 0).toFixed(0))} % (solo la primera vez)`,
+                         `Preparing the video for this browser… ${Number(st.pct || 0).toFixed(0)}% (first time only)`);
+    await new Promise((ok) => setTimeout(ok, 1000));
+    try { st = await (await fetch(`${base}/compat`)).json(); } catch (e) { /* se reintenta */ }
+  }
+  if (!vivo()) return null;
+  if (st.state !== "done") {
+    nota.textContent = L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
+                         `Could not prepare the video for this browser: ${st.error || "?"}`);
+    return null;
+  }
+  nota.textContent = L("Copia en MP4 para este navegador: la imagen es idéntica a la del fichero, y el audio va en AAC estéreo solo para la vista previa.",
+                       "MP4 copy for this browser: the picture is identical to the file's, and the audio is stereo AAC just for the preview.");
+  v.src = `${base}/compat.mp4`;
+  return st;
+}
+
 async function playerCompat() {
   const v = $("#jobvideo");
   const job = player.job;
@@ -1864,32 +1927,9 @@ async function playerCompat() {
   player.external = false;
   playerStopAudio();
   v.muted = false;
-  const nota = $("#videonote");
-  // AV1 en Safari solo con decodificador por hardware (M3/A17 Pro o posterior)
-  if (player.vcodec === "av1" && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"')) {
-    nota.textContent = L("Este navegador no puede reproducir AV1 (Safari solo lo hace en Mac con M3 o posterior y en iPhone 15 Pro o posterior). Ábrelo en Chrome o Firefox.",
-                         "This browser cannot play AV1 (Safari only does on Macs with M3 or later and iPhone 15 Pro or later). Open it in Chrome or Firefox.");
-    return;
-  }
-  let st;
-  try {
-    st = await (await fetch(`/api/jobs/${job.id}/compat`, { method: "POST" })).json();
-  } catch (e) { st = { state: "error", error: String(e) }; }
-  while (player.job === job && st.state === "running") {
-    nota.textContent = L(`Preparando el vídeo para este navegador… ${fmtNum(Number(st.pct || 0).toFixed(0))} % (solo la primera vez)`,
-                         `Preparing the video for this browser… ${Number(st.pct || 0).toFixed(0)}% (first time only)`);
-    await new Promise((ok) => setTimeout(ok, 1000));
-    try { st = await (await fetch(`/api/jobs/${job.id}/compat`)).json(); } catch (e) { /* se reintenta */ }
-  }
-  if (player.job !== job) return;
-  if (st.state !== "done") {
-    nota.textContent = L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
-                         `Could not prepare the video for this browser: ${st.error || "?"}`);
-    return;
-  }
-  nota.textContent = L("Copia en MP4 para este navegador: la imagen es idéntica a la del fichero final, pero el audio está convertido a AAC estéreo solo para la vista previa y no suena con la calidad final.",
-                       "MP4 copy for this browser: the picture is identical to the final file, but the audio is converted to stereo AAC just for the preview and does not sound like the final file.");
-  v.src = `/api/jobs/${job.id}/compat.mp4`;
+  const st = await compatPoner(v, `/api/jobs/${job.id}`, $("#videonote"),
+                               () => player.job === job, player.vcodec);
+  if (!st) return;
   v.addEventListener("loadedmetadata", playerCompatTrack, { once: true });
   v.play().catch(() => {});
 }
@@ -1909,6 +1949,38 @@ function playerSetTrack(n) {
   if (player.external) playerStartAudio();
   else playerStopAudio();
 }
+
+// Safari no abre MKV y a veces ni da error (se queda en negro): como en «Ver
+// vídeo», ni se intenta y se va directo a la copia MP4.
+function testVideoSrc(t) {
+  const mkv = /\.mkv$/i.test(t.out_path || "");
+  return esSafari && mkv
+    ? `data-testvideo="${t.id}" data-needcompat="1"`
+    : `data-testvideo="${t.id}" src="/api/tests/${t.id}/video"`;
+}
+
+// Vídeo de una prueba que el navegador no abre (Safari con MKV): se pide la
+// misma copia MP4 que en «Ver vídeo» y se cambia la fuente cuando está.
+async function testVideoCompat(v) {
+  const id = v.dataset.testvideo;
+  if (!id || v.dataset.compat) return;
+  v.dataset.compat = "1";
+  const nota = document.querySelector(`[data-testvideonote="${id}"]`) || { textContent: "" };
+  const st = await compatPoner(v, `/api/tests/${id}`, nota, () => v.isConnected);
+  if (!st) return;
+  v.addEventListener("error", () => {
+    if (st.vcodec === "av1") nota.textContent = av1NoTxt();
+  }, { once: true });
+  v.load();
+}
+
+// «error» no sube por el DOM: se escucha en captura para todas las pruebas
+document.addEventListener("error", (e) => {
+  const v = e.target;
+  if (!(v instanceof HTMLVideoElement) || !v.dataset.testvideo || v.dataset.compat) return;
+  const code = v.error && v.error.code;
+  if (code === 3 || code === 4) testVideoCompat(v);
+}, true);
 
 async function openVideo(job) {
   const modal = $("#videomodal");
@@ -2100,7 +2172,7 @@ function testMotionHtml(m) {
         "Visual quality (SSIM) of the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))
     : (m.ssim_requested ? `<span class="tag">${L("calidad visual: analizando…", "visual quality: analysing…")}</span>` : "");
   const video = (m.status === "done" && m.video && m.out_path)
-    ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${m.id}/video"></video>` : "";
+    ? `<video class="testvideo" controls playsinline preload="metadata" ${testVideoSrc(m)}></video><div class="dim small" data-testvideonote="${m.id}"></div>` : "";
   return `<div class="motiontest" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.12)">
     <div class="jobtop">
       <div class="jobname">${L("Escena muy movida (10 s)", "High-motion scene (10 s)")}</div>
@@ -2152,7 +2224,7 @@ function testCardHtml(t) {
     : t.message;
   const msg = msgTxt ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(msgTxt))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
   const video = (t.status === "done" && t.video && t.out_path)
-    ? `<video class="testvideo" controls playsinline preload="metadata" src="/api/tests/${t.id}/video"></video>
+    ? `<video class="testvideo" controls playsinline preload="metadata" ${testVideoSrc(t)}></video><div class="dim small" data-testvideonote="${t.id}"></div>
        <div class="dim small">${L("Guardado en", "Saved in")}: <code>${esc(t.out_path)}</code></div>`
     : "";
   const checks = t.status === "done" ? testChecksHtml(t) : "";
@@ -2239,6 +2311,7 @@ function renderTests(list) {
     pos += 1;
   }
   for (const el of [...box.children]) if (!keep.has(el)) el.remove();
+  box.querySelectorAll("video[data-needcompat]:not([data-compat])").forEach(testVideoCompat);
 }
 
 async function pollTests() {
@@ -5701,7 +5774,7 @@ function tuneCardHtml(t) {
         + (noPasa ? L(" · no llega al objetivo; se siguió afinando", " · misses the target; tuning continued") : ""));
     }
     const tip = tipParts.join(" — ");
-    return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(fmtSsim(h.ssim))}</span>`;
+    return `<span class="tunehist${Math.abs(h.ssim - t.target) <= t.margin ? " ok" : ""}${tip ? " tipper" : ""}"${tip ? ` data-tip="${esc(tip)}" title="${esc(tip)}"` : ""}>RF ${esc(String(h.quality))} → SSIM ${esc(fmtSsim(h.ssim))}${tuneSizeTxt(h)}</span>`;
   }).join(" ");
   if (t.status === "running" && !(t.parts || []).length) {
     body += `<div class="tuneprog"><div class="bar"><div class="bar-fill" style="width:0%"></div></div>`
