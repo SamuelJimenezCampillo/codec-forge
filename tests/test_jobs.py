@@ -4340,6 +4340,37 @@ class TestRevision150(Base):
                                           {"quality": 35, "ssim": 0.988},
                                           {"quality": 37, "ssim": 0.97}], 0.985, 0.003, 0, 63), 36.0)
 
+    def test_aviso_hdr_y_dolby_vision(self):
+        def avisos(info, enc):
+            with mock.patch.object(jobs, "_hdr_info", return_value=info), \
+                    mock.patch.object(jobs, "_preset_node", return_value={"VideoEncoder": enc}):
+                return jobs.hdr_warnings("/x.mkv", "P")
+        self.assertEqual(avisos((None, None), "x264"), [])                 # SDR
+        self.assertIn("8 bits", avisos(("HDR10", None), "svt_av1")[0])     # HDR a 8 bits
+        self.assertEqual(avisos(("HDR10", None), "qsv_av1_10bit"), [])     # HDR10 sí pasa
+        self.assertEqual(avisos(("DV", 8), "svt_av1_10bit"), [])           # DV pasa
+        self.assertIn("HDR10", avisos(("DV", 8), "qsv_av1_10bit")[0])     # DV 8 → HDR10
+        self.assertIn("perfil 5", avisos(("DV", 5), "nvenc_h265_10bit")[0])
+
+    def test_hdr_info_usa_el_escaneo_si_no_es_dolby_vision(self):
+        ruta = os.path.join(jobs.LIBRARY_ROOT, "hdr.mkv")
+        conn = jobs.db.connect()
+        try:
+            conn.execute("INSERT OR REPLACE INTO files (path, dir, name, hdr) VALUES (?, ?, ?, 'HDR10')",
+                         (ruta, os.path.dirname(ruta), "hdr.mkv"))
+            conn.commit()
+        finally:
+            conn.close()
+        with mock.patch.object(jobs.subprocess, "run") as run:
+            self.assertEqual(jobs._hdr_info(ruta), ("HDR10", None))
+        run.assert_not_called()
+        dv = {"streams": [{"color_transfer": "smpte2084",
+                           "side_data_list": [{"side_data_type": "DOVI configuration record",
+                                               "dv_profile": 5}]}]}
+        with mock.patch.object(jobs.subprocess, "run",
+                               return_value=mock.Mock(stdout=json.dumps(dv))):
+            self.assertEqual(jobs._hdr_info("/no/escaneado.mkv"), ("DV", 5))
+
     def test_afinar_para_si_ocupa_mas_que_el_original(self):
         h = [{"quality": 30, "ssim": 0.93, "size_ratio": 0.6},
              {"quality": 25, "ssim": 0.95, "size_ratio": 1.2}]

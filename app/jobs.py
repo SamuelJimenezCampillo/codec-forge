@@ -3289,6 +3289,78 @@ def job_selection(job):
         return None
 
 
+# HandBrake (1.8 y posteriores, comprobado con 1.9.2) pasa los metadatos
+# dinámicos (Dolby Vision y HDR10+) solo con estos codificadores; con los demás
+# se quedan por el camino. No tiene opción para cambiarlo.
+HDR_DYNAMIC_ENCODERS = {"x265_10bit", "x265_12bit", "svt_av1_10bit"}
+
+
+def _hdr_info(path):
+    """(etiqueta HDR del original, perfil Dolby Vision) — (None, None) si es SDR.
+
+    Usa lo que guardó el escaneo; solo vuelve a mirar el fichero si no está en
+    la base o si es Dolby Vision (hace falta su perfil, que no se guarda).
+    """
+    conn = db.connect()
+    try:
+        fila = conn.execute("SELECT hdr FROM files WHERE path = ?", (path,)).fetchone()
+    finally:
+        conn.close()
+    if fila is not None and fila["hdr"] != "DV":
+        return fila["hdr"] or None, None
+    try:
+        r = subprocess.run(
+            # -show_streams, como el escaneo: así trae side_data_list (Dolby Vision)
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "json",
+             "-show_streams", path],
+            capture_output=True, text=True, timeout=60)
+        v = (json.loads(r.stdout or "{}").get("streams") or [{}])[0]
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return (fila["hdr"] if fila is not None else None), None
+    perfil = None
+    for sd in v.get("side_data_list") or []:
+        if sd.get("dv_profile") is not None:
+            try:
+                perfil = int(sd["dv_profile"])
+            except (TypeError, ValueError):
+                pass
+    return scanner._hdr_label(v), perfil
+
+
+def hdr_warnings(path, preset_full):
+    """Avisos si el perfil va a estropear el HDR o el Dolby Vision del original."""
+    label, dv_profile = _hdr_info(path)
+    if not label:
+        return []
+    nodo = _preset_node(preset_full) or {}
+    enc = str(nodo.get("VideoEncoder") or "")
+    if not enc:
+        return []
+    avisos = []
+    if not re.search(r"(10|12)bit", enc):
+        avisos.append(_T(
+            f"el original es {label} y el perfil codifica en 8 bits ({enc}): se pierde el HDR "
+            f"y los colores saldrán lavados; usa un codificador de 10 bits",
+            f"the source is {label} and the profile encodes in 8 bits ({enc}): HDR is lost "
+            f"and colours will look washed out; use a 10-bit encoder"))
+    elif label == "DV" and enc not in HDR_DYNAMIC_ENCODERS:
+        if dv_profile == 5:
+            avisos.append(_T(
+                f"el original es Dolby Vision perfil 5 y {enc} no conserva Dolby Vision: "
+                f"ese perfil no tiene capa HDR10 de respaldo y los colores saldrán mal "
+                f"(verdes o morados); usa x265 o SVT-AV1 de 10 bits",
+                f"the source is Dolby Vision profile 5 and {enc} does not keep Dolby Vision: "
+                f"that profile has no HDR10 fallback layer and colours will be wrong "
+                f"(green or purple); use 10-bit x265 or SVT-AV1"))
+        else:
+            avisos.append(_T(
+                f"el original es Dolby Vision y {enc} no lo conserva: se queda en HDR10 "
+                f"(solo x265 y SVT-AV1 de 10 bits pasan Dolby Vision y HDR10+)",
+                f"the source is Dolby Vision and {enc} does not keep it: it becomes HDR10 "
+                f"(only 10-bit x265 and SVT-AV1 pass Dolby Vision and HDR10+ through)"))
+    return avisos
+
+
 def preview_tracks(path, preset_full, sel=None):
     """Pistas de audio y subtítulos previstas para la salida. No toca nada.
 
@@ -3308,6 +3380,11 @@ def preview_tracks(path, preset_full, sel=None):
     if a_src is None:
         res["warnings"].append(_T("ffprobe no pudo leer el fichero", "ffprobe could not read the file"))
         return res
+    # aparte de `warnings`: no depende de las pistas y la web lo enseña arriba
+    try:
+        res["hdr"] = hdr_warnings(path, preset_full)
+    except Exception:  # noqa: BLE001
+        res["hdr"] = []
     if sel:
         return _preview_sel(res, sel, a_src, s_src or [], pcfg)
 
