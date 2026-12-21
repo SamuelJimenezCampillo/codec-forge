@@ -6832,6 +6832,12 @@ def _tune_size_ratio(conn, tune, rows):
         return None
 
 
+def _tune_pct(ratio):
+    """Tamaño frente al original en %, redondeado igual que la web (mitad hacia
+    arriba): 101 o más = engorda; 100 = cabe con el redondeo que se enseña."""
+    return int(float(ratio) * 100 + 0.5)
+
+
 def _tune_give_up(history, target, margin, qmin):
     """Motivo para dejar de afinar aunque no se haya llegado al objetivo, o None.
 
@@ -6846,10 +6852,10 @@ def _tune_give_up(history, target, margin, qmin):
     if s >= target - margin:
         return None
     ratio = last.get("size_ratio")
-    if ratio is not None and ratio > 1.0:
-        return _T(f"con RF {q:g} ya ocupa más que el original ({round(ratio * 100)} %) "
+    if ratio is not None and _tune_pct(ratio) > 100:
+        return _T(f"con RF {q:g} ya ocupa más que el original ({_tune_pct(ratio)} %) "
                   f"y el SSIM ({ssim_pct(s)}) sigue por debajo del objetivo",
-                  f"at RF {q:g} it is already larger than the original ({round(ratio * 100)} %) "
+                  f"at RF {q:g} it is already larger than the original ({_tune_pct(ratio)} %) "
                   f"and the SSIM ({ssim_pct(s)}) is still below the target")
     # Estancamiento: comparar con la medición anterior de RF mayor.
     previas = [h for h in history[:-1] if float(h["quality"]) > q]
@@ -6873,7 +6879,7 @@ def _tune_give_up(history, target, margin, qmin):
 def _tune_best_not_bigger(history):
     """La medición de más SSIM que no ocupe más que el original (o None)."""
     validas = [h for h in history
-               if h.get("size_ratio") is None or float(h["size_ratio"]) <= 1.0]
+               if h.get("size_ratio") is None or _tune_pct(h["size_ratio"]) <= 100]
     return max(validas, key=lambda h: float(h["ssim"])) if validas else None
 
 

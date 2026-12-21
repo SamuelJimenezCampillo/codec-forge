@@ -4380,6 +4380,17 @@ class TestRevision150(Base):
         h2 = [{"quality": 25, "ssim": 0.978, "size_ratio": 1.2}]
         self.assertIsNone(jobs._tune_give_up(h2, 0.98, 0.005, 0))
 
+    def test_afinar_para_con_el_mismo_redondeo_que_la_web(self):
+        # la web enseña el porcentaje redondeado: 100 % no es engordar y 101 sí
+        h = [{"quality": 25, "ssim": 0.95, "size_ratio": 1.004}]
+        self.assertIsNone(jobs._tune_give_up(h, 0.98, 0.005, 0))
+        self.assertEqual(jobs._tune_pct(1.004), 100)
+        self.assertEqual(jobs._tune_best_not_bigger(h)["quality"], 25)
+        h = [{"quality": 25, "ssim": 0.95, "size_ratio": 1.006}]
+        self.assertEqual(jobs._tune_pct(1.006), 101)
+        self.assertIn("(101 %)", jobs._tune_give_up(h, 0.98, 0.005, 0))
+        self.assertIsNone(jobs._tune_best_not_bigger(h))  # ninguna cabe: no hay RF que guardar
+
     def test_afinar_para_en_la_asintota(self):
         # datos reales: el SSIM apenas sube al bajar el RF (dibujos con artefactos)
         h = [{"quality": 40, "ssim": 0.91934}, {"quality": 35, "ssim": 0.93547},

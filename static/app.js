@@ -895,8 +895,9 @@ function renderWizard() {
 // tamaño de los trozos frente a la parte proporcional del original
 function tuneSizeTxt(h) {
   if (h.size_ratio == null) return "";
+  // mismo redondeo que _tune_pct en el servidor: 101 % o más ya engorda
   const pct = Math.round(h.size_ratio * 100);
-  return ` · <span class="${pct > 100 ? "tunebig" : "dim"}" title="${esc(L("Tamaño frente al original", "Size vs. the original"))}">${pct} %</span>`;
+  return ` · <span class="${pct > 100 ? "tunebig" : "dim"} tipper" data-tip="${esc(L("Tamaño del fichero que salió con ese RF frente al original", "Size of the file that RF produced vs. the original"))}">${pct} %</span>`;
 }
 
 function renderWizardTune() {
@@ -1879,6 +1880,45 @@ function playerCompatTrack() {
   for (let i = 0; i < at.length; i += 1) at[i].enabled = i === player.n - 1;
 }
 
+// AV1 en Safari solo con decodificador por hardware (M3/A17 Pro o posterior)
+function av1NoTxt() {
+  return L("Este navegador no puede reproducir AV1 (Safari solo lo hace en Mac con M3 o posterior y en iPhone 15 Pro o posterior). Ábrelo en Chrome o Firefox.",
+           "This browser cannot play AV1 (Safari only does on Macs with M3 or later and iPhone 15 Pro or later). Open it in Chrome or Firefox.");
+}
+
+// Copia MP4 para los navegadores que no abren MKV (Safari), igual para los
+// trabajos y para las pruebas: se pide, se espera con porcentaje y se deja `v`
+// apuntando a la copia. `base` es la URL del recurso («/api/jobs/12»,
+// «/api/tests/7»), `nota` donde se cuenta el progreso, `vivo()` dice si aún
+// tiene sentido seguir y `vcodec` es el del vídeo si ya se sabe. Devuelve el
+// estado final (con su `vcodec`) o null si no se llegó a poner.
+async function compatPoner(v, base, nota, vivo, vcodec) {
+  const av1Mal = (st) => (vcodec || st.vcodec) === "av1"
+    && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"');
+  let st;
+  try {
+    st = await (await fetch(`${base}/compat`)).json();
+    if (av1Mal(st)) { nota.textContent = av1NoTxt(); return null; }
+    st = await (await fetch(`${base}/compat`, { method: "POST" })).json();
+  } catch (e) { st = { state: "error", error: String(e) }; }
+  while (vivo() && st.state === "running") {
+    nota.textContent = L(`Preparando el vídeo para este navegador… ${fmtNum(Number(st.pct || 0).toFixed(0))} % (solo la primera vez)`,
+                         `Preparing the video for this browser… ${Number(st.pct || 0).toFixed(0)}% (first time only)`);
+    await new Promise((ok) => setTimeout(ok, 1000));
+    try { st = await (await fetch(`${base}/compat`)).json(); } catch (e) { /* se reintenta */ }
+  }
+  if (!vivo()) return null;
+  if (st.state !== "done") {
+    nota.textContent = L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
+                         `Could not prepare the video for this browser: ${st.error || "?"}`);
+    return null;
+  }
+  nota.textContent = L("Copia en MP4 para este navegador: la imagen es idéntica a la del fichero, y el audio va en AAC estéreo solo para la vista previa.",
+                       "MP4 copy for this browser: the picture is identical to the file's, and the audio is stereo AAC just for the preview.");
+  v.src = `${base}/compat.mp4`;
+  return st;
+}
+
 async function playerCompat() {
   const v = $("#jobvideo");
   const job = player.job;
@@ -1887,32 +1927,9 @@ async function playerCompat() {
   player.external = false;
   playerStopAudio();
   v.muted = false;
-  const nota = $("#videonote");
-  // AV1 en Safari solo con decodificador por hardware (M3/A17 Pro o posterior)
-  if (player.vcodec === "av1" && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"')) {
-    nota.textContent = L("Este navegador no puede reproducir AV1 (Safari solo lo hace en Mac con M3 o posterior y en iPhone 15 Pro o posterior). Ábrelo en Chrome o Firefox.",
-                         "This browser cannot play AV1 (Safari only does on Macs with M3 or later and iPhone 15 Pro or later). Open it in Chrome or Firefox.");
-    return;
-  }
-  let st;
-  try {
-    st = await (await fetch(`/api/jobs/${job.id}/compat`, { method: "POST" })).json();
-  } catch (e) { st = { state: "error", error: String(e) }; }
-  while (player.job === job && st.state === "running") {
-    nota.textContent = L(`Preparando el vídeo para este navegador… ${fmtNum(Number(st.pct || 0).toFixed(0))} % (solo la primera vez)`,
-                         `Preparing the video for this browser… ${Number(st.pct || 0).toFixed(0)}% (first time only)`);
-    await new Promise((ok) => setTimeout(ok, 1000));
-    try { st = await (await fetch(`/api/jobs/${job.id}/compat`)).json(); } catch (e) { /* se reintenta */ }
-  }
-  if (player.job !== job) return;
-  if (st.state !== "done") {
-    nota.textContent = L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
-                         `Could not prepare the video for this browser: ${st.error || "?"}`);
-    return;
-  }
-  nota.textContent = L("Copia en MP4 para este navegador: la imagen es idéntica a la del fichero final, pero el audio está convertido a AAC estéreo solo para la vista previa y no suena con la calidad final.",
-                       "MP4 copy for this browser: the picture is identical to the final file, but the audio is converted to stereo AAC just for the preview and does not sound like the final file.");
-  v.src = `/api/jobs/${job.id}/compat.mp4`;
+  const st = await compatPoner(v, `/api/jobs/${job.id}`, $("#videonote"),
+                               () => player.job === job, player.vcodec);
+  if (!st) return;
   v.addEventListener("loadedmetadata", playerCompatTrack, { once: true });
   v.play().catch(() => {});
 }
@@ -1949,33 +1966,11 @@ async function testVideoCompat(v) {
   if (!id || v.dataset.compat) return;
   v.dataset.compat = "1";
   const nota = document.querySelector(`[data-testvideonote="${id}"]`) || { textContent: "" };
-  const av1Mal = (st) => st.vcodec === "av1" && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"');
-  const sinAv1 = L("Este navegador no puede reproducir AV1 (Safari solo lo hace en Mac con M3 o posterior y en iPhone 15 Pro o posterior). Ábrelo en Chrome o Firefox.",
-                   "This browser cannot play AV1 (Safari only does on Macs with M3 or later and iPhone 15 Pro or later). Open it in Chrome or Firefox.");
-  let st;
-  try {
-    st = await (await fetch(`/api/tests/${id}/compat`)).json();
-    if (av1Mal(st)) { nota.textContent = sinAv1; return; }
-    st = await (await fetch(`/api/tests/${id}/compat`, { method: "POST" })).json();
-  } catch (e) { st = { state: "error", error: String(e) }; }
-  while (v.isConnected && st.state === "running") {
-    nota.textContent = L(`Preparando el vídeo para este navegador… ${fmtNum(Number(st.pct || 0).toFixed(0))} % (solo la primera vez)`,
-                         `Preparing the video for this browser… ${Number(st.pct || 0).toFixed(0)}% (first time only)`);
-    await new Promise((ok) => setTimeout(ok, 1000));
-    try { st = await (await fetch(`/api/tests/${id}/compat`)).json(); } catch (e) { /* se reintenta */ }
-  }
-  if (!v.isConnected) return;
-  if (st.state !== "done") {
-    nota.textContent = L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
-                         `Could not prepare the video for this browser: ${st.error || "?"}`);
-    return;
-  }
-  nota.textContent = L("Copia en MP4 para este navegador: la imagen es idéntica a la de la prueba; el audio va en AAC estéreo solo para la vista previa.",
-                       "MP4 copy for this browser: the picture is identical to the test's; the audio is stereo AAC just for the preview.");
+  const st = await compatPoner(v, `/api/tests/${id}`, nota, () => v.isConnected);
+  if (!st) return;
   v.addEventListener("error", () => {
-    if (st.vcodec === "av1") nota.textContent = sinAv1;
+    if (st.vcodec === "av1") nota.textContent = av1NoTxt();
   }, { once: true });
-  v.src = `/api/tests/${id}/compat.mp4`;
   v.load();
 }
 
