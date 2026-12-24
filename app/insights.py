@@ -27,13 +27,14 @@ def _restante(job, ahora):
     return 0.0
 
 
-def cola():
+def cola(precalc=None):
     """Estado de la cola: lo que queda, por máquina, con las mismas estimaciones
     que enseña la pestaña Cola. Una sola fuente para Inicio y para la cabecera."""
     ahora = time.time()
     st = cfg.get_all()
     watts = jobs.watts_map(st.get("worker_watts") or "")
-    en_cola = jobs.list_jobs(limit=500, logs=set())
+    # `precalc`: lista ya leída por quien llama (evita dos list_jobs por petición)
+    en_cola = precalc if precalc is not None else jobs.list_jobs(limit=500, logs=set())
     en_marcha = [j for j in en_cola if j.get("status") == "running"]
     esperando = [j for j in en_cola if j.get("status") == "queued"]
 
@@ -82,6 +83,9 @@ def cola():
     finally:
         conn.close()
     sin_ver = max(0, tot.get("queued", 0) - len(esperando))
+    # con más de 500 en cola, los que no entran en la foto solo suman en
+    # `sin_estimar`; el fin estimado es el de los 500 primeros (suficiente
+    # para una cifra orientativa que la propia tarjeta marca como «sin estimar»)
 
     con_cola = [m for m in maquinas if m["finish_at"]]
     fin = max((m["finish_at"] for m in con_cola), default=None)
@@ -156,7 +160,6 @@ def summary():
     c = cola()
     maquinas = c["workers"]
     en_marcha = c["running_jobs"]
-    fin = c["queue"]["finish_at"]
 
     return {
         "totals": totales,
@@ -253,8 +256,11 @@ def reanudar(job_id, ruta):
         cambios = "path = ?, rel = ?, name = ?"
         args = [ruta, rel, os.path.basename(ruta)]
         if dato:
-            cambios += ", size = ?, duration = ?"
-            args += [dato[0], dato[1]]
+            cambios += ", size = ?"
+            args.append(dato[0])
+            if dato[1] is not None:      # no borrar la duración buena con un NULL
+                cambios += ", duration = ?"
+                args.append(dato[1])
         else:
             # el fichero aún no está en `files`: el tamaño se puede medir aquí
             try:

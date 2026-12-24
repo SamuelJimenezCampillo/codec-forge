@@ -6991,7 +6991,7 @@ document.addEventListener("click", async (ev) => {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path: b.dataset.path }),
     });
-    if (!r.ok) throw new Error((await r.text()) || ("HTTP " + r.status));
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || ("HTTP " + r.status)); }
     b.textContent = L("✓ Ruta actualizada", "✓ Path updated");
     pollJobs();
     await loadMissing();

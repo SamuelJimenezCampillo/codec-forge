@@ -808,8 +808,11 @@ def job_list(filter: str = "", limit: int = 200, logs: str = ""):
     limit = max(1, min(limit, 5000))
     counts = jobs.job_counts()
     abiertos = {int(x) for x in logs.split(",") if x.strip().isdigit()}
-    return {"jobs": jobs.list_jobs(limit, filter, logs=abiertos), "system": jobs.status(),
-            "queue": insights.cola()["queue"],
+    lista = jobs.list_jobs(limit, filter, logs=abiertos)
+    # la cola entera, reaprovechando la lectura si ya viene completa
+    completa = lista if filter == "" and counts[""] <= limit else None
+    return {"jobs": lista, "system": jobs.status(),
+            "queue": insights.cola(completa)["queue"],
             "counts": counts, "total": counts[filter], "filter": filter, "limit": limit}
 
 
