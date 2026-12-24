@@ -39,7 +39,8 @@ def _serve(handler_fn):
 class TestCruce(unittest.TestCase):
     def test_ruta_del_cliente_a_la_biblioteca(self):
         self.assertEqual(torrents._to_library("/biblioteca/Pelis/x.mkv", "/biblioteca"), torrents.ROOT + "/Pelis/x.mkv")
-        self.assertEqual(torrents._to_library("/biblioteca", "/biblioteca"), torrents.ROOT)
+        self.assertIsNone(torrents._to_library("/biblioteca", "/biblioteca"))
+        self.assertIsNone(torrents._to_library(torrents.ROOT + "/../etc/passwd", ""))
         self.assertIsNone(torrents._to_library("/otra/Pelis/x.mkv", "/biblioteca"))
         # sin ruta en el cliente, las rutas se toman tal cual
         self.assertEqual(torrents._to_library(torrents.ROOT + "/Pelis/x.mkv", ""), torrents.ROOT + "/Pelis/x.mkv")
@@ -56,6 +57,12 @@ class TestCruce(unittest.TestCase):
         self.assertEqual(r[R + "/Pelis/A/sub/z.srt"]["seconds"], 100)
         self.assertEqual(r[R + "/Pelis/B/y.mkv"]["seconds"], 999)
         self.assertNotIn(R + "/Pelis/C/w.mkv", r)
+
+    def test_url_ipv6_con_credenciales(self):
+        limpia, u, c = settings._partir_url("http://usuario:clave@[::1]:9092")
+        self.assertEqual(limpia, "http://[::1]:9092")
+        self.assertEqual(u, "usuario")
+        self.assertEqual(c, "clave")
 
     def test_below_min(self):
         items = {"/a": {"seconds": 3 * 86400, "name": "A", "hash": ""},
@@ -214,6 +221,32 @@ class TestClientes(unittest.TestCase):
             stop_qb()
             stop_tr()
 
+    def test_no_sigue_redirecciones(self):
+        hits = {"destino": 0}
+
+        def h_destino(req, metodo):
+            hits["destino"] += 1
+            req.send_response(200)
+            req.end_headers()
+
+        url2, stop2 = _serve(h_destino)
+        destino = url2 + "/api/v2/torrents/info"
+
+        def h(req, metodo):
+            req.send_response(302)
+            req.send_header("Location", destino)
+            req.end_headers()
+
+        url1, stop1 = _serve(h)
+        try:
+            settings.update({"qb_url": url1, "qb_path": "/biblioteca"})
+            d = torrents.snapshot(force=True)
+            self.assertFalse(d["ok"])
+            self.assertEqual(hits["destino"], 0)
+        finally:
+            stop1()
+            stop2()
+
     def test_uno_caido_y_el_otro_vale(self):
         def h_qb(req, metodo):
             body = json.dumps([
@@ -269,6 +302,84 @@ class TestApiTorrents(Base):
         self.assertEqual(settings.get("qb_pass"), "SECRETA")
         self.assertEqual(settings.get("tr_pass"), "OTRA")
         self.assertEqual(settings.get("min_seed_days"), 10)
+
+    def test_cambiar_url_borra_la_contrasena(self):
+        settings.update({"qb_url": "http://a:9092", "qb_pass": "secreta"})
+        settings.update({"qb_url": "http://b:9092"})
+        self.assertEqual(settings.get("qb_pass"), "")
+        # si se escribe a la vez que se cambia la URL, se guarda
+        settings.update({"qb_url": "http://c:9092", "qb_pass": "nueva"})
+        self.assertEqual(settings.get("qb_pass"), "nueva")
+        # una URL con usuario/contraseña no se acepta
+        settings.update({"qb_url": "http://yo:clave@host:9092"})
+        self.assertEqual(settings.get("qb_url"), "http://c:9092")
+        settings.update({"qb_url": "", "qb_pass": ""})
+
+    def test_migracion_de_ajustes_de_un_cliente(self):
+        from app import db
+        conn = db.connect()
+        try:
+            db.set_meta(conn, settings.KEY, json.dumps({
+                "torrent_client": "transmission", "torrent_url": "http://nas:9091",
+                "torrent_user": "yo", "torrent_pass": "clave", "torrent_path": "/biblioteca"}))
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            data = settings.get_all()
+            self.assertEqual(data["tr_url"], "http://nas:9091")
+            self.assertEqual(data["tr_user"], "yo")
+            self.assertEqual(data["tr_pass"], "clave")
+            self.assertEqual(data["tr_path"], "/biblioteca")
+            self.assertEqual(data["qb_url"], "")
+        finally:
+            self.addCleanup(settings.update, {"tr_url": "", "tr_user": "", "tr_pass": "",
+                                               "tr_path": ""})
+
+    def test_url_malformada_no_rompe(self):
+        # se guarda a mano (como pudo quedar en la 1.6.2): se descarta al leer
+        from app import db
+        conn = db.connect()
+        try:
+            db.set_meta(conn, settings.KEY, json.dumps({
+                "qb_url": "http://[bad", "qb_pass": "x"}))
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            data = settings.get_all()
+            self.assertEqual(data["qb_url"], "")
+            r = self.client.get("/api/settings")
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["settings"]["qb_url"], "")
+            # al guardar tampoco revienta: avisa y conserva el valor anterior
+            settings.update({"qb_url": "http://ok:9092"})
+            settings.update({"qb_url": "http://[bad"})
+            self.assertEqual(settings.get("qb_url"), "http://ok:9092")
+        finally:
+            settings.update({"qb_url": "", "qb_pass": ""})
+
+    def test_url_con_credenciales_se_pasa_a_los_campos(self):
+        from app import db
+        conn = db.connect()
+        try:
+            db.set_meta(conn, settings.KEY, json.dumps({
+                "qb_url": "http://yo:clave@nas:9092", "qb_path": "/biblioteca"}))
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            data = settings.get_all()
+            self.assertEqual(data["qb_url"], "http://nas:9092")
+            self.assertEqual(data["qb_user"], "yo")
+            self.assertEqual(data["qb_pass"], "clave")
+            self.assertEqual(data["qb_path"], "/biblioteca")
+        finally:
+            settings.update({"qb_url": "", "qb_user": "", "qb_pass": "", "qb_path": ""})
+
+    def test_limite_de_rutas_en_check(self):
+        r = self.client.post("/api/seed/check", json={"paths": ["x"] * 2001})
+        self.assertEqual(r.status_code, 422)
 
     def test_status_sin_cliente(self):
         r = self.client.get("/api/seed/status").json()

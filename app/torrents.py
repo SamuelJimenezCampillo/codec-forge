@@ -1,6 +1,6 @@
 """Tiempo que lleva compartiéndose cada fichero de la biblioteca.
 
-Se pregunta a qBittorrent o Transmission (su API web), se traduce la ruta del
+Se pregunta a qBittorrent y/o Transmission (su API web), se traduce la ruta del
 torrent a la ruta de la biblioteca y se guarda una foto en memoria para no
 consultar al cliente en cada carga de la web.
 
@@ -25,7 +25,9 @@ TTL_OK = 30
 TTL_ERR = 15
 
 _lock = threading.Lock()
-_cache = {"at": 0.0, "sig": None, "ttl": 0, "data": None}
+_cache = {"v": (0.0, None, 0, None)}   # (at, sig, ttl, data), se sustituye de una vez
+_flag_lock = threading.Lock()
+_refreshing = False
 CLIENTS = (("qbittorrent", "qb"), ("transmission", "tr"))
 NAMES = {"qbittorrent": "qBittorrent", "transmission": "Transmission"}
 
@@ -83,25 +85,43 @@ def snapshot(force=False):
     if not cfg["clients"]:
         return _data(cfg)
     sig, now = _sig(cfg), time.time()
-    c = _cache
-    tengo = c["data"] is not None and c["sig"] == sig
-    caducada = not tengo or (now - c["at"]) >= c["ttl"]
+    at, sig0, ttl, data = _cache["v"]
+    tengo = data is not None and sig0 == sig
+    caducada = not tengo or (now - at) >= ttl
     if force or not tengo:
         return _refresh(cfg, sig)
     if caducada:
-        # _refresh() espera a la suya antes de mirar la foto: si ya se está
-        # refrescando, los hilos que sobren salen en cuanto cogen el turno
-        threading.Thread(target=_refresh, args=(cfg, sig), daemon=True).start()
-    return c["data"]
+        # un solo hilo de refresco: los demás siguen usando la foto anterior
+        global _refreshing
+        with _flag_lock:
+            lanzar = not _refreshing
+            if lanzar:
+                _refreshing = True
+        if lanzar:
+            try:
+                threading.Thread(target=_refresh_bg, args=(cfg, sig), daemon=True).start()
+            except Exception:  # noqa: BLE001
+                with _flag_lock:
+                    _refreshing = False
+    return data
+
+
+def _refresh_bg(cfg, sig):
+    global _refreshing
+    try:
+        _refresh(cfg, sig)
+    finally:
+        with _flag_lock:
+            _refreshing = False
 
 
 def _refresh(cfg, sig):
     with _lock:
-        c = _cache
+        inicio = time.time()
+        at, sig0, ttl, data = _cache["v"]
         # otro hilo puede haber refrescado mientras esperábamos el turno
-        if c["data"] is not None and c["sig"] == sig and (time.time() - c["at"]) < 1:
-            return c["data"]
-        now = time.time()
+        if data is not None and sig0 == sig and (inicio - at) < 1:
+            return data
         entries, states, fails, total = [], [], [], 0
         for cl in cfg["clients"]:
             try:
@@ -133,24 +153,51 @@ def _refresh(cfg, sig):
         data = _data(cfg, ok=ok, error="; ".join(fails) or None, entries=entries,
                      torrents=total, clients=states)
         ttl = TTL_OK if ok else TTL_ERR
-        _cache.update({"at": now, "sig": sig, "ttl": ttl, "data": data})
+        # "at" se guarda al terminar: si la consulta tarda, los que esperan el
+        # turno ven la foto recién hecha y no repiten la consulta
+        at, sig0, _, _ = _cache["v"]
+        if sig0 != sig and at > inicio:
+            # entretanto otro hilo guardó una foto más nueva de otros ajustes
+            return data
+        _cache["v"] = (time.time(), sig, ttl, data)
         return data
 
 
 def _to_library(path, client_root):
     """Ruta del cliente (p. ej. /biblioteca/Pelis) a la de esta app (/media/Pelis)."""
-    path = os.path.normpath(path)
-    if not client_root:
-        return path
-    if path == client_root:
-        return ROOT
-    if not path.startswith(client_root + "/"):
+    if not ROOT or ROOT in ("/", "."):
         return None
-    return ROOT + path[len(client_root):]
+    path = os.path.normpath(path or "")
+    root = os.path.normpath(client_root) if client_root else ""
+    if root in ("/", "."):
+        root = ""
+    if root:
+        if path == root:
+            lib = ROOT
+        elif path.startswith(root + "/"):
+            lib = ROOT + path[len(root):]
+        else:
+            return None
+    else:
+        lib = path
+    lib = os.path.normpath(lib)
+    # nada fuera de la biblioteca, y una carpeta que sea la biblioteca entera
+    # no vale (contaría para todos los ficheros)
+    if lib == ROOT or not lib.startswith(ROOT + "/"):
+        return None
+    return lib
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """No seguir redirecciones: evita reenviar credenciales a otro host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        fp.close()
+        raise urllib.error.HTTPError(req.full_url, code, "redirección no permitida", headers, None)
 
 
 def _read_json(req, opener=None):
-    opener = opener or urllib.request.build_opener()
+    opener = opener or urllib.request.build_opener(_NoRedirect())
     with opener.open(req, timeout=TIMEOUT) as fh:
         return json.loads(fh.read().decode("utf-8", "replace"))
 
@@ -163,7 +210,7 @@ def _qbittorrent(cfg):
     if not base.startswith(("http://", "https://")):
         base = "http://" + base
     jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), _NoRedirect())
     if cfg["user"] or cfg["password"]:
         body = urllib.parse.urlencode({"username": cfg["user"], "password": cfg["password"]}).encode()
         req = urllib.request.Request(base + "/api/v2/auth/login", data=body,
@@ -221,6 +268,7 @@ def _transmission(cfg):
         except urllib.error.HTTPError as e:
             if e.code == 409 and attempt == 0:
                 sid = e.headers.get("X-Transmission-Session-Id")
+                e.close()
                 if sid:
                     continue
             if e.code == 401:
