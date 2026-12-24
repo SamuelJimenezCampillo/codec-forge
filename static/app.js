@@ -80,6 +80,23 @@ const I18N = {
     "selectall": "Seleccionar todos los ficheros de esta vista",
     "col.name": "Archivo", "col.codec": "Codec", "col.res": "Resolución", "col.bits": "Bits",
     "col.hdr": "HDR", "col.audio": "Audio", "col.subs": "Subtítulos", "col.size": "Tamaño", "col.mtime": "Modificado", "col.ctime": "Creado",
+    "col.seed": "Compartido",
+    "seed.tip": "Compartiendo desde hace {t} · torrent «{n}»",
+    "seed.tipmin": "Compartiendo desde hace {t} · no llega al mínimo de {d} días · torrent «{n}»",
+    "seed.notorrent": "Ningún torrent comparte este fichero.",
+    "seed.warntitle": "Aún no has llegado al mínimo",
+    "seed.warnhint": "Estos ficheros llevan compartiéndose menos de {d} días. Si los conviertes o sustituyes, dejarás de sembrarlos. ¿Seguro que quieres continuar?",
+    "seed.warnhint1": "«{n}» lleva compartiéndose {t}, menos que el mínimo de {d} días. Si lo conviertes o sustituyes, dejarás de sembrarlo. ¿Seguro que quieres continuar?",
+    "seed.more": "y {n} más…",
+    "seed.days": "d", "seed.hours": "h", "seed.mins": "min",
+    "seed.test": "Probar conexión",
+    "seed.testing": "Probando…",
+    "seed.testone": "{name}: {n} torrent(s), {m} con ruta en la biblioteca",
+    "seed.testerrone": "{name}: no se pudo conectar — {e}",
+    "seed.testerr": "No se pudo conectar: {e}",
+    "seed.testtip": "Prueba los ajustes guardados", "seed.tipnosave": "Guarda antes de probar",
+    "seed.notconfigured": "Sin cliente de torrents configurado",
+    "seed.errcol": "No se pudo consultar el cliente de torrents: {e}",
     "empty": "No hay ficheros de vídeo que coincidan.", "more": "Cargar más",
     "pending.title": "Pendientes de convertir", "pending.target": "Formato:", "pending.profile": "Perfil:",
     "pending.target.title": "Codec de destino de la conversión", "pending.profile.title": "Perfil de HandBrake que se usará",
@@ -127,6 +144,23 @@ const I18N = {
     "selectall": "Select every file in this view",
     "col.name": "File", "col.codec": "Codec", "col.res": "Resolution", "col.bits": "Bits",
     "col.hdr": "HDR", "col.audio": "Audio", "col.subs": "Subtitles", "col.size": "Size", "col.mtime": "Modified", "col.ctime": "Created",
+    "col.seed": "Seeding",
+    "seed.tip": "Seeding for {t} · torrent “{n}”",
+    "seed.tipmin": "Seeding for {t} · below the {d}-day minimum · torrent “{n}”",
+    "seed.notorrent": "No torrent shares this file.",
+    "seed.warntitle": "You haven't reached the minimum yet",
+    "seed.warnhint": "These files have been seeding for less than {d} days. Converting or replacing them will stop seeding them. Are you sure you want to continue?",
+    "seed.warnhint1": "“{n}” has been seeding for {t}, less than the {d}-day minimum. Converting or replacing it will stop seeding it. Are you sure you want to continue?",
+    "seed.more": "and {n} more…",
+    "seed.days": "d", "seed.hours": "h", "seed.mins": "min",
+    "seed.test": "Test connection",
+    "seed.testing": "Testing…",
+    "seed.testone": "{name}: {n} torrent(s), {m} with a path in the library",
+    "seed.testerrone": "{name}: could not connect — {e}",
+    "seed.testerr": "Could not connect: {e}",
+    "seed.testtip": "Tests the saved settings", "seed.tipnosave": "Save before testing",
+    "seed.notconfigured": "No torrent client configured",
+    "seed.errcol": "Could not query the torrent client: {e}",
     "empty": "No video files match.", "more": "Load more",
     "pending.title": "Pending conversions", "pending.target": "Format:", "pending.profile": "Profile:",
     "pending.target.title": "Target codec", "pending.profile.title": "HandBrake profile to use",
@@ -500,8 +534,23 @@ function renderRows(d, append) {
       <td class="num">${fmtSize(f.size)}</td>
       <td class="dim">${fmtDate(f.mtime)}</td>
       <td class="dim">${fmtDate(f.ctime)}</td>
+      <td class="num seedcol${f.seed_below ? " seedwarn" : ""}"${f.seed_seconds == null ? "" :
+        ` data-tip="${esc(f.seed_below
+          ? t("seed.tipmin", { t: seedDur(f.seed_seconds), d: (d.seed || {}).min_days, n: f.seed_torrent || "?" })
+          : t("seed.tip", { t: seedDur(f.seed_seconds), n: f.seed_torrent || "?" }))}"`}>${f.seed_seconds == null
+            ? `<span class="dim" title="${esc(t("seed.notorrent"))}">—</span>` : esc(seedDur(f.seed_seconds))}</td>
     </tr>`;
   }).join("");
+
+  // sin cliente de torrents configurado la columna no pinta nada
+  const seed = d.seed || {};
+  $("#table").classList.toggle("no-seed", !seed.configured);
+  const thSeed = document.querySelector('th[data-sort="seed"]');
+  if (thSeed) {
+    thSeed.dataset.tip = seed.configured && !seed.ok && seed.error
+      ? t("seed.errcol", { e: seed.error }) : "";
+    thSeed.classList.toggle("seederr", !!(seed.configured && !seed.ok));
+  }
 
   if (append) tb.insertAdjacentHTML("beforeend", html);
   else tb.innerHTML = html;
@@ -556,7 +605,7 @@ function libDetail(tr, f) {
   const old = tr.nextElementSibling;
   if (old && old.classList.contains("detail")) old.remove();
   tr.insertAdjacentHTML("afterend",
-    `<tr class="detail"><td colspan="9">
+    `<tr class="detail"><td colspan="10">
       <div><code>${esc(f.rel)}</code></div>
       <div style="margin-top:4px">${extra}</div>
       <div style="margin-top:5px"><span class="dim">${L("Audio", "Audio")}:</span> ${leyendo || audio}</div>
@@ -1821,6 +1870,7 @@ $("#convert").addEventListener("click", async () => {
   state.convertBusy = true;
   $("#convert").disabled = true;
   try {
+    if (!(await seedWarn(paths))) return;
     const pv = await tracksPreview(paths);
     // la máquina elegida no tiene el codificador del perfil: ni se pregunta
     if (pv && pv.machine_problem) { toast(pv.machine_problem, "bad"); return; }
@@ -2180,6 +2230,84 @@ function replaceConfirmHtml(job, keep) {
     ${keep
       ? `<div class="cnote">${L("El original se mueve a <code>_Originales</code>: se puede deshacer.", "The original is moved to <code>_Originales</code>: it can be undone.")}</div>`
       : `<div class="cwarn">⚠ ${L("El original se <b>borra para siempre</b>. No se puede deshacer.", "The original is <b>deleted forever</b>. It cannot be undone.")}</div>`}`;
+}
+
+/* ---------------- tiempo compartido (torrents) ---------------- */
+function seedDur(sec) {
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d) return L(`${d} d ${h} h`, `${d}d ${h}h`);
+  if (h) return L(`${h} h ${m} min`, `${h}h ${m}m`);
+  return L(`${m} min`, `${m}min`);
+}
+
+// ¿alguno de estos ficheros aún no ha llegado al mínimo de días compartiendo?
+// Devuelve la lista (con los nombres) o null si no hay nada que avisar.
+async function seedCheck(paths) {
+  if (!paths || !paths.length) return null;
+  try {
+    const r = await fetch("/api/seed/check", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths }),
+    });
+    if (!r.ok) return null;
+    const p = await r.json().catch(() => null);
+    return p && p.total ? p : null;
+  } catch (e) { return null; }
+}
+
+function seedWarnHtml(p) {
+  const below = p.below || [];
+  const nom = (b) => String(b.path || "").split("/").pop();
+  if (p.total === 1 && below.length === 1) {
+    const b = below[0];
+    return `<div class="cwarn">⚠ ${esc(t("seed.warnhint1", { n: nom(b), t: seedDur(b.seconds), d: p.min_days }))}</div>`;
+  }
+  const items = below.map((b) => `<li><b>${esc(nom(b))}</b> <span class="dim">· ${esc(L(
+    `lleva ${seedDur(b.seconds)}`, `seeding for ${seedDur(b.seconds)}`))}</span></li>`).join("");
+  const mas = p.total > below.length
+    ? `<div class="dim small">${esc(t("seed.more", { n: p.total - below.length }))}</div>` : "";
+  return `<div class="cwarn">⚠ ${esc(t("seed.warnhint", { d: p.min_days }))}</div>
+    <ul class="seedlist">${items}</ul>${mas}`;
+}
+
+// Aviso antes de convertir: si alguno no llega al mínimo, se pregunta.
+async function seedWarn(paths) {
+  const p = await seedCheck(paths);
+  if (!p) return true;
+  return await askConfirm({
+    title: t("seed.warntitle"), html: seedWarnHtml(p), danger: true,
+    ok: L("Sí, continuar", "Yes, continue"),
+  });
+}
+
+// Botón «Probar conexión» de Ajustes (con lo guardado).
+async function testSeed() {
+  const btn = $("#seedtest"), out = $("#seedtestres");
+  if (!btn || btn.disabled) return;
+  const was = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = L("Probando…", "Testing…");
+  if (out) out.textContent = "";
+  try {
+    const r = await fetch("/api/seed/status");
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+    if (!d.configured) { out.textContent = L("Sin cliente de torrents configurado", "No torrent client configured"); return; }
+    const partes = (d.clients || []).map((c) => {
+      const nombre = c.id === "qbittorrent" ? "qBittorrent" : "Transmission";
+      return c.ok ? t("seed.testone", { name: nombre, n: c.torrents || 0, m: c.entries || 0 })
+        : t("seed.testerrone", { name: nombre, e: c.error || "?" });
+    });
+    out.textContent = partes.join(" · ") || (d.ok
+      ? t("seed.testone", { name: "torrents", n: d.torrents || 0, m: d.entries || 0 })
+      : t("seed.testerr", { e: d.error || "?" }));
+  } catch (e) {
+    out.textContent = t("seed.testerr", { e: e.message || String(e) });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = was;
+  }
 }
 
 /* ---------------- prueba de conversión ---------------- */
@@ -3714,9 +3842,10 @@ function renderJobs() {
           : L("Se BORRARÁ el original definitivamente (no se puede deshacer) y la conversión ocupará su lugar:", "The original will be PERMANENTLY DELETED (cannot be undone) and the conversion will take its place:");
         if (!job) return;
         void aviso;
+        const swarn = await seedCheck([job.path]);
         if (!(await askConfirm({
           title: L("Sustituir original", "Replace original"),
-          html: replaceConfirmHtml(job, keep), danger: !keep,
+          html: (swarn ? seedWarnHtml(swarn) : "") + replaceConfirmHtml(job, keep), danger: !keep,
           ok: keep ? L("Sustituir", "Replace") : L("Borrar original y sustituir", "Delete original and replace"),
         }))) return;
         toast(L("Sustituyendo el original…", "Replacing the original…"));
@@ -4055,9 +4184,10 @@ $("#bulkreplace").addEventListener("click", async () => {
     const despues = info.reduce((n, j) => n + (j.out_size || 0), 0);
     const total = antes && despues && info.every((j) => j.size && j.out_size)
       ? `<div class="cnote">${L("En total", "In total")}: ${fmtSize(antes)} → <b>${fmtSize(despues)}</b> · <b class="cgood">${L("liberas", "you free")} ${fmtSize(antes - despues)}</b></div>` : "";
+    const swarn = await seedCheck(okList.map((o) => o.path));
     if (!(await askConfirm({
       title: pregunta,
-      html: `<ul class="clist">${okList.slice(0, 200).map((o) => {
+      html: `${swarn ? seedWarnHtml(swarn) : ""}<ul class="clist">${okList.slice(0, 200).map((o) => {
           const j = state.jobs.find((x) => x.id === o.id);
           const fin = j ? finalLibraryName(j) : o.name;
           return `<li>${esc(o.name)}${fin !== o.name ? ` <span class="dim">→ ${esc(fin)}</span>` : ""}</li>`;
@@ -5263,6 +5393,59 @@ function renderSettings() {
       </div>
     </div>
     <div class="setgroup">
+      <div class="settitle">${L("Torrents (tiempo compartido)", "Torrents (seeding time)")}</div>
+      <div class="dim small" style="margin-bottom:6px">${L("Conecta qBittorrent, Transmission o los dos a la vez para ver en la biblioteca cuánto lleva compartiéndose cada fichero y avisar antes de convertirlo o sustituirlo si aún no llega al mínimo. Deja la URL en blanco para no usar ese cliente.", "Connect qBittorrent, Transmission or both at once to see in the library how long each file has been seeding, and warn before converting or replacing it if it hasn't reached the minimum yet. Leave a URL blank to skip that client.")}</div>
+      <div class="dim small" style="margin:10px 0 0;font-weight:600;color:var(--txt)">qBittorrent</div>
+      <div class="setrow">
+        <label for="qburl">${L("URL", "URL")}</label>
+        <div><input id="qburl" type="text" spellcheck="false" value="${esc(st.qb_url || "")}" placeholder="http://192.168.2.34:9092"></div>
+      </div>
+      <div class="setrow">
+        <label for="qbuser">${L("Usuario", "User")}</label>
+        <div><input id="qbuser" type="text" autocomplete="off" value="${esc(st.qb_user || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="qbpass">${L("Contraseña", "Password")}</label>
+        <div><input id="qbpass" type="password" autocomplete="new-password" placeholder="${st.qb_pass_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("sin contraseña", "no password yet")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="qbpath">${L("Ruta de la biblioteca en el cliente", "Library path in the client")}</label>
+        <div>
+          <input id="qbpath" type="text" spellcheck="false" value="${esc(st.qb_path || "")}" placeholder="/biblioteca">
+          <div class="dim small">${L("Cómo ve qBittorrent la raíz de la biblioteca: sus torrents guardan /biblioteca/Pelis/… y aquí se ve como /media/Pelis/…. Vacío = las rutas son iguales.", "How qBittorrent sees the library root: its torrents store /biblioteca/Pelis/… and here it shows as /media/Pelis/…. Empty = same paths.")}</div>
+        </div>
+      </div>
+      <div class="dim small" style="margin:14px 0 0;font-weight:600;color:var(--txt)">Transmission</div>
+      <div class="setrow">
+        <label for="trurl">${L("URL", "URL")}</label>
+        <div><input id="trurl" type="text" spellcheck="false" value="${esc(st.tr_url || "")}" placeholder="${L("http://192.168.2.34:9091 (o …/transmission/rpc)", "http://192.168.2.34:9091 (or …/transmission/rpc)")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="truser">${L("Usuario", "User")}</label>
+        <div><input id="truser" type="text" autocomplete="off" value="${esc(st.tr_user || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="trpass">${L("Contraseña", "Password")}</label>
+        <div><input id="trpass" type="password" autocomplete="new-password" placeholder="${st.tr_pass_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("sin contraseña", "no password yet")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="trpath">${L("Ruta de la biblioteca en el cliente", "Library path in the client")}</label>
+        <div><input id="trpath" type="text" spellcheck="false" value="${esc(st.tr_path || "")}" placeholder="/biblioteca"></div>
+      </div>
+      <div class="setrow">
+        <label for="settmindays">${L("Mínimo de días compartiendo", "Minimum days seeding")}</label>
+        <div>
+          <input id="settmindays" type="number" min="0" max="3650" step="1" value="${Number(st.min_seed_days ?? 7)}">
+          <div class="dim small">${L("Si un fichero no llega al mínimo, al convertirlo o sustituirlo se pedirá confirmación. 0 = no avisar. Si está en los dos clientes se toma el tiempo menor.", "If a file hasn't reached the minimum, converting or replacing it will ask for confirmation. 0 = no warning. If it is in both clients, the shorter time is used.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label>&nbsp;</label>
+        <div><button class="btn tiny ghost" id="seedtest" title="${L("Prueba los ajustes guardados", "Tests the saved settings")}">${L("Probar conexión", "Test connection")}</button>
+          <span id="seedtestres" class="dim small"></span></div>
+      </div>
+    </div>
+    <div class="setgroup">
       <div class="settitle">${L("Acceso", "Access")}</div>
       ${check("setauthen", st.auth_enabled, L("Pedir usuario y contraseña", "Require a password"))}
       <div class="setrow">
@@ -5578,6 +5761,7 @@ async function syncBench() {
 
 document.addEventListener("click", (e) => {
   if (e.target && e.target.id === "setbenchgo") { e.preventDefault(); runBenchmark(); }
+  if (e.target && e.target.id === "seedtest") { e.preventDefault(); testSeed(); }
   if (e.target && e.target.id === "setlogout") {
     fetch("/api/logout", { method: "POST" }).then(() => { location.href = "/login"; });
   }
@@ -5621,6 +5805,13 @@ $("#settingssave").addEventListener("click", async () => {
     scan_workers: Number($("#setworkers").value || 6),
     scan_skip: $("#setscanskip").value,
     scan_on_start: $("#setonstart").checked,
+    qb_url: $("#qburl").value.trim(),
+    qb_user: $("#qbuser").value.trim(),
+    qb_path: $("#qbpath").value.trim(),
+    tr_url: $("#trurl").value.trim(),
+    tr_user: $("#truser").value.trim(),
+    tr_path: $("#trpath").value.trim(),
+    min_seed_days: Number($("#settmindays").value || 0),
     notify_done: $("#setndone").checked,
     notify_error: $("#setnerror").checked,
     bench_urls: $("#setbenchs").value,
@@ -5657,6 +5848,10 @@ $("#settingssave").addEventListener("click", async () => {
   if (emkey) values.emby_key = emkey;
   const pxtoken = $("#setpxtoken").value.trim();
   if (pxtoken) values.plex_token = pxtoken;
+  const qbpass = $("#qbpass").value;
+  if (qbpass) values.qb_pass = qbpass;
+  const trpass = $("#trpass").value;
+  if (trpass) values.tr_pass = trpass;
   const pw = $("#setauthpass").value;
   if (pw) values.auth_pass = pw;
   const r = await fetch("/api/settings", {
