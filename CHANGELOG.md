@@ -1,5 +1,27 @@
 # Cambios
 
+## 1.6.0 — 2026-12-24
+
+- **Inicio**: nueva pestaña con lo ya conseguido (espacio liberado, tiempo de
+  conversión y luz), la cola de un vistazo y un aviso vivo de lo que se está
+  convirtiendo —incluido si está **en pausa y por qué** (Jellyfin, Emby, Plex,
+  pausa manual o prueba)—. Se refresca cada 5 s mientras convierte.
+- **Originales movidos**: Inicio avisa de los trabajos en espera cuyo original
+  ya no está, propone la ruta nueva (solo dentro de la biblioteca) y deja
+  repuntarlos; los errores y cancelados se reencolan.
+- **ETA de la cola**: tiempo total restante y hora estimada de fin en Inicio y
+  en la cabecera de Cola, calculados en servidor sobre la cola entera.
+- **Carpetas en dos filas**: la rejilla de carpetas muestra como mucho dos
+  filas, con botón para desplegar/plegar encima y enlace directo `?v=lib`.
+- **Emby** (PR #35 de @dgongut): la pausa automática, los avisos y el refresco
+  de biblioteca funcionan también con Emby; Jellyfin, Emby y Plex se consultan a
+  la vez para decidir la pausa.
+- **Pruebas en bloque** (PR #35 de @dgongut): buscar, cargar más, filtrar por
+  resultado, repetir, mover de puesto, cambiar de máquina, cancelar, borrar y
+  convertir completamente varias pruebas a la vez, con aviso por Telegram que
+  cuenta solo las esperas del propio hilo.
+- Pruebas: 586 en total.
+
 ## 1.5.9 — 2026-12-21
 
 - **Afinado que no engorda** (PR #33 de @dgongut, con los arreglos de la
