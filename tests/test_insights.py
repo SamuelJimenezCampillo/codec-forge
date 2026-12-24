@@ -90,10 +90,6 @@ class TestResumen(Base):
         self.assertEqual(d["last"]["finished"], ahora)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestOriginalesPerdidos(Base):
     def add_file(self, ruta, size=2048, duration=3600.0):
         self.write(ruta, b"x" * 10)
@@ -180,3 +176,12 @@ class TestOriginalesPerdidos(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHuecosEnElEstado(Base):
+    def test_el_estado_lleva_los_huecos_por_maquina(self):
+        from app import settings
+        settings.update({"worker_slots": "local=2\npcsamuel=3"})
+        st = jobs.status()
+        self.assertEqual(st["worker_slots"], "local=2\npcsamuel=3")
+        self.assertEqual(jobs.worker_slots("local"), 2)

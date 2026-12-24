@@ -3062,6 +3062,7 @@ function renderJobs() {
   });
 
   const sys = state.system || {};
+  renderQueueEta(state.jobs, sys);
   const rep = sys.replace || null;
   renderReplaceBar(rep);
   renderJobSelBar(rep);
@@ -6765,7 +6766,7 @@ function numES(x) {
 }
 
 function horaLocal(ts) {
-  return new Date(ts * 1000).toLocaleTimeString(state.lang === "en" ? "en-GB" : "es-ES",
+  return new Date(ts * 1000).toLocaleTimeString(LANG === "en" ? "en-GB" : "es-ES",
     { hour: "2-digit", minute: "2-digit" });
 }
 
@@ -6773,7 +6774,7 @@ function cuandoAcaba(ts) {
   const d = new Date(ts * 1000);
   const hoy = new Date();
   const mm = d.toDateString() === hoy.toDateString() ? ""
-    : (d.getDate() === hoy.getDate() + 1 ? L("mañana", "tomorrow") + " " : d.toLocaleDateString(state.lang === "en" ? "en-GB" : "es-ES", { weekday: "short" }) + " ");
+    : (d.getDate() === hoy.getDate() + 1 ? L("mañana", "tomorrow") + " " : d.toLocaleDateString(LANG === "en" ? "en-GB" : "es-ES", { weekday: "short" }) + " ");
   return mm ? `${mm}${horaLocal(ts)}` : `${L("las", "at")} ${horaLocal(ts)}`;
 }
 
@@ -6939,3 +6940,39 @@ document.addEventListener("click", async (ev) => {
     b.textContent = L("No se pudo: ", "Failed: ") + (e.message || "");
   }
 });
+
+/* ---------------- cuánto queda de cola, en la cabecera de la Cola ---------------- */
+function renderQueueEta(js, sys) {
+  const el = $("#queueeta");
+  if (!el) return;
+  const slots = {};
+  String((sys || {}).worker_slots || "").split(/\r?\n/).forEach((ln) => {
+    const [w, n] = ln.split("=");
+    if (w && w.trim()) slots[w.trim()] = Math.max(1, parseInt(n, 10) || 1);
+  });
+  const ahora = Date.now() / 1000;
+  const por = {};
+  let sinEstimar = 0, activos = 0, enCola = 0;
+  const suma = (w, s) => { w = w || "local"; por[w] = (por[w] || 0) + s; };
+  (js || []).forEach((j) => {
+    if (j.status === "running") {
+      activos++;
+      let rem = j.eta != null ? Number(j.eta) : 0;
+      if (!rem && j.progress > 0 && j.started) rem = (ahora - j.started) * (100 - j.progress) / j.progress;
+      suma(j.worker, Math.max(0, rem));
+    } else if (j.status === "queued") {
+      enCola++;
+      if (j.est_seconds) suma(j.worker, Number(j.est_seconds));
+      else sinEstimar++;
+    }
+  });
+  if (!activos && !enCola) { el.textContent = ""; return; }
+  let fin = 0;
+  Object.keys(por).forEach((w) => { fin = Math.max(fin, ahora + por[w] / (slots[w] || 1)); });
+  let txt = fin
+    ? L(`Quedan ${fmtDur(Math.max(0, fin - ahora))} · termina ${cuandoAcaba(fin)}`,
+        `${fmtDur(Math.max(0, fin - ahora))} left · ends ${cuandoAcaba(fin)}`)
+    : L("Sin datos para estimar cuándo acaba la cola.", "Not enough data to estimate when the queue ends.");
+  if (sinEstimar) txt += " · " + L(`${sinEstimar} sin estimar`, `${sinEstimar} not estimated`);
+  el.textContent = txt;
+}

@@ -8928,6 +8928,8 @@ def status():
             "library_root": LIBRARY_ROOT,      # ejemplo en Ajustes → rutas de Jellyfin/Plex
             "pause_nodes": pause_nodes(),
             "keep_originals": keep_originals(),
+            # cuántas a la vez por máquina: el resumen de tiempo que queda lo calcula la web
+            "worker_slots": str(cfg.get("worker_slots") or ""),
             # solo si hay bot Y chat: nunca el token, que no salga al navegador
             "notify": bool(tg_token() and tg_chat()),
         }
