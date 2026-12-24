@@ -1,5 +1,15 @@
 # Cambios
 
+## 1.6.1 — 2026-12-24
+
+- **Seguridad**: `GET /api/settings` devolvía en `defaults` las claves de API que
+  llegan por entorno (`JELLYFIN_API_KEY`, `EMBY_API_KEY`, `PLEX_TOKEN`), además
+  del token de Telegram y los de acceso. Ahora los defaults salen siempre con
+  los secretos vacíos. Prueba nueva que lo cubre para cualquier campo con pinta
+  de clave, token, contraseña o secreto.
+- Traducción al inglés de «pausado por ti (X también transcodifica)»: ya no
+  muestra `undefined`.
+
 ## 1.6.0 — 2026-12-24
 
 - **Inicio**: nueva pestaña con lo ya conseguido (espacio liberado, tiempo de
