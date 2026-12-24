@@ -521,7 +521,12 @@ def settings_get():
     data["auth_secret"] = ""
     # sin usuario/contraseña guardados no se puede pedir acceso
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
-    return {"settings": data, "defaults": settings.DEFAULTS}
+    # los defaults también salen al navegador: nada de secretos de entorno ahí
+    defaults = dict(settings.DEFAULTS)
+    for secreto in ("jellyfin_key", "emby_key", "plex_token", "telegram_token",
+                    "auth_pass", "auth_secret"):
+        defaults[secreto] = ""
+    return {"settings": data, "defaults": defaults}
 
 
 @app.put("/api/settings")
