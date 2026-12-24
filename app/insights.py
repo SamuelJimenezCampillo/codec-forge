@@ -27,53 +27,15 @@ def _restante(job, ahora):
     return 0.0
 
 
-def summary():
-    """Cifras de lo terminado (medidas, no estimadas) y estado de la cola."""
+def cola():
+    """Estado de la cola: lo que queda, por máquina, con las mismas estimaciones
+    que enseña la pestaña Cola. Una sola fuente para Inicio y para la cabecera."""
     ahora = time.time()
-    conn = db.connect()
-    # el historial de verdad está en `stats`: sobrevive a borrar trabajos y no
-    # incluye las mediciones de perfil (esas llevan `label`)
-    rows = [dict(r) for r in conn.execute(
-        "SELECT job_id, worker, in_size, out_size, seconds, finished"
-        " FROM stats WHERE label IS NULL AND in_size > 0 AND out_size > 0").fetchall()]
-    ssims = [r[0] for r in conn.execute(
-        "SELECT ssim FROM jobs WHERE ssim IS NOT NULL AND status = 'done'"
-        " AND COALESCE(kind, '') NOT IN ('bench', 'test')").fetchall()]
-    conn.close()
-
-    n = len(rows)
-    dentro = sum(r["in_size"] or 0 for r in rows)
-    fuera = sum(r["out_size"] or 0 for r in rows)
-    segundos = sum(r["seconds"] or 0 for r in rows)
-    coste = 0.0
-    hay_coste = False
     st = cfg.get_all()
-    kwh = float(st.get("price_kwh") or 0) or None
     watts = jobs.watts_map(st.get("worker_watts") or "")
-    for r in rows:
-        c = jobs.cost_for(r.get("seconds"), r.get("worker") or jobs.LOCAL_WORKER,
-                          watts.get(r.get("worker") or jobs.LOCAL_WORKER), kwh)
-        if c is not None:
-            coste += c
-            hay_coste = True
-
-    totales = {
-        "jobs": n,
-        "in_bytes": dentro,
-        "out_bytes": fuera,
-        "saved_bytes": max(0, dentro - fuera),
-        "reduction_pct": round((1 - fuera / dentro) * 100, 1) if dentro else None,
-        "seconds": int(segundos),
-        "cost": coste if hay_coste else None,
-        "price_kwh": kwh,
-        "ssim_avg": round(sum(ssims) / len(ssims), 4) if ssims else None,
-        "ssim_n": len(ssims),
-    }
-
-    # la cola, con las mismas estimaciones que enseña la pestaña Cola
-    cola = jobs.list_jobs(limit=500, logs=set())
-    en_marcha = [j for j in cola if j.get("status") == "running"]
-    esperando = [j for j in cola if j.get("status") == "queued"]
+    en_cola = jobs.list_jobs(limit=500, logs=set())
+    en_marcha = [j for j in en_cola if j.get("status") == "running"]
+    esperando = [j for j in en_cola if j.get("status") == "queued"]
 
     por = {}
 
@@ -109,14 +71,92 @@ def summary():
         maquinas.append(d)
     maquinas.sort(key=lambda d: (d["worker"] != jobs.LOCAL_WORKER, d["worker"]))
 
+    # el listado va topado a 500: lo que no entra en la foto cuenta como sin
+    # estimar (y suma en los totales) en vez de desaparecer de la cola
+    conn = db.connect()
+    try:
+        tot = {r[0]: r[1] for r in conn.execute(
+            "SELECT status, COUNT(*) FROM jobs"
+            " WHERE COALESCE(kind, '') NOT IN ('bench', 'test')"
+            " AND status IN ('queued', 'running') GROUP BY status")}
+    finally:
+        conn.close()
+    sin_ver = max(0, tot.get("queued", 0) - len(esperando))
+
     con_cola = [m for m in maquinas if m["finish_at"]]
     fin = max((m["finish_at"] for m in con_cola), default=None)
-    ultimo = max(rows, key=lambda r: r.get("finished") or 0) if rows else None
-    nombre_ultimo = None
-    if ultimo:
-        fila = db.connect().execute("SELECT name FROM jobs WHERE id = ?",
-                                    (ultimo["job_id"],)).fetchone()
-        nombre_ultimo = fila[0] if fila else None
+    return {
+        "workers": maquinas,
+        "running_jobs": en_marcha,
+        "queue": {
+            "running": max(len(en_marcha), tot.get("running", 0)),
+            "queued": max(len(esperando), tot.get("queued", 0)),
+            "eta_seconds": int(max(0.0, fin - ahora)) if fin else None,
+            "finish_at": fin,
+            "sin_estimar": sum(m["sin_estimar"] for m in maquinas) + sin_ver,
+        },
+        "at": ahora,
+    }
+
+
+def summary():
+    """Cifras de lo terminado (medidas, no estimadas) y estado de la cola."""
+    ahora = time.time()
+    conn = db.connect()
+    try:
+        # el historial de verdad está en `stats`: sobrevive a borrar trabajos y no
+        # incluye las mediciones de perfil (esas llevan `label`)
+        rows = [dict(r) for r in conn.execute(
+            "SELECT job_id, worker, in_size, out_size, seconds, finished"
+            " FROM stats WHERE label IS NULL AND in_size > 0 AND out_size > 0").fetchall()]
+        ssims = [r[0] for r in conn.execute(
+            "SELECT ssim FROM jobs WHERE ssim IS NOT NULL AND status = 'done'"
+            " AND COALESCE(kind, '') NOT IN ('bench', 'test')").fetchall()]
+        ultimo = max(rows, key=lambda r: r.get("finished") or 0) if rows else None
+        nombre_ultimo = None
+        if ultimo:
+            fila = conn.execute("SELECT name FROM jobs WHERE id = ?",
+                                (ultimo["job_id"],)).fetchone()
+            nombre_ultimo = fila[0] if fila else None
+    finally:
+        conn.close()
+
+    n = len(rows)
+    dentro = sum(r["in_size"] or 0 for r in rows)
+    fuera = sum(r["out_size"] or 0 for r in rows)
+    segundos = sum(r["seconds"] or 0 for r in rows)
+    coste = 0.0
+    hay_coste = False
+    st = cfg.get_all()
+    kwh = float(st.get("price_kwh") or 0) or None
+    watts = jobs.watts_map(st.get("worker_watts") or "")
+    for r in rows:
+        c = jobs.cost_for(r.get("seconds"), r.get("worker") or jobs.LOCAL_WORKER,
+                          watts.get(r.get("worker") or jobs.LOCAL_WORKER), kwh)
+        if c is not None:
+            coste += c
+            hay_coste = True
+
+    pct = round((1 - fuera / dentro) * 100, 1) if dentro else None
+    if pct is not None and pct < 0:
+        pct = 0.0          # la salida no puede ser «más gorda» en la tarjeta
+    totales = {
+        "jobs": n,
+        "in_bytes": dentro,
+        "out_bytes": fuera,
+        "saved_bytes": max(0, dentro - fuera),
+        "reduction_pct": pct,
+        "seconds": int(segundos),
+        "cost": coste if hay_coste else None,
+        "price_kwh": kwh,
+        "ssim_avg": round(sum(ssims) / len(ssims), 4) if ssims else None,
+        "ssim_n": len(ssims),
+    }
+
+    c = cola()
+    maquinas = c["workers"]
+    en_marcha = c["running_jobs"]
+    fin = c["queue"]["finish_at"]
 
     return {
         "totals": totales,
@@ -127,13 +167,7 @@ def summary():
                      "eta": int(_restante(j, ahora)),
                      "elapsed": int(_reloj(j, ahora) or 0),
                      "ssim": j.get("ssim")} for j in en_marcha],
-        "queue": {
-            "running": len(en_marcha),
-            "queued": len(esperando),
-            "eta_seconds": int(max(0.0, fin - ahora)) if fin else None,
-            "finish_at": fin,
-            "sin_estimar": sum(m["sin_estimar"] for m in maquinas),
-        },
+        "queue": c["queue"],
         "last": ({"id": ultimo["job_id"], "name": nombre_ultimo,
                   "finished": ultimo.get("finished")} if ultimo else None),
         "at": ahora,
@@ -144,74 +178,103 @@ def summary():
 # Originales movidos o borrados (la biblioteca se ha reorganizado debajo)
 # ---------------------------------------------------------------------------
 
+_SIN_ORIGINAL = ("ya no existe", "no longer exists")
+
+
 def _candidatos(conn, job):
     """Dónde puede estar ahora el original: por nombre y, si no, por tamaño."""
     ruta = job.get("path") or ""
     base = os.path.basename(ruta)
     opciones = []
     if base:
-        for (p,) in conn.execute("SELECT path FROM files WHERE name = ?", (base,)):
+        for (p,) in conn.execute("SELECT path FROM files WHERE name = ? LIMIT 20", (base,)):
             if p != ruta and os.path.isfile(p) and p not in opciones:
                 opciones.append(p)
-    if not opciones and job.get("size"):
-        dur = job.get("duration") or 0
-        for (p,) in conn.execute(
-                "SELECT path FROM files WHERE size = ? AND COALESCE(duration, 0) BETWEEN ? AND ?",
-                (job["size"], dur - 2, dur + 2)):
-            if p != ruta and os.path.isfile(p) and p not in opciones:
-                opciones.append(p)
-        # por tamaño a secas solo vale si no hay duda
-        if len(opciones) > 1:
-            opciones = opciones[:5]
-    return opciones[:5]
+    if opciones:
+        return opciones[:5]
+    if not job.get("size"):
+        return []
+    # por nombre no está: se busca por tamaño y duración, y solo vale si no hay
+    # duda (dos candidatos igual de plausibles no son una respuesta)
+    dur = job.get("duration") or 0
+    por_tam = []
+    for (p,) in conn.execute(
+            "SELECT path FROM files WHERE size = ? AND COALESCE(duration, 0) BETWEEN ? AND ?"
+            " LIMIT 6", (job["size"], dur - 2, dur + 2)):
+        if p != ruta and os.path.isfile(p) and p not in por_tam:
+            por_tam.append(p)
+    return por_tam if len(por_tam) == 1 else []
 
 
 def faltan():
     """Trabajos en espera cuyo original ya no está, con la ruta nueva si se encuentra."""
     conn = db.connect()
-    filas = [dict(r) for r in conn.execute(
-        "SELECT id, name, path, rel, status, size, duration, worker, message, ssim_requested"
-        " FROM jobs WHERE COALESCE(kind, '') NOT IN ('bench', 'test')"
-        " AND (status IN ('queued', 'paused', 'running', 'error')"
-        "      OR (status = 'done' AND ssim_requested = 1))"
-        " ORDER BY id").fetchall()]
-    avisos = []
-    for r in filas:
-        if not r["path"] or os.path.exists(r["path"]):
-            continue
-        avisos.append({"id": r["id"], "name": r["name"], "path": r["path"],
-                       "rel": r.get("rel"), "status": r["status"],
-                       "opciones": _candidatos(conn, r)})
-    conn.close()
+    try:
+        filas = [dict(r) for r in conn.execute(
+            "SELECT id, name, path, rel, status, size, duration, worker, message, ssim_requested"
+            " FROM jobs WHERE COALESCE(kind, '') NOT IN ('bench', 'test')"
+            " AND (status IN ('queued', 'paused', 'running', 'error')"
+            "      OR (status = 'done' AND ssim_requested = 1))"
+            " ORDER BY id").fetchall()]
+        avisos = []
+        for r in filas:
+            if not r["path"] or os.path.exists(r["path"]):
+                continue
+            avisos.append({"id": r["id"], "name": r["name"], "path": r["path"],
+                           "rel": r.get("rel"), "status": r["status"],
+                           "opciones": _candidatos(conn, r)})
+    finally:
+        conn.close()
     return avisos
 
 
 def reanudar(job_id, ruta):
     """Repunta un trabajo a la ruta nueva del original (dentro de la biblioteca)."""
     if not ruta or not os.path.isfile(ruta):
-        raise ValueError("el fichero nuevo no existe")
-    ruta = os.path.realpath(ruta)
+        raise ValueError(jobs._T("el fichero nuevo no existe", "the new file does not exist"))
+    # misma convención que jobs.library_path: normpath, sin resolver enlaces
+    # (una biblioteca con carpetas enlazadas sigue valiendo)
+    ruta = os.path.normpath(ruta)
     if not jobs._inside(jobs.LIBRARY_ROOT, ruta):
-        raise ValueError("la ruta está fuera de la biblioteca")
+        raise ValueError(jobs._T("la ruta está fuera de la biblioteca",
+                                 "the path is outside the library"))
     conn = db.connect()
-    fila = conn.execute("SELECT id, status, message FROM jobs WHERE id = ?", (job_id,)).fetchone()
-    if not fila:
+    try:
+        fila = conn.execute("SELECT id, status, message FROM jobs WHERE id = ?",
+                            (job_id,)).fetchone()
+        if not fila:
+            raise KeyError(job_id)
+        estado = fila["status"]
+        if estado == "running":
+            raise ValueError(jobs._T("el trabajo se está convirtiendo: espera a que termine",
+                                     "the job is being converted: wait until it finishes"))
+        rel = os.path.relpath(ruta, jobs.LIBRARY_ROOT)
+        dato = conn.execute("SELECT size, duration FROM files WHERE path = ?", (ruta,)).fetchone()
+        cambios = "path = ?, rel = ?, name = ?"
+        args = [ruta, rel, os.path.basename(ruta)]
+        if dato:
+            cambios += ", size = ?, duration = ?"
+            args += [dato[0], dato[1]]
+        else:
+            # el fichero aún no está en `files`: el tamaño se puede medir aquí
+            try:
+                args.append(os.path.getsize(ruta))
+                cambios += ", size = ?"
+            except OSError:
+                pass
+        msg = fila["message"] or ""
+        if any(s in msg for s in _SIN_ORIGINAL) or msg.startswith("SSIM:"):
+            cambios += ", message = NULL"
+            if estado == "done":
+                cambios += ", ssim_requested = 1"
+        args.append(job_id)
+        conn.execute(f"UPDATE jobs SET {cambios} WHERE id = ?", args)
+        conn.commit()
+    finally:
         conn.close()
-        raise KeyError(job_id)
-    rel = ruta[len(jobs.LIBRARY_ROOT):].lstrip(os.sep)
-    dato = conn.execute("SELECT size, duration FROM files WHERE path = ?", (ruta,)).fetchone()
-    cambios = "path = ?, rel = ?"
-    args = [ruta, rel]
-    if dato:
-        cambios += ", size = ?, duration = ?"
-        args += [dato[0], dato[1]]
-    msg = fila["message"] or ""
-    if "ya no existe" in msg or "no longer exists" in msg or msg.startswith("SSIM:"):
-        cambios += ", message = NULL"
-        if fila["status"] == "done":
-            cambios += ", ssim_requested = 1"
-    args.append(job_id)
-    conn.execute(f"UPDATE jobs SET {cambios} WHERE id = ?", args)
-    conn.commit()
-    conn.close()
-    return {"ok": True, "id": job_id, "path": ruta, "rel": rel}
+    # un fallo por el original ausente se vuelve a poner en cola solo; si no,
+    # el aviso desaparecería y el trabajo se quedaría en error sin explicación
+    reencolado = False
+    if estado in ("error", "canceled"):
+        reencolado = bool(jobs.retry(job_id))
+    return {"ok": True, "id": job_id, "path": ruta, "rel": rel, "requeued": reencolado}

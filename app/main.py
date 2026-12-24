@@ -809,6 +809,7 @@ def job_list(filter: str = "", limit: int = 200, logs: str = ""):
     counts = jobs.job_counts()
     abiertos = {int(x) for x in logs.split(",") if x.strip().isdigit()}
     return {"jobs": jobs.list_jobs(limit, filter, logs=abiertos), "system": jobs.status(),
+            "queue": insights.cola()["queue"],
             "counts": counts, "total": counts[filter], "filter": filter, "limit": limit}
 
 
@@ -830,7 +831,7 @@ def api_relink(job_id: int, req: RelinkRequest):
     try:
         return insights.reanudar(job_id, req.path)
     except KeyError:
-        raise HTTPException(404, "trabajo no encontrado")
+        raise HTTPException(404, jobs._T("trabajo no encontrado", "job not found"))
     except ValueError as e:
         raise HTTPException(400, str(e))
 

@@ -89,6 +89,16 @@ class TestResumen(Base):
         d = insights.summary()
         self.assertEqual(d["last"]["finished"], ahora)
 
+    def test_la_cola_entera_aunque_el_listado_venga_cortado(self):
+        from unittest import mock
+        for _ in range(3):
+            self.add(status="queued")
+        with mock.patch.object(jobs, "list_jobs", return_value=[]):
+            q = insights.cola()["queue"]
+        self.assertEqual(q["queued"], 3)
+        self.assertEqual(q["sin_estimar"], 3)
+        self.assertIsNone(q["eta_seconds"])
+
 
 class TestOriginalesPerdidos(Base):
     def add_file(self, ruta, size=2048, duration=3600.0):
@@ -173,9 +183,38 @@ class TestOriginalesPerdidos(Base):
         self.assertIsNone(j["message"])
         self.assertEqual(j["ssim_requested"], 1)
 
+    def test_por_tamano_no_adivina_si_hay_varios(self):
+        self.add_job("otro_nombre.mkv", size=777, duration=1800.0)
+        self.add_file(f"{LIB}/Peliculas/A/a.mkv", size=777, duration=1801.0)
+        self.add_file(f"{LIB}/Peliculas/B/b.mkv", size=777, duration=1800.0)
+        self.assertEqual(insights.faltan()[0]["opciones"], [])
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_repuntar_actualiza_el_nombre_y_el_tamano(self):
+        jid = self.add_job("viejo.mkv", status="queued")
+        nueva = f"{LIB}/Peliculas/Carpeta/nuevo_nombre.mkv"
+        self.write(nueva, b"x" * 20)          # todavía no está en `files`
+        r = insights.reanudar(jid, nueva)
+        j = self.job(jid)
+        self.assertEqual(j["name"], "nuevo_nombre.mkv")
+        self.assertEqual(j["size"], 20)
+        self.assertTrue(r["ok"])
+
+    def test_repuntar_un_error_lo_vuelve_a_poner_en_cola(self):
+        jid = self.add_job("x.mkv", status="error", message="El original ya no existe")
+        nueva = f"{LIB}/Peliculas/sub/x.mkv"
+        self.add_file(nueva)
+        r = insights.reanudar(jid, nueva)
+        j = self.job(jid)
+        self.assertEqual(j["status"], "queued")
+        self.assertTrue(r["requeued"])
+
+    def test_no_deja_repuntar_un_trabajo_en_marcha(self):
+        jid = self.add_job("x.mkv", status="running")
+        nueva = f"{LIB}/Peliculas/sub/x.mkv"
+        self.add_file(nueva)
+        with self.assertRaises(ValueError):
+            insights.reanudar(jid, nueva)
+        self.assertEqual(self.job(jid)["status"], "running")
 
 
 class TestHuecosEnElEstado(Base):
@@ -185,3 +224,7 @@ class TestHuecosEnElEstado(Base):
         st = jobs.status()
         self.assertEqual(st["worker_slots"], "local=2\npcsamuel=3")
         self.assertEqual(jobs.worker_slots("local"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

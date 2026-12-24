@@ -3104,7 +3104,7 @@ function renderJobs() {
   });
 
   const sys = state.system || {};
-  renderQueueEta(state.jobs, sys);
+  renderQueueEta(state.queue, state.jobs, sys);
   const rep = sys.replace || null;
   renderReplaceBar(rep);
   renderJobSelBar(rep);
@@ -3861,6 +3861,7 @@ async function pollJobs() {
     const hadRep = !!(state.system && state.system.replace);
     state.jobs = d.jobs || [];
     state.system = d.system || {};
+    state.queue = d.queue || null;
     state.jobCounts = d.counts || null;
     state.jobTotal = d.total ?? state.jobs.length;
     // lo seleccionado que no está cargado también cambia (termina, empieza…)
@@ -6816,26 +6817,30 @@ function horaLocal(ts) {
 function cuandoAcaba(ts) {
   const d = new Date(ts * 1000);
   const hoy = new Date();
+  const man = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + 1);
   const mm = d.toDateString() === hoy.toDateString() ? ""
-    : (d.getDate() === hoy.getDate() + 1 ? L("mañana", "tomorrow") + " " : d.toLocaleDateString(LANG === "en" ? "en-GB" : "es-ES", { weekday: "short" }) + " ");
+    : (d.toDateString() === man.toDateString() ? L("mañana", "tomorrow") + " " : d.toLocaleDateString(LANG === "en" ? "en-GB" : "es-ES", { weekday: "short" }) + " ");
   return mm ? `${mm}${horaLocal(ts)}` : `${L("las", "at")} ${horaLocal(ts)}`;
 }
 
 async function loadHome() {
-  let d;
-  try {
-    const [r, rw] = await Promise.all([fetch("/api/summary"), fetch("/api/workers")]);
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    d = await r.json();
-    if (rw.ok) d._reg = ((await rw.json()) || {}).workers || [];
-  } catch (e) {
-    $("#homegrid").innerHTML = `<div class="statcard"><div class="statsub">${esc(L("No se pudo cargar el resumen: ", "Could not load the summary: ") + e.message)}</div></div>`;
-    return;
-  }
-  renderHome(d);
-  loadMissing();
   clearTimeout(loadHome._t);
-  if (state.view === "home") loadHome._t = setTimeout(loadHome, 10000);
+  try {
+    // el resumen es lo que importa: si falla la lista de máquinas, se pinta igual
+    const [r, rw] = await Promise.allSettled([fetch("/api/summary"), fetch("/api/workers")]);
+    if (r.status !== "fulfilled" || !r.value.ok) {
+      throw new Error(r.status === "fulfilled" ? "HTTP " + r.value.status : r.reason);
+    }
+    const d = await r.value.json();
+    if (rw.status === "fulfilled" && rw.value.ok) d._reg = ((await rw.value.json()) || {}).workers || [];
+    renderHome(d);
+    loadMissing();
+  } catch (e) {
+    $("#homegrid").innerHTML = `<div class="statcard"><div class="statsub">${esc(L("No se pudo cargar el resumen: ", "Could not load the summary: ") + (e && e.message ? e.message : e))}</div></div>`;
+  } finally {
+    // pase lo que pase, se vuelve a intentar (un fallo puntual no congela Inicio)
+    if (state.view === "home") loadHome._t = setTimeout(loadHome, 10000);
+  }
 }
 
 function renderHome(d) {
@@ -6907,7 +6912,7 @@ function renderHome(d) {
     const estado = m.online === false ? L("sin conexión", "offline")
       : (m.running ? L("convirtiendo", "converting")
         : (m.queued ? L("en espera", "waiting") : L("parada", "idle")));
-    const cls = m.online === false ? "hot" : (m.running ? "ok" : (m.queued ? "mid" : ""));
+    const cls = m.online === false ? "bad" : (m.running ? "ok" : (m.queued ? "mid" : ""));
     const extra = [];
     if (m.running) extra.push(L(`${m.running} en marcha`, `${m.running} running`));
     if (m.queued) extra.push(L(`${m.queued} en cola`, `${m.queued} queued`));
@@ -6985,33 +6990,40 @@ document.addEventListener("click", async (ev) => {
 });
 
 /* ---------------- cuánto queda de cola, en la cabecera de la Cola ---------------- */
-function renderQueueEta(js, sys) {
+function renderQueueEta(queue, js, sys) {
   const el = $("#queueeta");
   if (!el) return;
-  const slots = {};
-  String((sys || {}).worker_slots || "").split(/\r?\n/).forEach((ln) => {
-    const [w, n] = ln.split("=");
-    if (w && w.trim()) slots[w.trim()] = Math.max(1, parseInt(n, 10) || 1);
-  });
   const ahora = Date.now() / 1000;
-  const por = {};
-  let sinEstimar = 0, activos = 0, enCola = 0;
-  const suma = (w, s) => { w = w || "local"; por[w] = (por[w] || 0) + s; };
-  (js || []).forEach((j) => {
-    if (j.status === "running") {
-      activos++;
-      let rem = j.eta != null ? Number(j.eta) : 0;
-      if (!rem && j.progress > 0 && j.started) rem = (ahora - j.started) * (100 - j.progress) / j.progress;
-      suma(j.worker, Math.max(0, rem));
-    } else if (j.status === "queued") {
-      enCola++;
-      if (j.est_seconds) suma(j.worker, Number(j.est_seconds));
-      else sinEstimar++;
-    }
-  });
+  let activos = 0, enCola = 0, sinEstimar = 0, fin = 0;
+  if (queue && (queue.running != null || queue.queued != null)) {
+    // las cifras del servidor: la cola entera, no la página/filtro que se ve
+    activos = Number(queue.running) || 0;
+    enCola = Number(queue.queued) || 0;
+    sinEstimar = Number(queue.sin_estimar) || 0;
+    fin = queue.finish_at ? Number(queue.finish_at) : 0;
+  } else {
+    const slots = {};
+    String((sys || {}).worker_slots || "").split(/\r?\n/).forEach((ln) => {
+      const [w, n] = ln.split("=");
+      if (w && w.trim()) slots[w.trim()] = Math.max(1, parseInt(n, 10) || 1);
+    });
+    const por = {};
+    const suma = (w, s) => { w = w || "local"; por[w] = (por[w] || 0) + s; };
+    (js || []).forEach((j) => {
+      if (j.status === "running") {
+        activos++;
+        let rem = j.eta != null ? Number(j.eta) : 0;
+        if (!rem && j.progress > 0 && j.started) rem = (ahora - j.started) * (100 - j.progress) / j.progress;
+        suma(j.worker, Math.max(0, rem));
+      } else if (j.status === "queued") {
+        enCola++;
+        if (j.est_seconds) suma(j.worker, Number(j.est_seconds));
+        else sinEstimar++;
+      }
+    });
+    Object.keys(por).forEach((w) => { fin = Math.max(fin, ahora + por[w] / (slots[w] || 1)); });
+  }
   if (!activos && !enCola) { el.textContent = ""; return; }
-  let fin = 0;
-  Object.keys(por).forEach((w) => { fin = Math.max(fin, ahora + por[w] / (slots[w] || 1)); });
   let txt = fin
     ? L(`Quedan ${fmtDur(Math.max(0, fin - ahora))} · termina ${cuandoAcaba(fin)}`,
         `${fmtDur(Math.max(0, fin - ahora))} left · ends ${cuandoAcaba(fin)}`)
