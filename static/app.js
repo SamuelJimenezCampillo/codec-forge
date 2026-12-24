@@ -392,8 +392,18 @@ function renderChips(d) {
 
 function renderFolders(d) {
   const el = $("#folders");
+  // cada carpeta empieza con solo las 2 primeras filas de carpetas
+  if (state._foldersPath !== d.path) {
+    state._foldersPath = d.path;
+    state.foldersOpen = false;
+  }
   // las carpetas siguen visibles con "Subcarpetas" marcado, para poder navegar
-  if (!d.dirs.length) { el.innerHTML = ""; return; }
+  if (!d.dirs.length) {
+    el.innerHTML = "";
+    const bar0 = $("#foldersmore");
+    if (bar0) bar0.hidden = true;
+    return;
+  }
   el.innerHTML = d.dirs
     .map((f) => {
       const dots = Object.entries(f.codecs || {})
@@ -410,6 +420,38 @@ function renderFolders(d) {
     .join("");
   el.querySelectorAll(".folder").forEach((f) =>
     f.addEventListener("click", () => go(f.dataset.path)));
+  applyFoldersLimit();
+}
+
+// máscara de dos filas: el resto se despliega con un botón
+function applyFoldersLimit() {
+  const el = $("#folders"), bar = $("#foldersmore");
+  if (!el || !bar) return;
+  const items = [...el.children].filter((c) => c.classList.contains("folder"));
+  if (!items.length) { bar.hidden = true; return; }
+  if (el.offsetParent === null) return;   // vista oculta: se recalcula al mostrarla
+  const cols = Math.max(1, getComputedStyle(el).gridTemplateColumns
+    .split(/\s+/).filter((x) => x && x !== "none").length);
+  const lim = cols * 2;
+  const total = items.length;
+  if (total <= lim) {
+    items.forEach((it) => { it.hidden = false; });
+    bar.hidden = true;
+    return;
+  }
+  const abierto = !!state.foldersOpen;
+  items.forEach((it, i) => { it.hidden = !abierto && i >= lim; });
+  bar.hidden = false;
+  if (abierto) {
+    bar.innerHTML = `<button class="btn tiny ghost" id="folderscollapse">${esc(L("Ver solo 2 filas", "Show only 2 rows"))}</button>`;
+  } else {
+    bar.innerHTML = `<button class="btn tiny ghost" id="foldersexpand">${esc(L(`Ver todas las carpetas (${total})`, `Show all folders (${total})`))}</button>
+      <span class="dim small">${esc(L(`Se ven 2 filas de ${total}`, `Showing 2 rows of ${total}`))}</span>`;
+  }
+  bar.querySelector("button").onclick = () => {
+    state.foldersOpen = !state.foldersOpen;
+    applyFoldersLimit();
+  };
 }
 
 function channelsName(n) {
@@ -3967,7 +4009,7 @@ function setView(v, push = false) {
     if (crumbs) crumbs.innerHTML = `<span class="cur">${esc(L("Inicio", "Home"))}</span>`;
     loadHome();
   }
-  if (v === "lib") load();
+  if (v === "lib") { load(); applyFoldersLimit(); }
   if (v === "queue") pollJobs();
   if (v === "tests") pollTests();
   if (v === "pending") { updateScopeLabels(); loadPending(); }
@@ -4428,6 +4470,7 @@ document.addEventListener("click", (e) => {
 });
 window.addEventListener("scroll", hideTip, { passive: true });
 window.addEventListener("resize", hideTip);
+window.addEventListener("resize", () => { if (state.view === "lib") applyFoldersLimit(); });
 
 function hace(ts) {
   if (!ts) return "—";
