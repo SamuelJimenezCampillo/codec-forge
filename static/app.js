@@ -32,6 +32,12 @@ const state = {
   // cargado en la lista o no: con «Seleccionar todo» pueden ser miles
   jobInfo: new Map(),
   tests: [],         // pruebas de conversión de la pestaña Prueba
+  testsAll: [],      // todas ellas resumidas ({id, status, active…}): la lista va limitada
+  testSel: new Set(),
+  testFilter: "",    // filtro de Prueba por resultado
+  testQ: "",         // búsqueda por nombre en Prueba
+  testLimit: 50,     // tarjetas pedidas; al llegar al final se piden más
+  testsTotal: 0,     // cuántas hay con el filtro y la búsqueda puestos
   // filtros: ocultar ficheros con una conversión terminada sin sustituir
   hideConvertedLib: localStorage.getItem("hideConvertedLib") === "1",
   hideConvertedPending: localStorage.getItem("hideConvertedPending") !== "0",
@@ -39,7 +45,9 @@ const state = {
   // la cola se pide por páginas: se carga más al llegar al final (scroll infinito)
   jobLimit: 200,
   jobCounts: null,   // cuántos hay de cada filtro, contando todos (del servidor)
-  jobTotal: 0,       // cuántos hay con el filtro puesto
+  jobFound: null,    // lo mismo, solo los que se llaman como la búsqueda
+  jobQ: "",          // búsqueda por nombre en la cola
+  jobTotal: 0,       // cuántos hay con el filtro y la búsqueda puestos
   view: "lib",
   jobs: [],
   system: {},
@@ -87,6 +95,7 @@ const I18N = {
     "lib.test.title": "Convierte tres fragmentos de 20 s de distintas partes del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
     "tests.title": "Prueba de conversión",
     "tests.clear": "Borrar todas las pruebas",
+    "tests.selectall.title": "Marcar o desmarcar todas las pruebas de la lista",
     "tests.subtitle": "Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
     "tests.empty": "No hay pruebas.",
     "tests.motion": "Escena muy movida (10 s)",
@@ -133,6 +142,7 @@ const I18N = {
     "lib.test.title": "Converts three 20 s clips from different parts of the video and checks them like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
     "tests.title": "Conversion test",
     "tests.clear": "Delete all tests",
+    "tests.selectall.title": "Check or uncheck every test in the list",
     "tests.subtitle": "Converts three 20 s clips from different parts of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
     "tests.empty": "No tests yet.",
     "tests.motion": "High-motion scene (10 s)",
@@ -612,6 +622,9 @@ function syncUrl(push = false) {
     if (state.hideConvertedPending === false) p.set("ph", "0");
   }
   if (state.view === "queue" && state.jobFilter) p.set("jf", state.jobFilter);
+  if (state.view === "queue" && state.jobQ) p.set("jq", state.jobQ);
+  if (state.view === "tests" && state.testFilter) p.set("tf", state.testFilter);
+  if (state.view === "tests" && state.testQ) p.set("tq", state.testQ);
   const url = p.toString() ? "?" + p.toString() : location.pathname;
   // push solo en la navegación que el usuario pide (carpeta, pestaña o
   // filtro): el botón Atrás/Adelante sale entonces de la historia de esta
@@ -2202,6 +2215,7 @@ function testSig(t) {
   return JSON.stringify([t.status, t.verify_ok, t.ssim, t.ssim_frags, t.ssim_requested, t.verify,
     t.out_path, t.out_size, t.est_size, t.est_seconds, t.message, t.finished,
     t.preset_full, t.worker, t.test_at, t.duration, t.video,
+    t.status === "queued" ? state.workers.map((w) => w.name) : null,
     t.motion ? [t.motion.status, t.motion.ssim, t.motion.ssim_frags, t.motion.ssim_requested, t.motion.verify,
       t.motion.out_path, t.motion.message, t.motion.finished, t.motion.video] : null]);
 }
@@ -2257,6 +2271,9 @@ function testChecksHtml(prueba) {
     <div class="checks">${tracksCompareHtml(checks, true)}${rows}</div>`;
 }
 
+const testMsg = (t) => (t.status === "preparing"
+  ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…") : t.message);
+
 function testCardHtml(t) {
   const maq = (t.worker || "local") === "local" ? esc(localName("este servidor", "this server")) : esc(t.worker);
   const preparando = t.status === "preparing";
@@ -2267,9 +2284,7 @@ function testCardHtml(t) {
   const pctTxt = t.status === "running"
     ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "")
     : "";
-  const msgTxt = preparando
-    ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…")
-    : t.message;
+  const msgTxt = testMsg(t);
   const msg = msgTxt ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(msgTxt))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
   const video = (t.status === "done" && t.video && t.out_path)
     ? `<video class="testvideo" controls playsinline preload="metadata" ${testVideoSrc(t)}></video><div class="dim small" data-testvideonote="${t.id}"></div>
@@ -2284,11 +2299,16 @@ function testCardHtml(t) {
   const buttons = [
     (t.status === "done" && !activo)
       ? `<button class="btn tiny" data-tact="full" data-id="${t.id}">${L("Convertir completamente", "Convert full video")}</button>` : "",
-    activo ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
+    TEST_CAN.retry({ status: t.status, group: testGroup(t) })
+      ? `<button class="btn tiny ghost" data-tact="retry" data-id="${t.id}">${L("Repetir", "Repeat")}</button>` : "",
+    activo || t.repeating ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
     !activo && !preparando ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
+    t.status === "queued" && state.workers.length > 1
+      ? `<select data-testworker="${t.id}" title="${L("Cambiar de máquina", "Change machine")}">${workerOptions(t.worker || "local")}</select>` : "",
   ].filter(Boolean).join(" ");
   return `<div class="job testcard ${t.status}" data-id="${t.id}">
     <div class="jobtop">
+      ${preparando && !t.repeating ? "" : `<label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" data-testpick="${t.id}"${state.testSel.has(t.id) ? " checked" : ""}></label>`}
       <div class="jobname" title="${esc(t.path || t.name)}">${esc(t.name)}</div>
       <span class="st ${t.status}">${statusLabel(t.status)}</span>
     </div>
@@ -2312,9 +2332,18 @@ function renderTests(list) {
   const pendientes = (state.testStarting || []).map((p, i) => ({
     ...p, id: `pend${i}`, pending: true, status: "preparing", progress: 0,
   }));
+  if (state.testFilter || state.testQ) {     // al filtrar, al momento con lo cargado
+    const ids = new Set(filteredTests().map((t) => t.id));
+    list = list.filter((t) => ids.has(t.id) && nameHas(state.testQ, t.name));
+  }
   const todo = [...pendientes, ...list];
   const empty = $("#testsempty");
-  if (empty) empty.hidden = todo.length > 0;
+  if (empty) {
+    empty.hidden = todo.length > 0;
+    empty.textContent = state.testQ
+      ? L(`Ninguna prueba se llama «${state.testQ}» con este filtro.`, `No tests named “${state.testQ}” with this filter.`)
+      : state.testFilter ? L("No hay pruebas con este filtro.", "No tests match this filter.") : t("tests.empty");
+  }
   // Quita primero lo que sobra o ha cambiado de firma. Así, al insertar una
   // tarjeta nueva arriba, las demás no se tienen que mover: mover un <video>
   // en el DOM lo pausa y reinicia (se notaba al refrescar con otra prueba).
@@ -2332,6 +2361,8 @@ function renderTests(list) {
     let el = existentes.get(id);
     if (el && el.dataset.sig === sig) {
       keep.add(el);
+      const pick = el.querySelector("[data-testpick]");
+      if (pick) pick.checked = state.testSel.has(t.id);
       const bar = el.querySelector("[data-testbar]");
       if (bar) bar.style.width = (t.status === "done" ? 100 : Math.max(0, Math.min(100, Number(t.progress) || 0))) + "%";
       const pctEl = el.querySelector("[data-testpct]");
@@ -2341,7 +2372,7 @@ function renderTests(list) {
           ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "") : "";
       }
       const msgEl = el.querySelector("[data-testmsg]");
-      if (msgEl) msgEl.innerHTML = t.message ? `<span>${esc(tmsg(t.message))}</span>` : "";
+      if (msgEl) msgEl.innerHTML = testMsg(t) ? `<span>${esc(tmsg(testMsg(t)))}</span>` : "";
       // Si lleva un vídeo, nunca se mueve: quitar y reinsertar lo pausa.
       if (box.children[pos] !== el && !el.querySelector("video")) {
         box.insertBefore(el, box.children[pos] || null);
@@ -2359,8 +2390,31 @@ function renderTests(list) {
     pos += 1;
   }
   for (const el of [...box.children]) if (!keep.has(el)) el.remove();
+  renderTestsMore(list.length);
   box.querySelectorAll("video[data-needcompat]:not([data-compat])").forEach(testVideoCompat);
 }
+
+// scroll infinito, como en la cola
+const TEST_PAGE = 50;
+const TEST_LIMIT_MAX = 1000;  // el mismo tope que TESTS_MAX en el servidor
+function renderTestsMore(shown) {
+  const el = $("#testsmore");
+  const total = state.testsTotal;
+  el.hidden = !shown || shown >= total;
+  if (el.hidden) return;
+  el.textContent = state.testLimit >= TEST_LIMIT_MAX
+    ? L(`Mostrando las primeras ${shown} de ${total}; afina el filtro para ver el resto.`,
+        `Showing the first ${shown} of ${total}; narrow the filter to see the rest.`)
+    : L(`Mostrando ${shown} de ${total} · cargando más al bajar…`, `Showing ${shown} of ${total} · scroll for more…`);
+}
+new IntersectionObserver((entries) => {
+  if (!entries.some((e) => e.isIntersecting)) return;
+  if (pollTests._more || state.view !== "tests") return;
+  if (state.tests.length >= state.testsTotal || state.testLimit >= TEST_LIMIT_MAX) return;
+  pollTests._more = true;
+  state.testLimit = Math.min(TEST_LIMIT_MAX, state.testLimit + TEST_PAGE);
+  pollTests().finally(() => { pollTests._more = false; });
+}, { rootMargin: "600px" }).observe($("#testsmore"));
 
 async function pollTests() {
   const seq = (pollTests._seq = (pollTests._seq || 0) + 1);
@@ -2368,22 +2422,244 @@ async function pollTests() {
   if (state.view !== "tests") return;
   let activo = false;
   try {
-    const r = await fetch("/api/tests");
+    const r = await fetch("/api/tests?" + new URLSearchParams({
+      filter: state.testFilter, limit: state.testLimit, q: state.testQ }));
     if (!r.ok) throw new Error(r.status);
     const d = await r.json();
     if (seq !== pollTests._seq) return;
     state.tests = d.tests || [];
+    state.testsAll = d.all || [];
+    state.testsTotal = d.total ?? state.tests.length;
     state.testsClear = { clearable: d.clearable || 0, running: d.running || 0 };
+    const vivas = new Set(state.testsAll.map((t) => t.id));
+    state.testSel.forEach((id) => { if (!vivas.has(id)) state.testSel.delete(id); });
     renderTests(state.tests);
+    renderTestChips();
+    renderTestSelBar();
     $("#testsclear").hidden = !state.testsClear.clearable;
-    activo = state.tests.some((t) => t.status === "queued" || t.status === "running"
-      || (t.motion && (t.motion.status === "queued" || t.motion.status === "running")));
+    activo = state.testsAll.some((t) => t.active);     // aunque el filtro no las enseñe
   } catch (e) {
     // red caída o servidor reiniciándose: se reintenta sin perder la vista
   }
   if (seq !== pollTests._seq) return;
   clearTimeout(pollTests._t);
   pollTests._t = setTimeout(pollTests, activo ? 1500 : 15000);
+}
+
+/* ---- filtros de Prueba, como los de la cola ---- */
+// `key` es el `group` que da el servidor: cada prueba está en uno solo
+const TEST_FILTERS = [
+  { key: "", dot: "#4f9cf9", es: "Todas", en: "All" },
+  { key: "running", dot: "#4f9cf9", es: "Convirtiendo", en: "Converting" },
+  { key: "queued", dot: "#8a94a6", es: "En cola", en: "Queued" },
+  { key: "ok", dot: "#3fb950", es: "Verificadas", en: "Verified" },
+  { key: "review", dot: "#d29922", es: "A revisar", en: "To check" },
+  { key: "error", dot: "#f85149", es: "Con error", en: "Failed" },
+  { key: "canceled", dot: "#6e7681", es: "Canceladas", en: "Canceled" },
+];
+const testFilterKey = (k) => (TEST_FILTERS.some((f) => f.key === k) ? k : "");
+// todas las del filtro puesto, estén cargadas en la lista o no
+const filteredTests = () => state.testsAll.filter((t) => !state.testFilter || t.group === state.testFilter);
+
+function renderTestChips() {
+  const el = $("#testchips");
+  el.hidden = !state.testsAll.length && !state.testQ;
+  $("#testsearch").hidden = el.hidden;
+  el.innerHTML = TEST_FILTERS.map((f) => {
+    const n = f.key ? state.testsAll.filter((t) => t.group === f.key).length : state.testsAll.length;
+    // los vacíos no estorban, salvo el que está puesto (para poder quitarlo)
+    if (f.key && !n && f.key !== state.testFilter) return "";
+    return `<div class="chip ${f.key ? "" : "chip-all"} ${f.key === state.testFilter ? "on" : ""}" data-tf="${f.key}">
+      <span class="dot" style="background:${f.dot}"></span>${L(f.es, f.en)} <b>${n}</b></div>`;
+  }).join("");
+}
+
+function setTestFilter(key, q = state.testQ) {
+  key = testFilterKey(key);
+  if (key === state.testFilter && q === state.testQ) return;
+  state.testFilter = key;
+  state.testQ = q;
+  if ($("#testsearch").value.trim() !== q) $("#testsearch").value = q;
+  state.testLimit = TEST_PAGE;  // cada filtro empieza por su primera página
+  state.testSel.clear();        // lo marcado con otro filtro ya no se ve: no se arrastra
+  renderTests(state.tests);
+  renderTestChips();
+  renderTestSelBar();
+  pollTests();
+}
+
+$("#testchips").addEventListener("click", (e) => {
+  const c = e.target.closest(".chip");
+  if (!c) return;
+  // pulsar el que ya está puesto lo quita (como en la cola)
+  setTestFilter(c.dataset.tf === state.testFilter ? "" : c.dataset.tf);
+  syncUrl(true);
+});
+
+let testSearchTimer = null;
+$("#testsearch").addEventListener("input", (e) => {
+  clearTimeout(testSearchTimer);
+  testSearchTimer = setTimeout(() => {
+    setTestFilter(state.testFilter, e.target.value.trim());
+    syncUrl();
+  }, 250);
+});
+
+/* ---- selección múltiple en Prueba: como la de la cola ---- */
+const TEST_CAN = {
+  full: (t) => t.status === "done" && !t.active,
+  cancel: (t) => t.active,
+  delete: (t) => !t.active,
+  retry: (t) => ["error", "canceled", "review"].includes(t.group),
+  move: (t) => t.status === "queued",
+};
+// el filtro de una prueba, tal como lo da el servidor en el resumen
+const testGroup = (t) => (state.testsAll.find((x) => x.id === t.id) || {}).group;
+const workerOptions = (sel) => (state.workers.length ? state.workers : [{ name: "local" }]).map((w) =>
+  `<option value="${esc(w.name)}"${w.name === sel ? " selected" : ""}>${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}</option>`).join("");
+// solo sobre las del filtro: si una marcada cambia de estado y deja de verse, no se toca
+const selectedTests = (can) => filteredTests().filter((t) => state.testSel.has(t.id) && (!can || can(t)));
+
+function renderTestSelBar() {
+  const total = filteredTests().length, n = selectedTests().length;
+  $("#testall").hidden = !total;
+  const all = $("#testselectall");
+  all.checked = total > 0 && n === total;
+  all.indeterminate = n > 0 && n < total;
+  $("#testbars").hidden = !n;
+  if (state.testBulkBusy) return;            // «Trabajando…» hasta que acabe
+  $("#testselcount").textContent = L(`${n} seleccionada${n === 1 ? "" : "s"}`, `${n} selected`);
+  $("#tbulkclear").textContent = L("Limpiar selección", "Clear selection");
+  const boton = (id, k, una, varias) => {
+    const c = selectedTests(TEST_CAN[k]).length;
+    $(id).hidden = !c;
+    $(id).textContent = c > 1 ? varias(c) : una;
+  };
+  boton("#tbulkfull", "full", L("Convertir completamente", "Convert full video"),
+        (c) => L(`Convertir ${c} completamente`, `Convert ${c} full videos`));
+  boton("#tbulkretry", "retry", L("Repetir", "Repeat"), (c) => L(`Repetir ${c}`, `Repeat ${c}`));
+  boton("#tbulktop", "move", L("Al principio", "To the front"), (c) => L(`${c} al principio`, `${c} to the front`));
+  boton("#tbulkbottom", "move", L("Al final", "To the back"), (c) => L(`${c} al final`, `${c} to the back`));
+  const mover = selectedTests(TEST_CAN.move).length;
+  $("#tbulkmove").hidden = !mover || state.workers.length < 2;
+  const wsel = $("#tbulkworker");
+  if (!$("#tbulkmove").hidden && !wsel.matches(":focus")) wsel.innerHTML = workerOptions(wsel.value);
+  $("#tbulkworkergo").textContent = mover > 1
+    ? L(`Mover ${mover} a esa máquina`, `Move ${mover} to that machine`) : L("Mover a esa máquina", "Move to that machine");
+  boton("#tbulkcancel", "cancel", L("Cancelar", "Cancel"), (c) => L(`Cancelar ${c}`, `Cancel ${c}`));
+  boton("#tbulkdel", "delete", L("Borrar prueba", "Delete test"), (c) => L(`Borrar ${c} pruebas`, `Delete ${c} tests`));
+}
+
+const TEST_DONE = {
+  cancel: (n) => L(`${n} cancelada(s)`, `${n} cancelled`),
+  delete: (n) => L(`${n} borrada(s)`, `${n} deleted`),
+  full: (n) => L(`${n} conversión(es) completa(s) encolada(s)`, `${n} full conversion(s) queued`),
+  retry: (n) => L(`Repitiendo ${n}: preparando los fragmentos`, `Repeating ${n}: preparing the clips`),
+  worker: (n) => L(`${n} cambiada(s) de máquina`, `${n} moved to another machine`),
+  top: (n) => L(`${n} al principio`, `${n} to the front`),
+  bottom: (n) => L(`${n} al final`, `${n} to the back`),
+};
+
+// `confirmArg`: qué preguntar antes (null = no hace falta); `extra`: más datos
+async function runTestBulk(action, confirmArg, extra) {
+  if (state.testBulkBusy) return;
+  const ids = selectedTests(TEST_CAN[action] || TEST_CAN.move).map((t) => t.id);
+  if (!ids.length || (confirmArg && !await askConfirm(confirmArg(ids.length))) || state.testBulkBusy) return;
+  state.testBulkBusy = true;
+  $("#testselbar").classList.add("busy");
+  $("#testselcount").textContent = L("Trabajando…", "Working…");
+  try {
+    const r = await fetch("/api/tests/bulk", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, ids, ...(extra || {}) }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.detail || L("No se pudo", "Could not"), "bad", 8000); return; }
+    const n = (d.done || []).length, errs = d.errors || [];
+    let msg = TEST_DONE[action](n);
+    if (errs.length) msg += L(` · ${errs.length} no se pudieron (siguen marcadas) — `, ` · ${errs.length} could not (still selected) — `) + reasonsText(errs);
+    toast(msg, errs.length ? "bad" : "ok", errs.length ? 10000 : 4000);
+    // las hechas se desmarcan; lo que no se pudo sigue marcado, para verlo
+    (d.done || []).forEach((id) => state.testSel.delete(id));
+  } catch (e) {
+    toast(L("No se pudo hablar con el servidor: no se sabe si se hizo. Mira la lista antes de repetirlo.",
+            "Could not reach the server: it is unknown whether it was done. Check the list before retrying."), "bad", 9000);
+  } finally {
+    state.testBulkBusy = false;
+    $("#testselbar").classList.remove("busy");
+    renderTests(state.tests);
+    renderTestSelBar();
+    pollTests();
+  }
+}
+
+const repeatConfirm = (n) => ({
+  title: n === 1 ? L("¿Repetir la prueba?", "Repeat the test?") : L(`¿Repetir ${n} pruebas?`, `Repeat ${n} tests?`),
+  text: L("Con el mismo perfil y la misma máquina. La anterior y su vídeo se borran cuando la nueva está en cola.",
+          "With the same profile and machine. The old one and its video are deleted once the new one is queued."),
+  ok: n === 1 ? L("Repetir", "Repeat") : L(`Repetir ${n}`, `Repeat ${n}`), danger: false,
+});
+$("#tbulkretry").addEventListener("click", () => runTestBulk("retry", repeatConfirm));
+$("#tbulktop").addEventListener("click", () => runTestBulk("top", null));
+$("#tbulkbottom").addEventListener("click", () => runTestBulk("bottom", null));
+$("#tbulkworkergo").addEventListener("click", () => runTestBulk("worker", null, { worker: $("#tbulkworker").value }));
+$("#tbulkcancel").addEventListener("click", () => runTestBulk("cancel", (n) => ({
+  title: n === 1 ? L("¿Cancelar la prueba?", "Cancel the test?") : L(`¿Cancelar ${n} pruebas?`, `Cancel ${n} tests?`),
+  text: L("Las que se están convirtiendo se cortan y pierden lo que llevaban.",
+          "Those converting stop and lose their progress."),
+  ok: n === 1 ? L("Cancelar la prueba", "Cancel the test") : L(`Cancelar ${n} pruebas`, `Cancel ${n} tests`),
+  cancel: L("Volver", "Go back"), danger: true,
+})));
+$("#tbulkdel").addEventListener("click", () => runTestBulk("delete", (n) => ({
+  title: n === 1 ? L("¿Borrar la prueba?", "Delete the test?") : L(`¿Borrar ${n} pruebas?`, `Delete ${n} tests?`),
+  text: L("Se borran también sus vídeos de Convertidos/pruebas (no se puede deshacer).",
+          "Their videos in Convertidos/pruebas are deleted too (cannot be undone)."),
+  ok: L(`Borrar ${n}`, `Delete ${n}`), danger: true,
+})));
+$("#tbulkfull").addEventListener("click", () => runTestBulk("full", (n) => ({
+  title: n === 1 ? L("¿Encolar la conversión completa?", "Queue the full conversion?")
+                 : L(`¿Encolar ${n} conversiones completas?`, `Queue ${n} full conversions?`),
+  text: L("Cada una con el perfil y la máquina de su prueba. Las pruebas encoladas se borran.",
+          "Each with its test's profile and machine. The queued tests are deleted."),
+  ok: L(`Encolar ${n}`, `Queue ${n}`), danger: false,
+})));
+$("#tbulkclear").addEventListener("click", () => {
+  state.testSel.clear();
+  renderTests(state.tests);
+  renderTestSelBar();
+});
+$("#testselectall").addEventListener("change", (e) => {
+  state.testSel = new Set(e.target.checked ? filteredTests().map((t) => t.id) : []);
+  renderTests(state.tests);
+  renderTestSelBar();
+});
+$("#tests").addEventListener("change", async (e) => {
+  const maq = e.target.closest && e.target.closest("[data-testworker]");
+  if (maq) {
+    await testAction("worker", Number(maq.dataset.testworker), { worker: maq.value });
+    return;
+  }
+  const cb = e.target.closest && e.target.closest("[data-testpick]");
+  if (!cb) return;
+  const id = Number(cb.dataset.testpick);
+  if (cb.checked) state.testSel.add(id); else state.testSel.delete(id);
+  renderTestSelBar();
+});
+
+// una acción de la tarjeta que va por la misma puerta que las de en bloque
+async function testAction(action, id, extra) {
+  const r = await fetch("/api/tests/bulk", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ids: [id], ...(extra || {}) }),
+  }).catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : {};
+  const err = !r || !r.ok ? d.detail || L("No se pudo", "Could not") : ((d.errors || [])[0] || {}).error;
+  toast(err || TEST_DONE[action](1), err ? "bad" : "ok", err ? 8000 : 4000);
+  if (err) $$("#tests [data-testworker]").forEach((s) => {     // el desplegable, como estaba
+    const t = state.tests.find((x) => String(x.id) === s.dataset.testworker);
+    if (t) s.value = t.worker || "local";
+  });
+  pollTests();
 }
 
 $("#testsclear").addEventListener("click", async () => {
@@ -2419,6 +2695,9 @@ $("#testconv").addEventListener("click", async () => {
   // fragmentos y encola el trabajo (igual que la ventana del afinado).
   const presetName = ((state.presets || []).find((p) => p.full === state.preset) || {}).name
     || state.preset;
+  // que la nueva no quede escondida por un filtro o una búsqueda
+  state.testFilter = state.testQ = $("#testsearch").value = "";
+  state.testSel.clear();
   state.testStarting = paths.map((path) => ({
     name: String(path).split("/").pop(),
     path,
@@ -2504,6 +2783,14 @@ $("#tests").addEventListener("click", async (e) => {
     pollTests();
     return;
   }
+  if (act === "retry") {
+    // la terminada «a revisar» tiene un vídeo que se va a borrar: se pregunta
+    if (t && t.status === "done" && !await askConfirm(repeatConfirm(1))) return;
+    b.disabled = true;
+    await testAction("retry", Number(id));
+    b.disabled = false;
+    return;
+  }
   if (act === "del") {
     const donde = t && t.out_path ? `\n\n${t.out_path}` : "";
     if (!await askConfirm(L(`¿Borrar la prueba y su vídeo?${donde}`, `Delete the test and its video?${donde}`))) return;
@@ -2552,6 +2839,8 @@ if (window.ResizeObserver) {
 }
 
 // los mensajes de estado los escribe el servidor en español; aquí se traducen
+// (`SRV`: los servidores multimedia vigilados, «Jellyfin», «Emby/Plex»…)
+const SRV = "((?:Jellyfin|Emby|Plex)(?:/(?:Jellyfin|Emby|Plex))*)";
 const MSGS = [
   [/^completado y verificado(.*)$/i, (m, rest) => `completed and verified${tmsg(rest)}`],
   [/^ \(prueba\)$/i, () => " (test)"],
@@ -2560,13 +2849,13 @@ const MSGS = [
   [/^arrancando HandBrakeCLI$/i, () => "starting HandBrakeCLI"],
   [/^cancelado por el usuario$/i, () => "cancelled by the user"],
   [/^cancelado antes de empezar$/i, () => "cancelled before starting"],
-  [/^reencolado: (Jellyfin|Plex|Jellyfin\/Plex) empezó a transcodificar$/i, (m, s) => `re-queued: ${s} started transcoding`],
+  [new RegExp(`^reencolado: ${SRV} empezó a transcodificar$`, "i"), (m, s) => `re-queued: ${s} started transcoding`],
   [/^reenganchado tras reiniciar la app$/i, () => "re-attached after restarting the app"],
   [/^interrumpido: el proceso de HandBrake ya no existe$/i, () => "interrupted: the HandBrake process no longer exists"],
   [/^sustituyendo el original…$/i, () => "replacing the original…"],
   [/^sustitución deshecha$/i, () => "replacement undone"],
   [/^▶ reanudado$/i, () => "▶ resumed"],
-  [/^⏸ pausado: (Jellyfin|Plex|Jellyfin\/Plex) transcodificando — (.+)$/i, (m, s, w) => `⏸ paused: ${s} transcoding — ${w}`],
+  [new RegExp(`^⏸ pausado: ${SRV} transcodificando — (.+)$`, "i"), (m, s, w) => `⏸ paused: ${s} transcoding — ${w}`],
   [/^⏸ pausado por ti$/i, () => "⏸ paused by you"],
   [/^⏸ pausado por ti \(recuperado tras reinicio\)$/i, () => "⏸ paused by you (restored after restart)"],
   [/^⏸ pausa pedida a (.+)$/i, (m, w) => `⏸ pause requested on ${w}`],
@@ -2579,6 +2868,13 @@ const MSGS = [
   [/^original sustituido \(copia en (.+)\)$/i, (m, d) => `original replaced (backup in ${d})`],
   [/^original sustituido \(original borrado\)$/i, () => "original replaced (original deleted)"],
   [/^error al sustituir: (.+)$/i, (m, e) => `error replacing: ${e}`],
+  [/^no se pudo repetir: (.+)$/i, (m, e) => `could not repeat: ${tmsg(e)}`],
+  [/^el original está fuera de la biblioteca$/i, () => "the original is outside the library"],
+  [/^el original ya no está$/i, () => "the original is gone"],
+  [/^ya hay otra igual en marcha$/i, () => "an identical one is already running"],
+  [/^no se pudo leer la duración del vídeo$/i, () => "the video duration could not be read"],
+  [/^no se pudieron cortar los fragmentos$/i, () => "the clips could not be cut"],
+  [/^la nueva está en marcha, pero esta no se pudo borrar: (.+)$/i, (m, e) => `the new one is running, but this one could not be deleted: ${e}`],
   [/^revisar: (.+)$/i, (m, e) => `needs review: ${e}`],
   // --- reencolados, cierres y pausas (mensajes que el servidor guarda en español)
   [/^reencolado: (.+)$/i, (m, w) => `re-queued: ${tmsg(w)}`],
@@ -2600,7 +2896,7 @@ const MSGS = [
   // --- el cartel de pausa de la cola
   [/^cola en pausa$/i, () => "queue paused"],
   [/^pausa manual$/i, () => "manual pause"],
-  [/^(Jellyfin|Plex|Jellyfin\/Plex) transcodificando — (.+)$/i, (m, s, w) => `${s} transcoding — ${w}`],
+  [new RegExp(`^${SRV} transcodificando — (.+)$`, "i"), (m, s, w) => `${s} transcoding — ${w}`],
 ];
 
 // Los detalles de cada comprobación se guardan en español con la conversión
@@ -2736,7 +3032,7 @@ function hasOutput(j) {
 function jobBrief(j, sys) {
   const w = j.worker || "local";
   return {
-    id: j.id, name: j.name, status: j.status, worker: w, verify_ok: j.verify_ok,
+    id: j.id, name: j.name, out_name: j.out_name, status: j.status, worker: w, verify_ok: j.verify_ok,
     replaced: !!j.replaced, out_path: !!j.out_path, ssim: j.ssim != null,
     ssim_requested: !!j.ssim_requested, has_backup: j.has_backup,
     paused: j.status === "running" && (w === "local"
@@ -2793,8 +3089,7 @@ async function refreshSelection() {
 }
 
 function syncJobSelectAll() {
-  const f = jobFilterDef();
-  const marcados = selectedBriefs().filter(f.test).length;
+  const marcados = selectedBriefs().filter(jobMatches).length;
   const total = state.jobTotal || visibleJobs().length;
   const all = $("#jobselectall");
   all.checked = total > 0 && marcados >= total;
@@ -2941,16 +3236,19 @@ function jobFilterDef() {
 // trabajos que se ven con el filtro puesto (la selección y «seleccionar
 // todo» van solo sobre estos, para no tocar nada que no esté a la vista)
 function visibleJobs() {
-  const f = jobFilterDef();
-  return state.jobs.filter(f.test);
+  return state.jobs.filter(jobMatches);
 }
+
+// ¿se llama así? (el nombre del original o el que se le puso en la cola)
+const nameHas = (q, ...nombres) => !q || nombres.some((n) => String(n || "").toLowerCase().includes(q.toLowerCase()));
+const jobMatches = (j) => jobFilterDef().test(j) && nameHas(state.jobQ, j.name, j.out_name);
 
 const JOB_PAGE = 200;
 const JOB_LIMIT_MAX = 5000;   // el mismo tope que /api/jobs en el servidor
 
 function jobsUrl() {
   return "/api/jobs?" + new URLSearchParams({
-    filter: state.jobFilter, limit: state.jobLimit,
+    filter: state.jobFilter, limit: state.jobLimit, q: state.jobQ,
     logs: [...state.logOpen].join(","),      // el log, solo de las tarjetas abiertas
   });
 }
@@ -2966,10 +3264,11 @@ function jobCount(key) {
 function renderJobChips() {
   const el = $("#jobchips");
   el.hidden = jobCount("") === 0;
+  $("#jobsearch").hidden = el.hidden && !state.jobQ;
   if (el.hidden) return;
   const cur = jobFilterDef().key;
   el.innerHTML = JOB_FILTERS.map((f) => {
-    const n = jobCount(f.key);
+    const n = state.jobQ && state.jobFound ? state.jobFound[f.key] || 0 : jobCount(f.key);
     // los vacíos no estorban, salvo el que está puesto (para poder quitarlo)
     if (f.key && !n && f.key !== cur) return "";
     return `<div class="chip ${f.key ? "" : "chip-all"} ${f.key === cur ? "on" : ""}" data-jf="${f.key}">
@@ -2987,6 +3286,18 @@ $("#jobchips").addEventListener("click", (e) => {
   syncUrl(true);
   renderJobs();                   // al momento con lo cargado; luego, del servidor
   pollJobs();
+});
+
+let jobSearchTimer = null;
+$("#jobsearch").addEventListener("input", (e) => {
+  clearTimeout(jobSearchTimer);
+  jobSearchTimer = setTimeout(() => {
+    state.jobQ = e.target.value.trim();
+    state.jobLimit = JOB_PAGE;
+    syncUrl();
+    renderJobs();                 // al momento con lo cargado; luego, del servidor
+    pollJobs();
+  }, 250);
 });
 
 // scroll infinito: al asomar el final de la lista se pide la página siguiente
@@ -3087,7 +3398,8 @@ function renderJobs() {
   renderJobChips();
   $("#jobsempty").hidden = jobs.length > 0;
   $("#jobsempty").textContent = jobCount("") && !jobs.length
-    ? L("Ningún trabajo con este filtro.", "No jobs match this filter.")
+    ? (state.jobQ ? L(`Ningún trabajo se llama «${state.jobQ}» con este filtro.`, `No jobs named “${state.jobQ}” with this filter.`)
+                  : L("Ningún trabajo con este filtro.", "No jobs match this filter."))
     : t("queue.empty");
   $("#joball").hidden = jobs.length === 0;
   renderJobsMore(jobs.length);
@@ -3098,10 +3410,9 @@ function renderJobs() {
   // los cargados refrescan su resumen; la selección pierde lo que el filtro
   // deja fuera (no lo que simplemente no está cargado)
   state.jobs.forEach((j) => state.jobInfo.set(j.id, jobBrief(j, state.system)));
-  const fsel = jobFilterDef();
   [...state.jobSel].forEach((id) => {
     const b = state.jobInfo.get(id);
-    if (b && !fsel.test(b)) state.jobSel.delete(id);
+    if (b && !jobMatches(b)) state.jobSel.delete(id);
   });
 
   const sys = state.system || {};
@@ -3137,7 +3448,7 @@ function renderJobs() {
       const hw = s.hw ? ` · ${esc(s.hw)}` : "";
       return `<div class="watchrow">
         <span class="wdot ${cls}"></span>
-        <span class="wname">${s.server === "Plex" ? `<small class="tag">Plex</small> ` : ""}<b>${esc(s.user || s.device)}</b> · ${esc(s.title)}${s.series && s.series !== s.title ? ` <small class="dim">(${esc(s.series)})</small>` : ""}</span>
+        <span class="wname">${s.server === "Emby" || s.server === "Plex" ? `<small class="tag">${s.server}</small> ` : ""}<b>${esc(s.user || s.device)}</b> · ${esc(s.title)}${s.series && s.series !== s.title ? ` <small class="dim">(${esc(s.series)})</small>` : ""}</span>
         <span class="tag ${cls}">${tag}</span>
         <small class="dim">${esc(s.device)}${hw}</small>
       </div>`;
@@ -3611,7 +3922,7 @@ $("#jobselectall").addEventListener("change", async (e) => {
   if (state.jobTotal > state.jobs.length) {
     all.disabled = true;
     try {
-      const briefs = await fetchBriefs({ filter: state.jobFilter });
+      const briefs = await fetchBriefs({ filter: state.jobFilter, q: state.jobQ });
       briefs.forEach((b) => { state.jobInfo.set(b.id, b); state.jobSel.add(b.id); });
     } catch (err) {
       toast(L("No se pudo obtener la lista completa", "Could not get the full list"), "bad");
@@ -3864,6 +4175,7 @@ async function pollJobs() {
     state.system = d.system || {};
     state.queue = d.queue || null;
     state.jobCounts = d.counts || null;
+    state.jobFound = d.found || null;
     state.jobTotal = d.total ?? state.jobs.length;
     // lo seleccionado que no está cargado también cambia (termina, empieza…)
     const cargados = new Set(state.jobs.map((j) => j.id));
@@ -4322,6 +4634,7 @@ document.addEventListener("change", async (e) => {
     state.jobs = d2.jobs || [];
     state.system = d2.system || {};
     state.jobCounts = d2.counts || null;
+    state.jobFound = d2.found || null;
     state.jobTotal = d2.total ?? state.jobs.length;
     renderJobs();
   } catch (e) { /* si falla, el sondeo lo hará en el siguiente ciclo */ }
@@ -4794,17 +5107,29 @@ function renderSettings() {
       </div>
     </div>
     <div class="setgroup">
-      <div class="settitle">${L("Jellyfin / Plex", "Jellyfin / Plex")}</div>
+      <div class="settitle">Jellyfin / Emby / Plex</div>
       <div class="setrow">
-        <label for="setjfurl">${L("URL del servidor", "Server URL")}</label>
+        <label for="setjfurl">${L("URL de Jellyfin", "Jellyfin URL")}</label>
         <div><input id="setjfurl" type="text" placeholder="http://192.168.1.10:8096" value="${esc(st.jellyfin_url || "")}"></div>
       </div>
       <div class="setrow">
-        <label for="setjfkey">${L("Clave de API", "API key")}</label>
+        <label for="setjfkey">${L("Clave de API de Jellyfin", "Jellyfin API key")}</label>
         <div>
           <input id="setjfkey" type="text" autocomplete="off" placeholder="${st.jellyfin_key_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("opcional", "optional")}">
           ${st.jellyfin_key_set ? `<button class="btn tiny ghost" data-clearsecret="jellyfin_key">${L("Quitar", "Remove")}</button>` : ""}
           <div class="dim small">${L("La clave no se envía al navegador. Déjalo vacío para no cambiarla.", "The key is never sent to the browser. Leave empty to keep it.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="setemurl">${L("URL de Emby", "Emby URL")}</label>
+        <div><input id="setemurl" type="text" placeholder="http://192.168.1.10:8096" value="${esc(st.emby_url || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setemkey">${L("Clave de API de Emby", "Emby API key")}</label>
+        <div>
+          <input id="setemkey" type="text" autocomplete="off" placeholder="${st.emby_key_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("opcional", "optional")}">
+          ${st.emby_key_set ? `<button class="btn tiny ghost" data-clearsecret="emby_key">${L("Quitar", "Remove")}</button>` : ""}
+          <div class="dim small">${L("Solo para pausar cuando Emby transcodifica. No se envía al navegador. Déjalo vacío para no cambiarla.", "Only used to pause when Emby transcodes. Never sent to the browser. Leave empty to keep it.")}</div>
         </div>
       </div>
       <div class="setrow">
@@ -4832,7 +5157,7 @@ function renderSettings() {
                                      "The library folder as each server sees it, if its container mounts it elsewhere (e.g. /data/media). Empty = same as here.")}</div>
         </div>
       </div>
-      ${check("setjfpause", st.jellyfin_pause, L("Pausar si Jellyfin o Plex transcodifican", "Pause when Jellyfin or Plex transcode"))}
+      ${check("setjfpause", st.jellyfin_pause, L("Pausar si Jellyfin, Emby o Plex transcodifican", "Pause when Jellyfin, Emby or Plex transcode"))}
       ${check("setjfaudio", st.jellyfin_pause_audio, L("Pausar también si solo transcodifica audio", "Also pause for audio-only transcoding"))}
       <div class="setrow">
         <label for="setjfaction">${L("Al pausar", "When pausing")}</label>
@@ -4849,8 +5174,8 @@ function renderSettings() {
             const lista = [...new Set(["local", ...(state.workers || []).map((w) => w.name), ...elegidas])];
             return lista.map((m) => `<label class="pnode"><input type="checkbox" data-pausenode="${esc(m)}"${elegidas.includes(m) ? " checked" : ""}> ${esc(m === "local" ? localName("este servidor", "this server") : m)}</label>`).join(" ");
           })()}
-          <div class="dim small">${L("Marca la máquina que comparte equipo con Jellyfin o Plex: solo esa se pausa y el resto sigue convirtiendo. Sin ninguna marcada se pausan todas.",
-                                     "Tick the machine that shares hardware with Jellyfin or Plex: only that one pauses and the rest keep converting. With none ticked, all of them pause.")}</div>
+          <div class="dim small">${L("Marca la máquina que comparte equipo con Jellyfin, Emby o Plex: solo esa se pausa y el resto sigue convirtiendo. Sin ninguna marcada se pausan todas.",
+                                     "Tick the machine that shares hardware with Jellyfin, Emby or Plex: only that one pauses and the rest keep converting. With none ticked, all of them pause.")}</div>
         </div>
       </div>
     </div>
@@ -4962,7 +5287,7 @@ function renderSettings() {
       ${check("setnerror", st.notify_error, L("Avisar de errores", "Notify errors"))}
       ${check("setnreplace", st.notify_replace, L("Avisar de sustituciones", "Notify replacements"))}
       ${check("setnworkers", st.notify_workers, L("Avisar si una máquina se cae o vuelve", "Notify when a machine goes offline or comes back"))}
-      ${check("setnpause", st.notify_pause, L("Avisar de pausas y reanudaciones por Jellyfin/Plex", "Notify pauses and resumes caused by Jellyfin/Plex"))}
+      ${check("setnpause", st.notify_pause, L("Avisar de pausas y reanudaciones por Jellyfin/Emby/Plex", "Notify pauses and resumes caused by Jellyfin/Emby/Plex"))}
       ${check("setnqueue", st.notify_queue, L("Avisar cuando la cola se queda vacía, con el balance", "Notify when the queue empties, with the totals"))}
       <div class="setrow">
         <label for="setngroup">${L("Agrupar avisos (minutos)", "Group notices (minutes)")}</label>
@@ -5283,6 +5608,7 @@ $("#settingssave").addEventListener("click", async () => {
     jellyfin_pause: $("#setjfpause").checked,
     jellyfin_pause_audio: $("#setjfaudio").checked,
     jellyfin_action: $("#setjfaction").value,
+    emby_url: $("#setemurl").value,
     plex_url: $("#setpxurl").value,
     telegram_chat: $("#settgchat").value.trim(),
     public_url: $("#setpublicurl").value.trim(),
@@ -5327,6 +5653,8 @@ $("#settingssave").addEventListener("click", async () => {
   if (key) values.jellyfin_key = key;
   const tgtoken = $("#settgtoken").value.trim();
   if (tgtoken) values.telegram_token = tgtoken;
+  const emkey = $("#setemkey").value.trim();
+  if (emkey) values.emby_key = emkey;
   const pxtoken = $("#setpxtoken").value.trim();
   if (pxtoken) values.plex_token = pxtoken;
   const pw = $("#setauthpass").value;
@@ -6600,6 +6928,9 @@ function pendingFromParams(p) {
   state.pendingWorker = pen0.worker;
   state.hideConvertedPending = pen0.hideConvertedPending;
   if (p.get("jf")) state.jobFilter = p.get("jf");
+  state.testFilter = testFilterKey(p.get("tf"));
+  state.jobQ = $("#jobsearch").value = p.get("jq") || "";
+  state.testQ = $("#testsearch").value = p.get("tq") || "";
   const buscador0 = $("#search");
   if (buscador0 && state.q) buscador0.value = state.q;
   _libFilterSeen = libFilterKey();
@@ -6654,11 +6985,14 @@ window.addEventListener("popstate", () => {
   state.hideConvertedPending = pen.hideConvertedPending;
   const tselPend = $("#targetsel");
   if (tselPend && tselPend.value !== state.pendingTarget) tselPend.value = state.pendingTarget;
-  if (state.jobFilter !== jf) {
+  const jq = p.get("jq") || "";
+  if (state.jobFilter !== jf || (view === "queue" && state.jobQ !== jq)) {
     state.jobFilter = jf;
+    if (view === "queue") state.jobQ = $("#jobsearch").value = jq;
     state.jobLimit = JOB_PAGE;
     if (view === "queue") pollJobs();
   }
+  if (view === "tests") setTestFilter(p.get("tf"), p.get("tq") || "");
   // Pendientes recarga si cambia la carpeta o cualquiera de sus filtros
   if (libChanged || (view === "pending" && penChanged)) {
     if (view === "lib") load();
@@ -6774,7 +7108,7 @@ document.addEventListener("change", (e) => {
 
 /* ---------- Ajustes: quitar una clave o token guardado ---------- */
 // el servidor admitía borrarlos, pero la web no tenía cómo pedirlo: una vez
-// puesto un token de Telegram, Plex o Jellyfin no había forma de quitarlo
+// puesto un token de Telegram, Plex, Emby o Jellyfin no había forma de quitarlo
 document.addEventListener("click", async (e) => {
   const b = e.target.closest && e.target.closest("[data-clearsecret]");
   if (!b) return;

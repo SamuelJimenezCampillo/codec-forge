@@ -183,7 +183,7 @@ Dos cosas que se atragantan si no se saben:
   `root` y Jellyfin puede no poder escribir al lado. Se sacan con `id -u` y
   `id -g` en el equipo.
 
-Telegram, Jellyfin, Plex, el escaneo y el resto de opciones se configuran
+Telegram, Jellyfin, Emby, Plex, el escaneo y el resto de opciones se configuran
 después en la web (**Ajustes**): no hace falta tocar el compose para eso.
 
 ### 2. Con avisos, Jellyfin y token de agentes <a id="2-con-avisos-jellyfin-y-token-de-agentes"></a>
@@ -415,7 +415,7 @@ de HandBrake, sin tocar el compose:
   Sin precio o sin vatios de esa máquina no se enseña coste: no se inventa.
   Los vatios son los del equipo entero (medidos en la pared o con
   `nvidia-smi`/`power.draw` si el perfil usa GPU), no los de una carga.
-- **Jellyfin**: URL y clave de API (la clave no se devuelve al navegador),
+- **Jellyfin / Emby / Plex**: URL y clave de API (la clave no se devuelve al navegador),
   pausar si transcodifica vídeo o también audio, y si al pausar se congela
   HandBrake o se devuelve a la cola.
 - **Biblioteca**: cada cuántas horas rescanear, hilos de `ffprobe`, escanear al
@@ -426,7 +426,7 @@ de HandBrake, sin tocar el compose:
   con ZFS), `.snapshots` (btrfs/snapper), `.snapshot` y `~snapshot` (NetApp),
   `#recycle`, `@Recycle`, `@eaDir`… y cualquier carpeta que empiece por punto.
 - **Avisos e histórico**: qué eventos mandan mensaje (terminado / error /
-  sustitución / máquinas / pausas por Jellyfin o Plex / cola vacía) y días de
+  sustitución / máquinas / pausas por Jellyfin, Emby o Plex / cola vacía) y días de
   retención (0 = siempre). Con una cola larga los avisos **se agrupan**: los 3
   primeros de cada tipo salen normales y, si siguen llegando, el resto va en un
   resumen cada «Agrupar avisos» minutos (10 por defecto; 0 = siempre uno por
@@ -490,10 +490,11 @@ cola conservan el comando con el que se crearon.
 | `KEEP_ORIGINALS` | `1` | `1` = al sustituir guarda copia en `_Originales` (se puede deshacer); `0` = borra el original |
 | `FILE_UID` / `FILE_GID` | `0` | Dueño de los ficheros generados |
 | `JELLYFIN_URL` / `JELLYFIN_API_KEY` | — | API para pausar si Jellyfin transcodifica |
+| `EMBY_URL` / `EMBY_API_KEY` | — | API para pausar si Emby transcodifica |
 | `PLEX_URL` / `PLEX_TOKEN` | — | API para pausar si Plex transcodifica (`X-Plex-Token`) |
 | `MEDIA_REFRESH` | `1` | Tras sustituir o deshacer, pide a Jellyfin/Plex que reescaneen esa carpeta |
 | `JELLYFIN_LIBRARY_PATH` / `PLEX_LIBRARY_PATH` | — | Carpeta de la biblioteca tal y como la ve cada servidor, si la monta en otra ruta. Vacío = la misma que aquí |
-| `PAUSE_NODES` | — | Máquinas que se pausan al transcodificar Jellyfin/Plex, separadas por comas (`local` = este servidor). Vacío = todas |
+| `PAUSE_NODES` | — | Máquinas que se pausan al transcodificar Jellyfin/Emby/Plex, separadas por comas (`local` = este servidor). Vacío = todas |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Avisos de conversiones (también en Ajustes, que manda) |
 | `PUBLIC_URL` | — | Base para los enlaces de los avisos (también en Ajustes) |
 
@@ -720,6 +721,19 @@ con un reproductor para verlo y escucharlo.
 - **Convertir completamente** encola la conversión del fichero entero con el
   mismo perfil y máquina, y borra la prueba.
 - **Borrar prueba** elimina el vídeo de prueba y el trozo temporal.
+- **Filtros y buscador**: convirtiendo, en cola, verificadas, a revisar, con
+  error y canceladas, cada uno con cuántas hay, y búsqueda por nombre (también
+  en la Cola). La lista va cargando más al bajar.
+- **Repetir** vuelve a lanzar una prueba con error, cancelada o a revisar con el
+  mismo perfil y la misma máquina. Los fragmentos se cortan en segundo plano y la
+  prueba anterior se borra cuando la nueva está en cola; si no se puede, se queda
+  y dice por qué.
+- **Varias a la vez**: marca las casillas (o *Seleccionar todo*, que alcanza a
+  todas las del filtro y la búsqueda aunque no estén cargadas en la lista) y la
+  barra ofrece cancelar, borrar, repetir, convertir completamente, mover al
+  principio o al final de las pruebas en cola y cambiar de máquina. Por ejemplo,
+  filtrar por *Canceladas* y borrarlas, o por *Verificadas* y convertirlas
+  enteras. Cada botón dice a cuántas afecta.
 - El trozo se guarda en `Convertidos/pruebas/.fuente-…` mientras dura la prueba
   y se borra al terminar (o al medir el SSIM, si la prueba corrió en un agente).
 - La verificación enseña las pistas de audio y subtítulos que conserva el
@@ -793,7 +807,7 @@ También se puede hacer desde el móvil con el comando `/sustituir` del bot (ver
 «Bot de Telegram»), con el mismo paso de confirmación.
 
 **Jellyfin y Plex se enteran solos.** Si están configurados (Ajustes →
-Jellyfin / Plex), al terminar la sustitución (o al deshacerla) se les pide que
+Jellyfin / Emby / Plex), al terminar la sustitución (o al deshacerla) se les pide que
 reescaneen solo la carpeta de ese fichero: Jellyfin con `/Library/Media/Updated`
 y Plex con un escaneo parcial de su sección. Así el fichero nuevo aparece al
 momento en vez de esperar al escaneo programado. Si el contenedor de Jellyfin o
@@ -970,10 +984,19 @@ tres resoluciones** y deja una muestra de cada una.
 ## Pausa automática si Jellyfin transcodifica <a id="pausa-automatica-jellyfin"></a>
 
 Vale también para **Plex**: con `PLEX_URL` + `PLEX_TOKEN` (o en Ajustes →
-Jellyfin / Plex) se consulta `/status/sessions` y se pausa igual que con
+Jellyfin / Emby / Plex) se consulta `/status/sessions` y se pausa igual que con
 Jellyfin, solo si una sesión transcodifica de verdad (`videoDecision=transcode`;
 con `JELLYFIN_PAUSE_ON_AUDIO=1`, también `audioDecision=transcode`). Direct play
-y direct stream no pausan. Se pueden vigilar los dos servidores a la vez.
+y direct stream no pausan.
+
+Y para **Emby**: con `EMBY_URL` + `EMBY_API_KEY` (o en Ajustes; la clave se crea
+en el panel de Emby → Avanzado → Claves de API) se consulta `/emby/Sessions` con
+el mismo criterio que la API de Jellyfin. Emby necesita la API: el método
+`/proc` de abajo solo reconoce el `ffmpeg` de Jellyfin. De momento solo sirve
+para la pausa: al sustituir un original no se le pide que reescanee ni se
+conserva su «visto».
+
+Se pueden vigilar los tres servidores a la vez.
 
 Para Jellyfin hay dos modos, en este orden:
 
@@ -1002,9 +1025,9 @@ el modo «devolver a la cola», el agente cancela y el trabajo vuelve a la cola
 sin perder la plaza. Mientras Jellyfin está transcodificando no se entrega
 trabajo nuevo a ninguna máquina: espera a que termine.
 
-**Pausar solo una máquina.** Si Jellyfin o Plex corren en otro equipo que el
+**Pausar solo una máquina.** Si Jellyfin, Emby o Plex corren en otro equipo que el
 servidor (por ejemplo, en el mismo PC que uno de los agentes), en Ajustes →
-Jellyfin / Plex → *Máquinas que se pausan* marca solo esa máquina (o usa
+Jellyfin / Emby / Plex → *Máquinas que se pausan* marca solo esa máquina (o usa
 `PAUSE_NODES=nombre-del-agente`). Entonces solo se pausa ella y el resto sigue
 convirtiendo; las demás tampoco dejan de recibir trabajo. Sin ninguna marcada se
 pausan todas, como antes.

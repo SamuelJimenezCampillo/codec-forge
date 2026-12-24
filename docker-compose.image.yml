@@ -16,7 +16,7 @@ services:
     restart: unless-stopped
     ports:
       - "${PORT:-8099}:8080"
-    # Telegram, Jellyfin, Plex y el resto se configuran en la web (Ajustes).
+    # Telegram, Jellyfin, Emby, Plex y el resto se configuran en la web (Ajustes).
     # Aquí solo va lo que depende de la máquina; abajo, al final, lo que
     # venía del .env en versiones anteriores (si no está, no pasa nada).
     environment:

@@ -1242,6 +1242,107 @@ class TestPlex(Base):
             self.assertIsNone(jobs.plex_sessions())
 
 
+class TestEmby(Base):
+    """Emby se vigila igual que Jellyfin y Plex, por su propia API."""
+
+    SESIONES = [
+        {"UserName": "ana", "DeviceName": "Salón", "Client": "Emby for LG",
+         "NowPlayingItem": {"Name": "Dune", "Type": "Movie"},
+         "PlayState": {"PositionTicks": 10, "IsPaused": False, "PlayMethod": "Transcode"},
+         "TranscodingInfo": {"IsVideoDirect": False, "IsAudioDirect": True, "VideoCodec": "h264",
+                             "AudioCodec": "aac", "VideoEncoderIsHardware": True,
+                             "VideoEncoderHwAccel": "VAAPI"}},
+        {"UserName": "luis", "DeviceName": "Móvil", "NowPlayingItem": {"Name": "Ep. 1"},
+         "TranscodingInfo": {"IsVideoDirect": True, "IsAudioDirect": False}},
+        {"UserName": "eva", "DeviceName": "TV", "NowPlayingItem": {"Name": "Heat"}},
+        {"UserName": "sin nada", "DeviceName": "Web"},
+    ]
+
+    def respuesta(self, data):
+        import io
+        cuerpo = io.BytesIO(json.dumps(data).encode())
+        cuerpo.__enter__ = lambda *a: cuerpo
+        cuerpo.__exit__ = lambda *a: False
+        return mock.patch("urllib.request.urlopen", return_value=cuerpo)
+
+    def sin_proc(self):
+        return mock.patch.object(jobs, "jellyfin_transcoding", return_value=(False, None))
+
+    def test_sin_configurar_no_consulta(self):
+        with mock.patch("urllib.request.urlopen") as m:
+            self.assertIsNone(jobs.emby_sessions())
+        m.assert_not_called()
+
+    def test_lee_las_sesiones(self):
+        # con barra final o con el /emby puesto, la misma dirección
+        for url in ("http://emby:8096", "http://emby:8096/", "http://emby:8096/emby/"):
+            settings.update({"emby_url": url, "emby_key": "k"})
+            with self.respuesta(self.SESIONES) as m:
+                ses = jobs.emby_sessions()
+            req = m.call_args[0][0]
+            self.assertEqual(req.full_url, "http://emby:8096/emby/Sessions")
+            self.assertEqual(req.get_header("X-emby-token"), "k")
+        self.assertEqual([s["user"] for s in ses], ["ana", "luis", "eva"])
+        self.assertEqual({s["server"] for s in ses}, {"Emby"})
+        self.assertTrue(ses[0]["video_transcode"])
+        self.assertEqual(ses[0]["hw"], "VAAPI")
+        self.assertFalse(ses[1]["video_transcode"])
+        self.assertTrue(ses[1]["audio_transcode"])
+        self.assertFalse(ses[2]["transcoding"])
+
+    def test_una_transcodificacion_de_emby_pausa(self):
+        settings.update({"emby_url": "http://emby:8096", "emby_key": "k"})
+        with self.respuesta(self.SESIONES), self.sin_proc():
+            st = jobs._evaluate_jellyfin()
+        self.assertTrue(st["busy"])
+        self.assertIn("Emby: ana", st["why"])
+        self.assertEqual(st["method"], "proc+emby")
+
+    def test_solo_audio_pausa_si_se_pide(self):
+        settings.update({"emby_url": "http://emby:8096", "emby_key": "k",
+                         "jellyfin_pause_audio": False})
+        self.addCleanup(settings.update, {"jellyfin_pause_audio": False})
+        with self.respuesta(self.SESIONES[1:]), self.sin_proc():
+            self.assertFalse(jobs._evaluate_jellyfin()["busy"])
+        settings.update({"jellyfin_pause_audio": True})
+        with self.respuesta(self.SESIONES[1:]), self.sin_proc():
+            self.assertTrue(jobs._evaluate_jellyfin()["busy"])
+
+    def test_si_emby_falla_no_rompe_nada(self):
+        settings.update({"emby_url": "http://emby:8096", "emby_key": "k"})
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("caído")), self.sin_proc():
+            st = jobs._evaluate_jellyfin()
+        self.assertEqual((st["busy"], st["method"]), (False, "proc"))
+
+    def test_pregunta_a_los_tres_a_la_vez(self):
+        import threading
+        # cada consulta espera a las otras dos: en serie, la barrera caducaría
+        juntas = threading.Barrier(3, timeout=5)
+
+        def servidor(usuario, video):
+            def sesiones():
+                juntas.wait()
+                return [{"user": usuario, "device": "TV", "title": "X", "server": usuario,
+                         "video_transcode": video, "audio_transcode": False}]
+            return sesiones
+        with mock.patch.object(jobs, "jellyfin_sessions", servidor("Jellyfin", False)), \
+             mock.patch.object(jobs, "emby_sessions", servidor("Emby", False)), \
+             mock.patch.object(jobs, "plex_sessions", servidor("Plex", True)):
+            st = jobs._evaluate_jellyfin()
+        self.assertEqual([s["user"] for s in st["sessions"]], ["Jellyfin", "Emby", "Plex"])
+        self.assertEqual((st["busy"], st["method"]), (True, "api+emby+plex"))
+        self.assertIn("Plex: ", st["why"])
+
+    def test_nombres_de_los_servidores_vigilados(self):
+        emby = {"emby_url": "http://emby:8096", "emby_key": "k"}
+        settings.update(emby)
+        self.assertEqual(jobs.media_names(), "Emby")
+        settings.update({"plex_url": "http://plex", "plex_token": "t"})
+        self.assertEqual(jobs.media_names(), "Emby/Plex")
+        settings.update({"jellyfin_url": "http://jf", "jellyfin_key": "k"})
+        self.assertEqual(jobs.media_names(), "Jellyfin/Emby/Plex")
+
+
 class TestRefrescoMultimedia(Base):
     """Tras sustituir se pide a Jellyfin/Plex que reescaneen solo esa carpeta."""
 
@@ -2759,7 +2860,7 @@ class TestAccionesEnBloque(Base):
         c = TestClient(app)
         d = c.post("/api/jobs/selection", json={"filter": "done"}).json()["jobs"]
         self.assertEqual(len(d), 250)
-        self.assertEqual(set(d[0]), {"id", "name", "status", "worker", "verify_ok", "replaced",
+        self.assertEqual(set(d[0]), {"id", "name", "out_name", "status", "worker", "verify_ok", "replaced",
                                      "out_path", "ssim", "ssim_requested", "paused", "has_backup"})
         self.assertTrue(all(b["status"] == "done" and b["out_path"] for b in d))
         uno = c.post("/api/jobs/selection", json={"ids": [d[0]["id"], 999999]}).json()["jobs"]
@@ -2975,7 +3076,16 @@ class TestAvisosAgrupados(Base):
     def test_telegram_pide_esperar_y_se_reintenta_una_vez(self):
         import io
         import urllib.error
-        llamadas = []
+        llamadas, esperas = [], []
+        # `sleep` es global: los hilos que dejan otras pruebas también lo usan,
+        # así que solo cuentan las esperas de este
+        este, dormir = threading.get_ident(), time.sleep
+
+        def sleep(s):
+            if threading.get_ident() == este:
+                esperas.append(s)
+            else:
+                dormir(s)
 
         def urlopen(url, data=None, timeout=0):
             llamadas.append(url)
@@ -2985,11 +3095,11 @@ class TestAvisosAgrupados(Base):
             return io.BytesIO(b'{"ok":true,"result":{"message_id":5}}')
         settings.update({"telegram_token": "123:abc", "telegram_chat": "111"})
         with mock.patch("urllib.request.urlopen", side_effect=urlopen), \
-             mock.patch.object(jobs.time, "sleep") as dormir:
+             mock.patch.object(jobs.time, "sleep", sleep):
             res, err = jobs._tg_call("sendMessage", {"text": "x"})
         self.assertEqual((res, err), ({"message_id": 5}, None))
         self.assertEqual(len(llamadas), 2)
-        dormir.assert_called_once()
+        self.assertEqual(esperas, [2.5])
 
 
 class TestNoPerderDatos(Base):

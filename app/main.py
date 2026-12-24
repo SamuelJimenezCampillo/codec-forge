@@ -510,6 +510,8 @@ def settings_get():
     data = settings.get_all()
     data["jellyfin_key"] = ""          # los secretos no salen al navegador
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    data["emby_key"] = ""
+    data["emby_key_set"] = bool(settings.get("emby_key"))
     data["plex_token"] = ""
     data["plex_token_set"] = bool(settings.get("plex_token"))
     data["telegram_token"] = ""
@@ -526,7 +528,7 @@ def settings_get():
 def settings_put(body: SettingsIn):
     values = dict(body.values or {})
     # vacío = no cambiar; "__clear__" = borrar la clave
-    for secreto in ("jellyfin_key", "plex_token", "telegram_token"):
+    for secreto in ("jellyfin_key", "emby_key", "plex_token", "telegram_token"):
         key = values.pop(secreto, None)
         if key == "__clear__":
             values[secreto] = ""
@@ -551,6 +553,8 @@ def settings_put(body: SettingsIn):
     data = settings.update(values, notas)
     data["jellyfin_key"] = ""
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    data["emby_key"] = ""
+    data["emby_key_set"] = bool(settings.get("emby_key"))
     data["plex_token"] = ""
     data["plex_token_set"] = bool(settings.get("plex_token"))
     data["telegram_token"] = ""
@@ -800,20 +804,22 @@ class RelinkRequest(BaseModel):
 
 
 @app.get("/api/jobs")
-def job_list(filter: str = "", limit: int = 200, logs: str = ""):
+def job_list(filter: str = "", limit: int = 200, logs: str = "", q: str = ""):
     """Cola por páginas: la web pide más al deslizar. `counts` cuenta todos los
-    trabajos de cada filtro (no solo los devueltos) y `total`, los del filtro."""
+    trabajos de cada filtro (no solo los devueltos); `found`, los que además se
+    llaman como `q`, y `total`, los del filtro y la búsqueda."""
     if filter not in jobs.JOB_FILTERS:
         filter = ""
     limit = max(1, min(limit, 5000))
     counts = jobs.job_counts()
+    found = jobs.job_counts(q) if q.strip() else counts
     abiertos = {int(x) for x in logs.split(",") if x.strip().isdigit()}
-    lista = jobs.list_jobs(limit, filter, logs=abiertos)
-    # la cola entera, reaprovechando la lectura si ya viene completa
-    completa = lista if filter == "" and counts[""] <= limit else None
+    lista = jobs.list_jobs(limit, filter, logs=abiertos, q=q)
+    # la cola entera, reaprovechando la lectura si ya viene completa y sin búsqueda
+    completa = lista if filter == "" and not q.strip() and found[""] <= limit else None
     return {"jobs": lista, "system": jobs.status(),
             "queue": insights.cola(completa)["queue"],
-            "counts": counts, "total": counts[filter], "filter": filter, "limit": limit}
+            "counts": counts, "found": found, "total": found[filter], "filter": filter, "limit": limit}
 
 
 @app.get("/api/summary")
@@ -909,8 +915,34 @@ def test_create(req: TestRequest):
 
 
 @app.get("/api/tests")
-def test_list(limit: int = 50):
-    return {"tests": jobs.list_tests(limit), **jobs.tests_counts()}
+def test_list(limit: int = 50, filter: str = "", q: str = ""):
+    """Pruebas por páginas: la web pide más al deslizar. `all` son todas las
+    que se llaman como `q`, resumidas, para los filtros y la selección
+    múltiple; `clearable` y `running` las cuentan todas, sin buscar."""
+    todas = jobs.test_briefs(q)
+    ids = [t["id"] for t in todas
+           if filter not in jobs.TEST_GROUPS or t["group"] == filter]
+    return {"tests": jobs.list_tests(limit, ids), "all": todas, "total": len(ids),
+            **jobs.tests_counts(None if q.strip() else todas)}
+
+
+class TestBulk(BaseModel):
+    action: str
+    ids: list[int]
+    worker: str | None = None
+
+
+@app.post("/api/tests/bulk")
+def test_bulk(body: TestBulk):
+    """Cancelar, borrar, convertir completamente, repetir, cambiar de máquina
+    o de puesto muchas pruebas a la vez."""
+    if not body.ids:
+        raise HTTPException(400, jobs._T("sin pruebas seleccionadas", "no tests selected"))
+    try:
+        hechas, errores = jobs.bulk_tests(body.action, body.ids, body.worker)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"done": hechas, "errors": errores}
 
 
 @app.post("/api/tests/clear")
@@ -1259,6 +1291,7 @@ def job_bulk_replace(body: BulkIds):
 class SelectionIn(BaseModel):
     filter: str | None = None
     ids: list[int] | None = None
+    q: str = ""
 
 
 @app.post("/api/jobs/selection")
@@ -1267,7 +1300,7 @@ def job_selection(body: SelectionIn):
     «Seleccionar todo» marque todos, no solo los cargados, y la barra sepa qué
     acciones admite cada uno."""
     filt = body.filter if body.filter in jobs.JOB_FILTERS else ""
-    return {"jobs": jobs.job_briefs(filt, body.ids)}
+    return {"jobs": jobs.job_briefs(filt, body.ids, body.q)}
 
 
 class BulkAction(BaseModel):
@@ -1522,11 +1555,12 @@ def benchmark_status():
 
 @app.get("/api/jellyfin")
 def jellyfin_info():
-    # una sola evaluación: sesiones de Jellyfin y, si está configurado, de Plex
+    # una sola evaluación: sesiones de Jellyfin y, si están configurados, de Emby y Plex
     st = jobs._evaluate_jellyfin()
     sessions, busy, why, method = st["sessions"], st["busy"], st["why"], st["method"]
     return {
         "configured": bool(jobs.jf_url() and jobs.jf_key()),
+        "emby_configured": bool(jobs.emby_url() and jobs.emby_key()),
         "plex_configured": bool(jobs.px_url() and jobs.px_token()),
         "url": jobs.jf_url() or None,
         "method": method,

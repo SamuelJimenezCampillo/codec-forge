@@ -76,7 +76,9 @@ DEFAULTS = {
     "telegram_token": "",
     "telegram_chat": "",
     "public_url": "",
-    # Plex: misma pausa que Jellyfin (usa las mismas casillas de arriba)
+    # Emby y Plex: misma pausa que Jellyfin (usan las mismas casillas de arriba)
+    "emby_url": os.environ.get("EMBY_URL", ""),
+    "emby_key": os.environ.get("EMBY_API_KEY", ""),
     "plex_url": os.environ.get("PLEX_URL", ""),
     "plex_token": os.environ.get("PLEX_TOKEN", ""),
     # tras sustituir (o deshacer) se avisa a Jellyfin/Plex para que reescaneen
@@ -85,7 +87,7 @@ DEFAULTS = {
     "media_refresh": os.environ.get("MEDIA_REFRESH", "1") == "1",
     "jellyfin_path": os.environ.get("JELLYFIN_LIBRARY_PATH", ""),
     "plex_path": os.environ.get("PLEX_LIBRARY_PATH", ""),
-    # máquinas que se pausan al transcodificar Jellyfin/Plex, separadas por
+    # máquinas que se pausan al transcodificar Jellyfin/Emby/Plex, separadas por
     # comas ("local" = este servidor). Vacío = todas
     "pause_nodes": os.environ.get("PAUSE_NODES", ""),
     # consumo eléctrico: precio de la luz y vatios por máquina
@@ -103,7 +105,7 @@ DEFAULTS = {
     "notify_error": True,
     "notify_replace": True,
     "notify_workers": True,             # caídas y vueltas de las máquinas
-    "notify_pause": True,               # pausas y reanudaciones por Jellyfin/Plex
+    "notify_pause": True,               # pausas y reanudaciones por Jellyfin/Emby/Plex
     "notify_queue": True,               # resumen cuando la cola se queda vacía
     # muchos avisos del mismo tipo seguidos: tras los 3 primeros se juntan en
     # un resumen cada N minutos (0 = siempre uno por evento)

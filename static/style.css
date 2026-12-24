@@ -139,6 +139,10 @@ input:disabled,select:disabled{opacity:.45;cursor:not-allowed;pointer-events:non
 .chip small{color:var(--dim)}
 .chip.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,transparent)}
 .chip-all{border-style:dashed}
+/* filtros y, a la derecha, buscar por nombre (Cola y Prueba) */
+.filterrow{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;padding-right:18px}
+.filterrow .chips{flex:1 1 420px;min-width:0}
+.filterrow input[type=search]{margin:12px 0 4px 18px;flex:0 1 240px;min-width:0}
 .chipfilter{display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:6px 4px;
   font-size:12.5px;color:var(--dim);cursor:pointer;user-select:none}
 .chipfilter input{accent-color:var(--accent)}
@@ -387,7 +391,7 @@ tbody tr.sel{background:color-mix(in srgb,var(--accent) 12%,transparent)}
   .jobselbar>*{flex:0 0 auto;white-space:nowrap}
 }
 .jobselbar .bulkmove{display:inline-flex;gap:6px;align-items:center;font-weight:400}
-.jobselbar .bulkmove select{background:var(--panel2);color:var(--txt);border:1px solid var(--line);
+.testcard select[data-testworker],.jobselbar .bulkmove select{background:var(--panel2);color:var(--txt);border:1px solid var(--line);
   border-radius:7px;padding:3px 6px;font-size:11.5px}
 .replacebar{position:relative;overflow:hidden;height:30px;border-radius:9px;
   background:#1d2734;border:1px solid var(--line);box-shadow:0 4px 12px rgba(0,0,0,.35)}
@@ -788,7 +792,8 @@ input[type=search]:focus{box-shadow:var(--ring)}
 #view-queue .job .btn[data-act],#view-queue .job .qmove .btn,
 #view-tests .testcard .btn[data-tact],
 #bulkreplace,#bulkresume,#bulkpause,#bulkretry,#bulktop,#bulkbottom,#bulkworkergo,
-#bulkssim,#bulkundo,#bulkcancel,#bulkdel,#bulkdelout,#bulkclear,#replacestop,#holdbtn.ghost{
+#bulkssim,#bulkundo,#bulkcancel,#bulkdel,#bulkdelout,#bulkclear,#replacestop,#holdbtn.ghost,
+#tbulkfull,#tbulkretry,#tbulktop,#tbulkbottom,#tbulkworkergo,#tbulkcancel,#tbulkdel,#tbulkclear{
   --c:var(--accent);
   background:color-mix(in srgb,var(--c) 14%,transparent) !important;
   color:color-mix(in srgb,var(--c) 85%,var(--txt)) !important;
@@ -797,13 +802,13 @@ input[type=search]:focus{box-shadow:var(--ring)}
 #view-queue .job .btn[data-act]:hover,#view-tests .testcard .btn[data-tact]:hover,
 .jobselbar .btn:hover{background:color-mix(in srgb,var(--c) 24%,transparent) !important;filter:none}
 #view-queue .job .btn[data-act="cancel"],#view-queue .job .btn[data-act="del"],
-#bulkcancel,#bulkdel,#bulkdelout,#replacestop,#view-tests .testcard .btn[data-tact="del"]{--c:var(--other)}
+#bulkcancel,#bulkdel,#bulkdelout,#replacestop,#tbulkdel,#view-tests .testcard .btn[data-tact="del"]{--c:var(--other)}
 #view-queue .job .btn[data-act="pause"],#bulkpause,#holdbtn.ghost,
-#view-tests .testcard .btn[data-tact="cancel"]{--c:var(--h264)}
-#view-queue .job .btn[data-act="resume"],#bulkresume,#bulkreplace{--c:var(--h265)}
+#tbulkcancel,#view-tests .testcard .btn[data-tact="cancel"]{--c:var(--h264)}
+#view-queue .job .btn[data-act="resume"],#bulkresume,#bulkreplace,#tbulkfull{--c:var(--h265)}
 #view-queue .job .btn[data-act="undo"],#bulkundo{--c:#f97316}
 #view-queue .job .btn[data-act="ssim"],#bulkssim{--c:var(--av1)}
-#view-queue .job .btn[data-act="log"],#view-queue .job .btn[data-act="dequeue"],#bulkclear{--c:var(--dim)}
+#view-queue .job .btn[data-act="log"],#view-queue .job .btn[data-act="dequeue"],#bulkclear,#tbulkclear{--c:var(--dim)}
 /* la acción principal de una conversión terminada, sólida */
 #view-queue .job .btn[data-act="replace"],#view-tests .testcard .btn[data-tact="full"]{
   --c:var(--h265);background:var(--h265) !important;color:var(--on-accent) !important;border-color:transparent !important}
