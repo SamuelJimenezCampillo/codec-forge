@@ -433,6 +433,22 @@ class TestPruebasApi(Base):
         self.assertFalse(defaults["tests_while_encoding"])
         self.assertFalse(defaults["pause_encode_on_test"])
 
+    def test_ajustes_no_filtran_claves_en_defaults(self):
+        from app import settings as st_mod
+        viejos = {k: st_mod.DEFAULTS.get(k) for k in ("emby_key", "jellyfin_key", "plex_token")}
+        st_mod.DEFAULTS["emby_key"] = "SECRETO_EMBY"
+        st_mod.DEFAULTS["jellyfin_key"] = "SECRETO_JF"
+        st_mod.DEFAULTS["plex_token"] = "SECRETO_PLEX"
+        try:
+            r = self.client.get("/api/settings").json()
+            self.assertEqual(r["defaults"]["emby_key"], "")
+            self.assertEqual(r["defaults"]["jellyfin_key"], "")
+            self.assertEqual(r["defaults"]["plex_token"], "")
+            self.assertEqual(r["settings"]["emby_key"], "")
+        finally:
+            for k, v in viejos.items():
+                st_mod.DEFAULTS[k] = v
+
     def test_ajustes_de_autosustituir(self):
         r = self.client.put("/api/settings", json={"values": {
             "ssim_auto": True, "auto_replace": True, "auto_replace_ssim": "0,975"}})
