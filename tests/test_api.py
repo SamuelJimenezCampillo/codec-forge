@@ -780,6 +780,37 @@ class TestPruebasEnBloque(Base):
         self.assertEqual(self.bulk("cancel", []).status_code, 400)
         self.assertEqual(self.bulk("explotar", [1]).status_code, 400)
 
+    def test_filtra_por_resultado_sin_depender_del_limite(self):
+        def add(n, status, **k):
+            return self.add_job(f"F{n}.mkv", status=status, kind="test", **k)
+        esperado = {
+            "ok": [add(1, "done", verify_ok=1), add(2, "done", verify_ok=1)],
+            "review": [add(3, "done", verify_ok=0), add(4, "done")],
+            "error": [add(5, "error")],
+            "canceled": [add(6, "canceled")],
+            "running": [add(7, "running")],
+            "queued": [add(8, "queued")],
+        }
+        # terminada, pero con la escena muy movida aún en cola: no está lista
+        padre = add(9, "done", verify_ok=1)
+        add(9, "queued", parent_test=padre)
+        esperado["queued"].append(padre)
+        c = TestClient(main.app, base_url=URL)
+        for grupo, ids in esperado.items():
+            d = c.get(f"/api/tests?filter={grupo}").json()
+            self.assertEqual([t["id"] for t in d["tests"]], ids[::-1], grupo)
+            self.assertEqual([t["id"] for t in d["all"] if t["group"] == grupo], ids[::-1])
+            self.assertEqual(len(d["all"]), 9)            # el resumen, siempre entero
+        # las verificadas son las más antiguas: con límite 1 siguen saliendo
+        d = c.get("/api/tests?filter=ok&limit=1").json()
+        self.assertEqual([t["id"] for t in d["tests"]], [esperado["ok"][1]])
+        self.assertEqual(len(c.get("/api/tests?filter=nada").json()["tests"]), 9)
+
+    def test_un_filtro_sin_pruebas_sale_vacio(self):
+        self.add_job("F1.mkv", status="done", kind="test")
+        d = TestClient(main.app, base_url=URL).get("/api/tests?filter=canceled").json()
+        self.assertEqual((d["tests"], len(d["all"])), ([], 1))
+
     def test_la_lista_trae_el_resumen_de_todas(self):
         ids = [self.add_job(f"T{n}.mkv", status="done", kind="test") for n in range(3)]
         self.add_job("T0.mkv", status="running", kind="test", parent_test=ids[0])

@@ -882,10 +882,13 @@ def test_create(req: TestRequest):
 
 
 @app.get("/api/tests")
-def test_list(limit: int = 50):
-    # `all`: todas, resumidas, para la selección múltiple (la lista va limitada)
+def test_list(limit: int = 50, filter: str = ""):
+    # `all`: todas, resumidas, para los filtros y la selección múltiple (la
+    # lista va limitada)
     todas = jobs.test_briefs()
-    return {"tests": jobs.list_tests(limit), "all": todas, **jobs.tests_counts(todas)}
+    ids = ([t["id"] for t in todas if t["group"] == filter]
+           if filter in jobs.TEST_GROUPS else None)
+    return {"tests": jobs.list_tests(limit, ids), "all": todas, **jobs.tests_counts(todas)}
 
 
 class TestBulk(BaseModel):

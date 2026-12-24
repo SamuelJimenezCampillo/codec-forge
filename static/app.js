@@ -34,6 +34,7 @@ const state = {
   tests: [],         // pruebas de conversión de la pestaña Prueba
   testsAll: [],      // todas ellas resumidas ({id, status, active…}): la lista va limitada
   testSel: new Set(),
+  testFilter: "",    // filtro de Prueba por resultado
   // filtros: ocultar ficheros con una conversión terminada sin sustituir
   hideConvertedLib: localStorage.getItem("hideConvertedLib") === "1",
   hideConvertedPending: localStorage.getItem("hideConvertedPending") !== "0",
@@ -86,7 +87,7 @@ const I18N = {
     "lib.test.title": "Convierte tres fragmentos de 20 s de distintas partes del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
     "tests.title": "Prueba de conversión",
     "tests.clear": "Borrar todas las pruebas",
-    "tests.selectall.title": "Marcar o desmarcar todas las pruebas",
+    "tests.selectall.title": "Marcar o desmarcar todas las pruebas de la lista",
     "tests.subtitle": "Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
     "tests.empty": "No hay pruebas.",
     "tests.motion": "Escena muy movida (10 s)",
@@ -130,7 +131,7 @@ const I18N = {
     "lib.test.title": "Converts three 20 s clips from different parts of the video and checks them like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
     "tests.title": "Conversion test",
     "tests.clear": "Delete all tests",
-    "tests.selectall.title": "Check or uncheck every test",
+    "tests.selectall.title": "Check or uncheck every test in the list",
     "tests.subtitle": "Converts three 20 s clips from different parts of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
     "tests.empty": "No tests yet.",
     "tests.motion": "High-motion scene (10 s)",
@@ -568,6 +569,7 @@ function syncUrl(push = false) {
     if (state.hideConvertedPending === false) p.set("ph", "0");
   }
   if (state.view === "queue" && state.jobFilter) p.set("jf", state.jobFilter);
+  if (state.view === "tests" && state.testFilter) p.set("tf", state.testFilter);
   const url = p.toString() ? "?" + p.toString() : location.pathname;
   // push solo en la navegación que el usuario pide (carpeta, pestaña o
   // filtro): el botón Atrás/Adelante sale entonces de la historia de esta
@@ -2269,9 +2271,17 @@ function renderTests(list) {
   const pendientes = (state.testStarting || []).map((p, i) => ({
     ...p, id: `pend${i}`, pending: true, status: "preparing", progress: 0,
   }));
+  if (state.testFilter) {       // al pulsar un filtro, al momento con lo cargado
+    const ids = new Set(filteredTests().map((t) => t.id));
+    list = list.filter((t) => ids.has(t.id));
+  }
   const todo = [...pendientes, ...list];
   const empty = $("#testsempty");
-  if (empty) empty.hidden = todo.length > 0;
+  if (empty) {
+    empty.hidden = todo.length > 0;
+    empty.textContent = state.testFilter
+      ? L("No hay pruebas con este filtro.", "No tests match this filter.") : t("tests.empty");
+  }
   // Quita primero lo que sobra o ha cambiado de firma. Así, al insertar una
   // tarjeta nueva arriba, las demás no se tienen que mover: mover un <video>
   // en el DOM lo pausa y reinicia (se notaba al refrescar con otra prueba).
@@ -2327,7 +2337,7 @@ async function pollTests() {
   if (state.view !== "tests") return;
   let activo = false;
   try {
-    const r = await fetch("/api/tests");
+    const r = await fetch("/api/tests?" + new URLSearchParams({ filter: state.testFilter }));
     if (!r.ok) throw new Error(r.status);
     const d = await r.json();
     if (seq !== pollTests._seq) return;
@@ -2337,10 +2347,10 @@ async function pollTests() {
     const vivas = new Set(state.testsAll.map((t) => t.id));
     state.testSel.forEach((id) => { if (!vivas.has(id)) state.testSel.delete(id); });
     renderTests(state.tests);
+    renderTestChips();
     renderTestSelBar();
     $("#testsclear").hidden = !state.testsClear.clearable;
-    activo = state.tests.some((t) => t.status === "queued" || t.status === "running"
-      || (t.motion && (t.motion.status === "queued" || t.motion.status === "running")));
+    activo = state.testsAll.some((t) => t.active);     // aunque el filtro no las enseñe
   } catch (e) {
     // red caída o servidor reiniciándose: se reintenta sin perder la vista
   }
@@ -2349,16 +2359,63 @@ async function pollTests() {
   pollTests._t = setTimeout(pollTests, activo ? 1500 : 15000);
 }
 
+/* ---- filtros de Prueba, como los de la cola ---- */
+// `key` es el `group` que da el servidor: cada prueba está en uno solo
+const TEST_FILTERS = [
+  { key: "", dot: "#4f9cf9", es: "Todas", en: "All" },
+  { key: "running", dot: "#4f9cf9", es: "Convirtiendo", en: "Converting" },
+  { key: "queued", dot: "#8a94a6", es: "En cola", en: "Queued" },
+  { key: "ok", dot: "#3fb950", es: "Verificadas", en: "Verified" },
+  { key: "review", dot: "#d29922", es: "A revisar", en: "To check" },
+  { key: "error", dot: "#f85149", es: "Con error", en: "Failed" },
+  { key: "canceled", dot: "#6e7681", es: "Canceladas", en: "Canceled" },
+];
+const testFilterKey = (k) => (TEST_FILTERS.some((f) => f.key === k) ? k : "");
+// todas las del filtro puesto, estén cargadas en la lista o no
+const filteredTests = () => state.testsAll.filter((t) => !state.testFilter || t.group === state.testFilter);
+
+function renderTestChips() {
+  const el = $("#testchips");
+  el.hidden = !state.testsAll.length;
+  el.innerHTML = TEST_FILTERS.map((f) => {
+    const n = f.key ? state.testsAll.filter((t) => t.group === f.key).length : state.testsAll.length;
+    // los vacíos no estorban, salvo el que está puesto (para poder quitarlo)
+    if (f.key && !n && f.key !== state.testFilter) return "";
+    return `<div class="chip ${f.key ? "" : "chip-all"} ${f.key === state.testFilter ? "on" : ""}" data-tf="${f.key}">
+      <span class="dot" style="background:${f.dot}"></span>${L(f.es, f.en)} <b>${n}</b></div>`;
+  }).join("");
+}
+
+function setTestFilter(key) {
+  key = testFilterKey(key);
+  if (key === state.testFilter) return;
+  state.testFilter = key;
+  state.testSel.clear();        // lo marcado con otro filtro ya no se ve: no se arrastra
+  renderTests(state.tests);
+  renderTestChips();
+  renderTestSelBar();
+  pollTests();
+}
+
+$("#testchips").addEventListener("click", (e) => {
+  const c = e.target.closest(".chip");
+  if (!c) return;
+  // pulsar el que ya está puesto lo quita (como en la cola)
+  setTestFilter(c.dataset.tf === state.testFilter ? "" : c.dataset.tf);
+  syncUrl(true);
+});
+
 /* ---- selección múltiple en Prueba: como la de la cola ---- */
 const TEST_CAN = {
   full: (t) => t.status === "done" && !t.active,
   cancel: (t) => t.active,
   delete: (t) => !t.active,
 };
-const selectedTests = (can) => state.testsAll.filter((t) => state.testSel.has(t.id) && (!can || can(t)));
+// solo sobre las del filtro: si una marcada cambia de estado y deja de verse, no se toca
+const selectedTests = (can) => filteredTests().filter((t) => state.testSel.has(t.id) && (!can || can(t)));
 
 function renderTestSelBar() {
-  const total = state.testsAll.length, n = selectedTests().length;
+  const total = filteredTests().length, n = selectedTests().length;
   $("#testall").hidden = !total;
   const all = $("#testselectall");
   all.checked = total > 0 && n === total;
@@ -2438,7 +2495,7 @@ $("#tbulkclear").addEventListener("click", () => {
   renderTestSelBar();
 });
 $("#testselectall").addEventListener("change", (e) => {
-  state.testSel = new Set(e.target.checked ? state.testsAll.map((t) => t.id) : []);
+  state.testSel = new Set(e.target.checked ? filteredTests().map((t) => t.id) : []);
   renderTests(state.tests);
   renderTestSelBar();
 });
@@ -2483,6 +2540,8 @@ $("#testconv").addEventListener("click", async () => {
   // fragmentos y encola el trabajo (igual que la ventana del afinado).
   const presetName = ((state.presets || []).find((p) => p.full === state.preset) || {}).name
     || state.preset;
+  state.testFilter = "";          // que la nueva no quede escondida por un filtro
+  state.testSel.clear();
   state.testStarting = paths.map((path) => ({
     name: String(path).split("/").pop(),
     path,
@@ -6669,6 +6728,7 @@ function pendingFromParams(p) {
   state.pendingWorker = pen0.worker;
   state.hideConvertedPending = pen0.hideConvertedPending;
   if (p.get("jf")) state.jobFilter = p.get("jf");
+  state.testFilter = testFilterKey(p.get("tf"));
   const buscador0 = $("#search");
   if (buscador0 && state.q) buscador0.value = state.q;
   _libFilterSeen = libFilterKey();
@@ -6728,6 +6788,8 @@ window.addEventListener("popstate", () => {
     state.jobLimit = JOB_PAGE;
     if (view === "queue") pollJobs();
   }
+  if (view === "tests" && state.view === "tests") setTestFilter(p.get("tf"));
+  else if (view === "tests") { state.testFilter = testFilterKey(p.get("tf")); state.testSel.clear(); }
   // Pendientes recarga si cambia la carpeta o cualquiera de sus filtros
   if (libChanged || (view === "pending" && penChanged)) {
     if (view === "lib") load();

@@ -6202,15 +6202,21 @@ _TEST_FIELDS = ("id, path, rel, name, preset, preset_full, status, progress, fps
                 " cancel_requested, parent_test")
 
 
-def list_tests(limit=50):
-    """Pruebas de conversión para la pestaña Prueba (lo más nuevo arriba)."""
+def list_tests(limit=50, ids=None):
+    """Pruebas de conversión para la pestaña Prueba (lo más nuevo arriba).
+    Con `ids`, solo esas (las de un filtro)."""
+    limit = max(1, min(int(limit), 200))
+    solo = ""
+    if ids is not None:
+        ids = sorted((int(i) for i in ids), reverse=True)[:limit]
+        solo = f" AND id IN ({','.join('?' * len(ids))})"
     conn = db.connect()
     out = []
     try:
         rows = conn.execute(
             f"SELECT {_TEST_FIELDS} FROM jobs WHERE kind = 'test'"
-            " AND COALESCE(tune_id, 0) = 0 AND COALESCE(parent_test, 0) = 0"
-            " ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 200)),)).fetchall()
+            f" AND COALESCE(tune_id, 0) = 0 AND COALESCE(parent_test, 0) = 0{solo}"
+            " ORDER BY id DESC LIMIT ?", (*(ids or ()), limit)).fetchall()
         for r in rows:
             d = dict(r)
             d["video"] = bool(output_file(d))
@@ -6273,14 +6279,29 @@ def list_tests(limit=50):
     return out
 
 
+# filtros de la pestaña Prueba: cada prueba está en uno y solo en uno
+TEST_GROUPS = ("running", "queued", "ok", "review", "error", "canceled")
+
+
+def _test_group(status, verify_ok, active, encoding):
+    """Filtro que le toca a una prueba. Mientras le quede algo por convertir
+    (también la escena muy movida) cuenta como en marcha o en cola."""
+    if active:
+        return "running" if encoding else "queued"
+    if status == "done":
+        return "ok" if verify_ok == 1 else "review"
+    return "canceled" if status == "canceled" else "error"
+
+
 def test_briefs():
     """Todas las pruebas de la pestaña Prueba, resumidas y sin el límite de la
-    lista: {id, status, active, encoding}. `active` cuenta también la de la
-    escena muy movida; `encoding`, que alguna de las dos está convirtiendo ya."""
+    lista: {id, status, active, encoding, group}. `active` cuenta también la de
+    la escena muy movida; `encoding`, que alguna de las dos está convirtiendo
+    ya; `group`, su filtro (TEST_GROUPS)."""
     conn = db.connect()
     try:
         rows = conn.execute(
-            "SELECT t.id, t.status,"
+            "SELECT t.id, t.status, t.verify_ok,"
             " MAX(CASE WHEN h.status IN ('queued','running') THEN 1 ELSE 0 END) AS hija,"
             " MAX(CASE WHEN h.status = 'running' THEN 1 ELSE 0 END) AS hija_run"
             " FROM jobs t LEFT JOIN jobs h ON h.parent_test = t.id AND h.kind = 'test'"
@@ -6289,9 +6310,14 @@ def test_briefs():
             " GROUP BY t.id ORDER BY t.id DESC").fetchall()
     finally:
         conn.close()
-    return [{"id": r["id"], "status": r["status"],
-             "active": r["status"] in ("queued", "running") or bool(r["hija"]),
-             "encoding": r["status"] == "running" or bool(r["hija_run"])} for r in rows]
+    out = []
+    for r in rows:
+        activa = r["status"] in ("queued", "running") or bool(r["hija"])
+        convirtiendo = r["status"] == "running" or bool(r["hija_run"])
+        out.append({"id": r["id"], "status": r["status"], "active": activa,
+                    "encoding": convirtiendo,
+                    "group": _test_group(r["status"], r["verify_ok"], activa, convirtiendo)})
+    return out
 
 
 def tests_counts(briefs=None):

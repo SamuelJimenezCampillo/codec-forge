@@ -153,6 +153,7 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
     </div>
     <button class="btn ghost" id="testsclear" hidden data-i18n="tests.clear">Borrar todas las pruebas</button>
   </div>
+  <section class="chips" id="testchips" hidden></section>
   <div class="queuebars" id="testbars" hidden>
     <div class="jobselbar" id="testselbar">
       <span id="testselcount">0 seleccionadas</span>
@@ -166,7 +167,7 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
   </div>
   <div class="joball" id="testall" hidden>
     <label class="jpickall" data-i18n-title="tests.selectall.title"
-           title="Marcar o desmarcar todas las pruebas">
+           title="Marcar o desmarcar todas las pruebas de la lista">
       <input type="checkbox" id="testselectall"> <span data-i18n="queue.selectall">Seleccionar todo</span>
     </label>
   </div>

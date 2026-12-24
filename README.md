@@ -721,9 +721,13 @@ con un reproductor para verlo y escucharlo.
 - **Convertir completamente** encola la conversión del fichero entero con el
   mismo perfil y máquina, y borra la prueba.
 - **Borrar prueba** elimina el vídeo de prueba y el trozo temporal.
+- **Filtros**: convirtiendo, en cola, verificadas, a revisar, con error y
+  canceladas, cada uno con cuántas hay.
 - **Varias a la vez**: marca las casillas (o *Seleccionar todo*, que alcanza a
-  todas aunque no estén cargadas en la lista) y la barra ofrece cancelar, borrar
-  o convertir completamente las seleccionadas. Cada botón dice a cuántas afecta.
+  todas las del filtro aunque no estén cargadas en la lista) y la barra ofrece
+  cancelar, borrar o convertir completamente las seleccionadas. Por ejemplo,
+  filtrar por *Canceladas* y borrarlas, o por *Verificadas* y convertirlas
+  enteras. Cada botón dice a cuántas afecta.
 - El trozo se guarda en `Convertidos/pruebas/.fuente-…` mientras dura la prueba
   y se borra al terminar (o al medir el SSIM, si la prueba corrió en un agente).
 - La verificación enseña las pistas de audio y subtítulos que conserva el
