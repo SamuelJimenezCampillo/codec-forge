@@ -24,7 +24,8 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
     </div>
   </div>
   <nav class="tabs">
-    <button class="tab on" id="tab-lib" data-i18n="tab.library">Biblioteca</button>
+    <button class="tab on" id="tab-home" data-i18n="tab.home">Inicio</button>
+    <button class="tab" id="tab-lib" data-i18n="tab.library">Biblioteca</button>
     <button class="tab" id="tab-pending" data-i18n="tab.pending">Pendientes</button>
     <button class="tab" id="tab-queue" data-i18n="tab.queue">Cola <span class="pill" id="queuecount">0</span></button>
     <button class="tab" id="tab-tests" data-i18n="tab.tests">Prueba</button>
@@ -43,7 +44,25 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
   <span id="scanbar-text"></span>
 </div>
 
-<section id="view-lib">
+<section id="view-home">
+  <div class="queuehead">
+    <div>
+      <h2 data-i18n="home.title">Lo que llevas conseguido</h2>
+      <p class="dim" data-i18n="home.subtitle">Solo cuentan las conversiones terminadas con su fichero de salida: son cifras medidas, no estimaciones.</p>
+    </div>
+  </div>
+  <div class="homegrid" id="homegrid"></div>
+  <div class="homesection">
+    <h3 data-i18n="home.machines">Máquinas</h3>
+    <div class="homemachines" id="homemachines"></div>
+  </div>
+  <div class="homesection">
+    <h3 data-i18n="home.now">Ahora mismo</h3>
+    <div class="homenow" id="homenow"></div>
+  </div>
+</section>
+
+<section id="view-lib" hidden>
   <section class="chips" id="chips"></section>
   <main>
     <div class="folders" id="folders"></div>

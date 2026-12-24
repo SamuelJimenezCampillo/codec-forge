@@ -61,7 +61,10 @@ window.fetch = async (url, opts) => {
 const I18N = {
   es: {
     "title": "Codec Forge · Biblioteca",
-    "tab.library": "Biblioteca", "tab.pending": "Pendientes", "tab.queue": "Cola", "tab.tests": "Prueba", "tab.settings": "Ajustes",
+    "tab.home": "Inicio", "tab.library": "Biblioteca", "tab.pending": "Pendientes", "tab.queue": "Cola", "tab.tests": "Prueba", "tab.settings": "Ajustes",
+    "home.title": "Lo que llevas conseguido",
+    "home.subtitle": "Solo cuentan las conversiones terminadas con su fichero de salida: son cifras medidas, no estimaciones.",
+    "home.machines": "Máquinas", "home.now": "Ahora mismo",
     "search": "Buscar por nombre…",
     "recursive": "Ficheros de subcarpetas",
     "recursive.title": "Muestra también los ficheros que hay dentro de las subcarpetas, no solo los de esta carpeta. Las carpetas siguen ahí para entrar.",
@@ -104,7 +107,10 @@ const I18N = {
   },
   en: {
     "title": "Codec Forge · Library",
-    "tab.library": "Library", "tab.pending": "Pending", "tab.queue": "Queue", "tab.tests": "Test", "tab.settings": "Settings",
+    "tab.home": "Home", "tab.library": "Library", "tab.pending": "Pending", "tab.queue": "Queue", "tab.tests": "Test", "tab.settings": "Settings",
+    "home.title": "What you’ve achieved",
+    "home.subtitle": "Only finished conversions with an output file count: these are measured figures, not estimates.",
+    "home.machines": "Machines", "home.now": "Right now",
     "search": "Search by name…",
     "recursive": "Files in subfolders",
     "recursive.title": "Also lists the files inside subfolders, not just this folder’s. The folders are still there to go into.",
@@ -3893,7 +3899,7 @@ async function watchSsim(id) {
 
 /* ---------------- vistas ---------------- */
 // orden de las pestañas: la vista nueva entra desde el lado hacia el que se va
-const VIEW_ORDER = ["lib", "pending", "queue", "tests", "presets", "settings"];
+const VIEW_ORDER = ["home", "lib", "pending", "queue", "tests", "presets", "settings"];
 
 function animateView(prev, v) {
   if (!prev || prev === v) return;
@@ -3933,9 +3939,10 @@ function moveTabIndicator(instant) {
 }
 
 function setView(v, push = false) {
-  if (!["lib", "pending", "queue", "tests", "presets", "settings"].includes(v)) v = "lib";
+  if (!["home", "lib", "pending", "queue", "tests", "presets", "settings"].includes(v)) v = "lib";
   const prevView = state.view;
   state.view = v;
+  $("#view-home").hidden = v !== "home";
   $("#view-lib").hidden = v !== "lib";
   $("#view-queue").hidden = v !== "queue";
   $("#view-pending").hidden = v !== "pending";
@@ -3943,6 +3950,7 @@ function setView(v, push = false) {
   $("#view-settings").hidden = v !== "settings";
   $("#view-presets").hidden = v !== "presets";
   $("#presetsbtn").classList.toggle("on", v === "presets");
+  $("#tab-home").classList.toggle("on", v === "home");
   $("#tab-lib").classList.toggle("on", v === "lib");
   $("#tab-queue").classList.toggle("on", v === "queue");
   $("#tab-pending").classList.toggle("on", v === "pending");
@@ -3952,6 +3960,11 @@ function setView(v, push = false) {
   animateView(prevView, v);
   $("#search").style.display = v === "lib" ? "" : "none";
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
+  if (v === "home") {
+    const crumbs = $("#crumbs");
+    if (crumbs) crumbs.innerHTML = `<span class="cur">${esc(L("Inicio", "Home"))}</span>`;
+    loadHome();
+  }
   if (v === "lib") load();
   if (v === "queue") pollJobs();
   if (v === "tests") pollTests();
@@ -3964,7 +3977,7 @@ function setView(v, push = false) {
 }
 /* clic en una pestaña: entra en el historial del navegador, para que
    Atrás/Adelante vuelvan a estas vistas dentro de la SPA */
-["lib", "queue", "tests", "pending", "settings"].forEach((v) => {
+["home", "lib", "queue", "tests", "pending", "settings"].forEach((v) => {
   const el = $("#tab-" + v);
   if (el) el.addEventListener("click", () => setView(v, true));
 });
@@ -6547,14 +6560,14 @@ function pendingFromParams(p) {
   applyTheme(state.settings.theme);
   applyI18n();
   moveTabIndicator(true);
+  // la vista desde el principio (si no, se ve un parpadeo de la Biblioteca)
+  const v0 = ["home", "queue", "tests", "pending", "presets", "settings"].includes(p.get("v")) ? p.get("v") : "home";
+  setView(v0);
   await loadPresets();
   await loadWorkers();
-  await load();
   renderSelbar();
   pollScan();
   pollJobs();
-  const v0 = ["queue", "tests", "pending", "presets", "settings"].includes(p.get("v")) ? p.get("v") : "";
-  if (v0) setView(v0);
 })();
 
 /* Atrás/Adelante del navegador: reconstruir vista y carpeta desde la URL
@@ -6562,7 +6575,7 @@ function pendingFromParams(p) {
    usuario navega (carpeta o pestaña); los refrescos usan replaceState. */
 window.addEventListener("popstate", () => {
   const p = new URLSearchParams(location.search);
-  const view = ["pending", "queue", "tests", "presets", "settings"].includes(p.get("v"))
+  const view = ["home", "pending", "queue", "tests", "presets", "settings"].includes(p.get("v"))
     ? p.get("v") : "lib";
   const lib = libFromParams(p);
   const pen = pendingFromParams(p);
@@ -6744,3 +6757,132 @@ document.addEventListener("click", async (e) => {
   toast(r.ok ? L(`Prueba cancelada (${(d.canceled || []).length})`, `Test cancelled (${(d.canceled || []).length})`)
              : L("No se pudo cancelar la prueba", "Could not cancel the test"), r.ok ? "ok" : "bad");
 });
+
+/* ---------------- Inicio: lo que llevas conseguido ---------------- */
+function numES(x) {
+  return String(x).replace(".", ",");
+}
+
+function horaLocal(ts) {
+  return new Date(ts * 1000).toLocaleTimeString(state.lang === "en" ? "en-GB" : "es-ES",
+    { hour: "2-digit", minute: "2-digit" });
+}
+
+function cuandoAcaba(ts) {
+  const d = new Date(ts * 1000);
+  const hoy = new Date();
+  const mm = d.toDateString() === hoy.toDateString() ? ""
+    : (d.getDate() === hoy.getDate() + 1 ? L("mañana", "tomorrow") + " " : d.toLocaleDateString(state.lang === "en" ? "en-GB" : "es-ES", { weekday: "short" }) + " ");
+  return mm ? `${mm}${horaLocal(ts)}` : `${L("las", "at")} ${horaLocal(ts)}`;
+}
+
+async function loadHome() {
+  let d;
+  try {
+    const [r, rw] = await Promise.all([fetch("/api/summary"), fetch("/api/workers")]);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    d = await r.json();
+    if (rw.ok) d._reg = ((await rw.json()) || {}).workers || [];
+  } catch (e) {
+    $("#homegrid").innerHTML = `<div class="statcard"><div class="statsub">${esc(L("No se pudo cargar el resumen: ", "Could not load the summary: ") + e.message)}</div></div>`;
+    return;
+  }
+  renderHome(d);
+  clearTimeout(loadHome._t);
+  if (state.view === "home") loadHome._t = setTimeout(loadHome, 10000);
+}
+
+function renderHome(d) {
+  const t = d.totals || {};
+  const q = d.queue || {};
+  const pct = t.reduction_pct;
+  const tarjetas = [];
+
+  tarjetas.push(`<div class="statcard accent">
+    <div class="statlabel">${esc(L("Espacio liberado", "Space freed"))}</div>
+    <div class="statvalue">${t.jobs ? fmtSize(t.saved_bytes || 0) : "—"}</div>
+    <div class="statsub">${t.jobs
+      ? esc(L(`de ${fmtSize(t.in_bytes)} a ${fmtSize(t.out_bytes)}`, `from ${fmtSize(t.in_bytes)} to ${fmtSize(t.out_bytes)}`))
+        + (pct != null ? ` · <b>${numES(pct)} %</b> ${esc(L("menos", "less"))}` : "")
+      : esc(L("Aún no hay conversiones terminadas.", "No finished conversions yet."))}</div>
+  </div>`);
+
+  tarjetas.push(`<div class="statcard">
+    <div class="statlabel">${esc(L("Conversiones terminadas", "Finished conversions"))}</div>
+    <div class="statvalue">${t.jobs || 0}</div>
+    <div class="statsub">${t.ssim_n
+      ? esc(L(`SSIM medio ${numES(t.ssim_avg)} (${t.ssim_n} medidas)`, `Average SSIM ${numES(t.ssim_avg)} (${t.ssim_n} measured)`))
+      : esc(L("Sin medidas de calidad todavía", "No quality measurements yet"))}</div>
+  </div>`);
+
+  tarjetas.push(`<div class="statcard">
+    <div class="statlabel">${esc(L("Tiempo de conversión", "Conversion time"))}</div>
+    <div class="statvalue">${t.seconds ? esc(fmtDur(t.seconds)) : "—"}</div>
+    <div class="statsub">${t.cost != null
+      ? esc(L(`≈ ${fmtEur(t.cost)} de electricidad`, `≈ ${fmtEur(t.cost)} of electricity`))
+      : esc(L("Pon el precio del kWh y los vatios en Ajustes para ver el coste", "Set the kWh price and watts in Settings to see the cost"))}</div>
+  </div>`);
+
+  const hayCola = !!(q.running || q.queued);
+  let restante = "—";
+  let subCola = esc(L("La cola está vacía", "The queue is empty"));
+  if (hayCola) {
+    const partes = [];
+    if (q.running) partes.push(L(`${q.running} convirtiendo`, `${q.running} running`));
+    if (q.queued) partes.push(L(`${q.queued} en cola`, `${q.queued} queued`));
+    subCola = esc(partes.join(" · "));
+    if (q.eta_seconds != null) {
+      restante = esc(fmtDur(q.eta_seconds));
+      subCola += " · " + esc(L("termina ", "ends ") + cuandoAcaba(q.finish_at));
+      if (q.sin_estimar) subCola += " · " + esc(L(`${q.sin_estimar} sin estimar`, `${q.sin_estimar} not estimated`));
+    } else if (q.sin_estimar) {
+      subCola += " · " + esc(L(`${q.sin_estimar} sin estimar`, `${q.sin_estimar} not estimated`));
+    }
+  }
+  tarjetas.push(`<div class="statcard">
+    <div class="statlabel">${esc(L("Queda en la cola", "Left in the queue"))}</div>
+    <div class="statvalue">${restante}</div>
+    <div class="statsub">${subCola}</div>
+  </div>`);
+
+  $("#homegrid").innerHTML = tarjetas.join("");
+
+  // el registro de máquinas de verdad (con su conexión), cruzado con la cola
+  const porNombre = {};
+  (d.workers || []).forEach((m) => { porNombre[m.worker] = m; });
+  const reg = d._reg || [];
+  const maquinas = reg.length
+    ? reg.map((w) => Object.assign({ remaining: 0, running: 0, queued: 0, sin_estimar: 0 },
+        porNombre[w.name] || {}, { worker: w.name, label: w.label, online: w.online, slots: w.slots }))
+    : (d.workers || []);
+  $("#homemachines").innerHTML = maquinas.map((m) => {
+    const nombre = m.label && m.label !== m.worker ? `${m.label} (${m.worker})`
+      : (m.worker === "local" ? L("este servidor", "this server") : m.worker);
+    const estado = m.online === false ? L("sin conexión", "offline")
+      : (m.running ? L("convirtiendo", "converting")
+        : (m.queued ? L("en espera", "waiting") : L("parada", "idle")));
+    const cls = m.online === false ? "hot" : (m.running ? "ok" : (m.queued ? "mid" : ""));
+    const extra = [];
+    if (m.running) extra.push(L(`${m.running} en marcha`, `${m.running} running`));
+    if (m.queued) extra.push(L(`${m.queued} en cola`, `${m.queued} queued`));
+    if (m.remaining) extra.push(L(`quedan ${fmtDur(m.remaining)}`, `${fmtDur(m.remaining)} left`));
+    return `<div class="machinerow">
+      <span class="mname">${esc(nombre)}</span>
+      <span class="tag ${cls}">${esc(estado)}</span>
+      <span class="dim small">${esc(L(`${m.slots} a la vez`, `${m.slots} at a time`))}${extra.length ? " · " + esc(extra.join(" · ")) : ""}</span>
+    </div>`;
+  }).join("") || `<div class="dim small">${esc(L("Sin máquinas configuradas.", "No machines configured."))}</div>`;
+
+  const enCurso = d.running || [];
+  $("#homenow").innerHTML = enCurso.length ? enCurso.map((j) => `
+    <div class="nowrow">
+      <div class="nowhead">
+        <span class="nowname">${esc(j.name || "")}</span>
+        <span class="dim small">${esc(j.worker === "local" ? L("este servidor", "this server") : j.worker)}</span>
+        <span class="nowpct">${numES(j.progress)} %</span>
+      </div>
+      <div class="bar"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, j.progress))}%"></div></div>
+      <div class="dim small">${esc(L("lleva ", "running for ") + fmtDur(j.elapsed || 0) + (j.eta ? L(" · le quedan ", " · ") + fmtDur(j.eta) : ""))}</div>
+    </div>`).join("")
+    : `<div class="dim small">${esc(q.queued ? L(`Nada convirtiendo ahora; ${q.queued} en cola.`, `Nothing converting now; ${q.queued} queued.`) : L("Nada convirtiendo ahora.", "Nothing converting now."))}</div>`;
+}

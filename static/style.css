@@ -343,6 +343,7 @@ tbody tr.sel{background:color-mix(in srgb,var(--accent) 12%,transparent)}
 .wdot.ok{background:var(--h265)}
 .tag.hot{color:var(--h264);background:color-mix(in srgb,var(--h264) 14%,transparent);border:1px solid color-mix(in srgb,var(--h264) 40%,transparent)}
 .tag.mid{color:#a855f7;background:color-mix(in srgb,#a855f7 14%,transparent);border:1px solid color-mix(in srgb,#a855f7 40%,transparent)}
+.tag.bad{color:var(--other);background:color-mix(in srgb,var(--other) 14%,transparent);border:1px solid color-mix(in srgb,var(--other) 40%,transparent)}
 .tag.ok{color:var(--h265);background:color-mix(in srgb,var(--h265) 14%,transparent);border:1px solid color-mix(in srgb,var(--h265) 40%,transparent)}
 
 @media (max-width:820px){
@@ -1093,3 +1094,22 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 /* los selectores segmentados miden lo que sus botones, no toda la fila */
 .wrow > .seg,.wrow > div > .seg{justify-self:start;width:max-content;max-width:100%}
 .wtunehelp{display:block;margin-top:2px}
+
+/* ---------- Inicio: lo que llevas conseguido ---------- */
+.homegrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;padding:8px 18px 4px;max-width:1100px}
+.statcard{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.statcard.accent{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+.statlabel{font-size:12px;color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
+.statvalue{font-size:26px;font-weight:700;letter-spacing:-.02em;line-height:1.15;font-variant-numeric:tabular-nums}
+.statcard.accent .statvalue{color:var(--accent)}
+.statsub{font-size:12px;color:var(--dim);line-height:1.45}
+.homesection{padding:16px 18px 0;max-width:1100px}
+.homesection:last-child{padding-bottom:80px}
+.homesection h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;margin:0 0 8px}
+.homemachines,.homenow{display:flex;flex-direction:column;gap:8px}
+.machinerow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 12px}
+.mname{font-weight:600;font-size:13px}
+.nowrow{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:10px 14px;display:flex;flex-direction:column;gap:6px}
+.nowhead{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.nowname{font-weight:600;font-size:13px;overflow-wrap:anywhere}
+.nowpct{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600}

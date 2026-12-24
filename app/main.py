@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, bot, db, jobs, scanner, settings, wizard
+from . import auth, bot, db, insights, jobs, scanner, settings, wizard
 from . import version
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
@@ -806,6 +806,12 @@ def job_list(filter: str = "", limit: int = 200, logs: str = ""):
     abiertos = {int(x) for x in logs.split(",") if x.strip().isdigit()}
     return {"jobs": jobs.list_jobs(limit, filter, logs=abiertos), "system": jobs.status(),
             "counts": counts, "total": counts[filter], "filter": filter, "limit": limit}
+
+
+@app.get("/api/summary")
+def api_summary():
+    """Lo ya conseguido (para la pestaña Inicio) y cómo va la cola."""
+    return insights.summary()
 
 
 @app.post("/api/jobs")
