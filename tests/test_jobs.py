@@ -1249,6 +1249,25 @@ class TestEmby(Base):
             st = jobs._evaluate_jellyfin()
         self.assertEqual((st["busy"], st["method"]), (False, "proc"))
 
+    def test_pregunta_a_los_tres_a_la_vez(self):
+        import threading
+        # cada consulta espera a las otras dos: en serie, la barrera caducaría
+        juntas = threading.Barrier(3, timeout=5)
+
+        def servidor(usuario, video):
+            def sesiones():
+                juntas.wait()
+                return [{"user": usuario, "device": "TV", "title": "X", "server": usuario,
+                         "video_transcode": video, "audio_transcode": False}]
+            return sesiones
+        with mock.patch.object(jobs, "jellyfin_sessions", servidor("Jellyfin", False)), \
+             mock.patch.object(jobs, "emby_sessions", servidor("Emby", False)), \
+             mock.patch.object(jobs, "plex_sessions", servidor("Plex", True)):
+            st = jobs._evaluate_jellyfin()
+        self.assertEqual([s["user"] for s in st["sessions"]], ["Jellyfin", "Emby", "Plex"])
+        self.assertEqual((st["busy"], st["method"]), (True, "api+emby+plex"))
+        self.assertIn("Plex: ", st["why"])
+
     def test_nombres_de_los_servidores_vigilados(self):
         emby = {"emby_url": "http://emby:8096", "emby_key": "k"}
         settings.update(emby)

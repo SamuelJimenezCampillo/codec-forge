@@ -18,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from . import db, scanner, settings as cfg
 
@@ -691,8 +692,15 @@ def _heavy_reason(sessions):
 
 
 def _evaluate_jellyfin():
-    """Una sola consulta: estado + sesiones activas de Jellyfin y, si están, de Emby y Plex."""
-    sessions = jellyfin_sessions()
+    """Una sola consulta: estado + sesiones activas de Jellyfin y, si están, de Emby y Plex.
+
+    Se les pregunta a la vez: uno apagado tarda segundos en dar error y no debe
+    retrasar a los demás.
+    """
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jf, emby, plex = [pool.submit(f) for f in (jellyfin_sessions, emby_sessions,
+                                                   plex_sessions)]
+    sessions = jf.result()
     if sessions is None:
         busy, why = jellyfin_transcoding()
         st = {"busy": busy, "why": why, "method": "proc", "sessions": None}
@@ -701,7 +709,7 @@ def _evaluate_jellyfin():
             s.setdefault("server", "Jellyfin")
         busy, why = _heavy_reason(sessions)
         st = {"busy": busy, "why": why, "method": "api", "sessions": sessions}
-    for nombre, otras in (("emby", emby_sessions()), ("plex", plex_sessions())):
+    for nombre, otras in (("emby", emby.result()), ("plex", plex.result())):
         if otras is None:
             continue
         o_busy, o_why = _heavy_reason(otras)
@@ -3517,8 +3525,6 @@ def preview_many(paths, preset_full, limit=PREVIEW_MAX, worker=None):
     """Previsualización de varios ficheros, en paralelo. Cada uno lleva `key`
     (ver preview_key) para agruparlos por resultado; si pasan de `limit`, el
     resto sale en `unchecked` y la web los pide en otra tanda."""
-    from concurrent.futures import ThreadPoolExecutor
-
     problema = encoder_problem(worker or LOCAL_WORKER, preset_full)
     if not _preset_audio_cfg(preset_full):
         raise ValueError(_T("perfil desconocido", "unknown profile"))
