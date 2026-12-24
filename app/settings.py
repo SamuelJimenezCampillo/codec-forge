@@ -36,15 +36,20 @@ DEFAULTS = {
     # papeleras…): nombres («Extras») o rutas de la biblioteca («Series/Viejas»)
     "scan_skip": os.environ.get("SCAN_SKIP", ""),
     "scan_on_start": os.environ.get("SCAN_ON_START", "1") == "1",
-    # torrents (qBittorrent o Transmission): cuánto lleva compartiéndose cada
-    # fichero. Las credenciales no salen al navegador (ver settings_get).
-    "torrent_client": "",               # "" | qbittorrent | transmission
-    "torrent_url": "",                  # p. ej. http://192.168.2.34:9092 (Transmission: .../transmission/rpc)
-    "torrent_user": "",
-    "torrent_pass": "",                 # secreto
-    # cómo ve la biblioteca el cliente de torrents (los torrents guardan
-    # /biblioteca/Pelis/… y aquí la biblioteca es /media/Pelis/…)
-    "torrent_path": "",
+    # torrents: cuánto lleva compartiéndose cada fichero. Se pueden conectar
+    # qBittorrent y/o Transmission a la vez (cada uno con su URL, credenciales
+    # y ruta). Vacío = ese cliente no se consulta. Las credenciales no salen
+    # al navegador (ver settings_get).
+    "qb_url": "",                       # p. ej. http://192.168.2.34:9092
+    "qb_user": "",
+    "qb_pass": "",                      # secreto
+    # cómo ve la biblioteca qBittorrent (sus torrents guardan /biblioteca/Pelis/…
+    # y aquí la biblioteca es /media/Pelis/…)
+    "qb_path": "",
+    "tr_url": "",                       # p. ej. http://192.168.2.34:9091 (o …/transmission/rpc)
+    "tr_user": "",
+    "tr_pass": "",                      # secreto
+    "tr_path": "",
     # días mínimos compartiendo antes de convertir o sustituir (0 = sin aviso)
     "min_seed_days": 7,
     # vídeos con los que se mide una máquina (uno por línea: 720p, 1080p, 4K).
@@ -135,7 +140,6 @@ _ALLOWED = {
     "audio_fallback": {"all", "first", "none"},
     "sub_mode": {"", "all", "first", "none"},
     "jellyfin_action": {"suspend", "requeue"},
-    "torrent_client": {"", "qbittorrent", "transmission"},
     "theme": {"auto", "dark", "light", "oled", "bosque", "oceano", "ciruela", "ambar",
               "contraste", "papel", "menta"},
 }
@@ -338,11 +342,20 @@ def get_all():
     finally:
         conn.close()
     data = dict(DEFAULTS)
+    previo = {}
     if raw:
         try:
-            data.update(_clean(json.loads(raw)))
+            previo = json.loads(raw)
+            data.update(_clean(previo))
         except json.JSONDecodeError:
-            pass
+            previo = {}
+    # ajustes antiguos de un solo cliente: se pasan a la sección de qBittorrent
+    if (previo.get("torrent_client") == "qbittorrent" and previo.get("torrent_url")
+            and not data.get("qb_url")):
+        data.update(_clean({
+            "qb_url": previo.get("torrent_url"), "qb_user": previo.get("torrent_user"),
+            "qb_pass": previo.get("torrent_pass"), "qb_path": previo.get("torrent_path"),
+        }))
     if data.get("auto_replace") and not data.get("ssim_auto"):
         data["auto_replace"] = False
     return data

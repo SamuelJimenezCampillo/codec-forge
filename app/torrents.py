@@ -26,6 +26,8 @@ TTL_ERR = 15
 
 _lock = threading.Lock()
 _cache = {"at": 0.0, "sig": None, "ttl": 0, "data": None}
+CLIENTS = (("qbittorrent", "qb"), ("transmission", "tr"))
+NAMES = {"qbittorrent": "qBittorrent", "transmission": "Transmission"}
 
 
 def config():
@@ -34,30 +36,36 @@ def config():
         min_days = int(s.get("min_seed_days") or 0)
     except (TypeError, ValueError):
         min_days = 7
-    return {
-        "client": (s.get("torrent_client") or "").strip().lower(),
-        "url": (s.get("torrent_url") or "").strip(),
-        "user": (s.get("torrent_user") or "").strip(),
-        "password": s.get("torrent_pass") or "",
-        "path": (s.get("torrent_path") or "").strip().rstrip("/"),
-        "min_days": max(0, min_days),
-    }
+    clients = []
+    for cid, pre in CLIENTS:
+        url = (s.get(pre + "_url") or "").strip()
+        if not url:
+            continue
+        clients.append({
+            "id": cid,
+            "url": url,
+            "user": (s.get(pre + "_user") or "").strip(),
+            "password": s.get(pre + "_pass") or "",
+            "path": (s.get(pre + "_path") or "").strip().rstrip("/"),
+        })
+    return {"clients": clients, "min_days": max(0, min_days)}
 
 
 def _sig(cfg):
-    return (cfg["client"], cfg["url"], cfg["user"], cfg["password"], cfg["path"])
+    return (tuple((c["id"], c["url"], c["user"], c["password"], c["path"])
+                  for c in cfg["clients"]), cfg["min_days"])
 
 
-def _data(cfg, ok=False, error=None, entries=None, torrents=0):
+def _data(cfg, ok=False, error=None, entries=None, torrents=0, clients=None):
     return {
-        "configured": bool(cfg["client"]),
-        "client": cfg["client"],
+        "configured": bool(cfg["clients"]),
         "ok": ok,
         "error": error,
         "min_days": cfg["min_days"],
         "at": time.time(),
         "entries": entries or [],
         "torrents": torrents,
+        "clients": clients or [],
     }
 
 
@@ -72,7 +80,7 @@ def snapshot(force=False):
     La primera vez (o si cambian los ajustes) sí se espera, porque no hay foto.
     """
     cfg = config()
-    if not cfg["client"]:
+    if not cfg["clients"]:
         return _data(cfg)
     sig, now = _sig(cfg), time.time()
     c = _cache
@@ -94,17 +102,21 @@ def _refresh(cfg, sig):
         if c["data"] is not None and c["sig"] == sig and (time.time() - c["at"]) < 1:
             return c["data"]
         now = time.time()
-        try:
-            raw = _qbittorrent(cfg) if cfg["client"] == "qbittorrent" else _transmission(cfg)
-        except Exception as e:  # el cliente caído no debe romper la biblioteca
-            code = getattr(e, "code", None)
-            reason = f"HTTP {code}" if code else (getattr(e, "reason", None) or str(e) or e.__class__.__name__)
-            data = _data(cfg, error=str(reason))
-            ttl = TTL_ERR
-        else:
-            entries = []
+        entries, states, fails, total = [], [], [], 0
+        for cl in cfg["clients"]:
+            try:
+                raw = _qbittorrent(cl) if cl["id"] == "qbittorrent" else _transmission(cl)
+            except Exception as e:  # un cliente caído no debe romper la biblioteca
+                code = getattr(e, "code", None)
+                reason = (f"HTTP {code}" if code
+                          else (getattr(e, "reason", None) or str(e) or e.__class__.__name__))
+                fails.append(f"{NAMES.get(cl['id'], cl['id'])}: {reason}")
+                states.append({"id": cl["id"], "ok": False, "error": str(reason),
+                               "torrents": 0, "entries": 0})
+                continue
+            n = 0
             for it in raw:
-                lib = _to_library(it["path"], cfg["path"])
+                lib = _to_library(it["path"], cl["path"])
                 if not lib:
                     continue
                 isdir = it.get("dir")
@@ -113,8 +125,14 @@ def _refresh(cfg, sig):
                 entries.append({"path": lib, "seconds": int(it.get("seconds") or 0),
                                 "name": it.get("name") or "", "hash": it.get("hash") or "",
                                 "dir": bool(isdir)})
-            data = _data(cfg, ok=True, entries=entries, torrents=len(raw))
-            ttl = TTL_OK
+                n += 1
+            total += len(raw)
+            states.append({"id": cl["id"], "ok": True, "error": None,
+                           "torrents": len(raw), "entries": n})
+        ok = any(st["ok"] for st in states)
+        data = _data(cfg, ok=ok, error="; ".join(fails) or None, entries=entries,
+                     torrents=total, clients=states)
+        ttl = TTL_OK if ok else TTL_ERR
         _cache.update({"at": now, "sig": sig, "ttl": ttl, "data": data})
         return data
 
@@ -294,7 +312,7 @@ def status():
     data = snapshot(force=True)
     return {"configured": data["configured"], "ok": data["ok"], "error": data["error"],
             "min_days": data["min_days"], "torrents": data["torrents"],
-            "entries": len(data["entries"])}
+            "entries": len(data["entries"]), "clients": data.get("clients", [])}
 
 
 def check(paths):

@@ -65,18 +65,19 @@ class TestCruce(unittest.TestCase):
         self.assertEqual(torrents.below_min(items, 0), [])
 
     def test_borrar_cache_al_cambiar_ajustes(self):
-        settings.update({"torrent_client": ""})
+        settings.update({"qb_url": "", "tr_url": ""})
         self.assertFalse(torrents.snapshot(force=True)["configured"])
 
 
 class TestClientes(unittest.TestCase):
     def setUp(self):
-        settings.update({"torrent_client": "", "torrent_url": "", "torrent_user": "",
-                         "torrent_pass": "", "torrent_path": "", "min_seed_days": 7})
+        settings.update({"qb_url": "", "qb_user": "", "qb_pass": "", "qb_path": "",
+                         "tr_url": "", "tr_user": "", "tr_pass": "", "tr_path": "",
+                         "min_seed_days": 7})
 
     def tearDown(self):
-        settings.update({"torrent_client": "", "torrent_url": "", "torrent_user": "",
-                         "torrent_pass": "", "torrent_path": ""})
+        settings.update({"qb_url": "", "qb_user": "", "qb_pass": "", "qb_path": "",
+                         "tr_url": "", "tr_user": "", "tr_pass": "", "tr_path": ""})
 
     def test_qbittorrent(self):
         vistos = {"login": None, "info": 0}
@@ -108,8 +109,8 @@ class TestClientes(unittest.TestCase):
 
         url, stop = _serve(h)
         try:
-            settings.update({"torrent_client": "qbittorrent", "torrent_url": url,
-                             "torrent_user": "yo", "torrent_pass": "clave", "torrent_path": "/biblioteca"})
+            settings.update({"qb_url": url, "qb_user": "yo", "qb_pass": "clave",
+                             "qb_path": "/biblioteca"})
             d = torrents.snapshot(force=True)
             self.assertTrue(d["ok"], d["error"])
             self.assertEqual(vistos["login"], {"username": ["yo"], "password": ["clave"]})
@@ -147,8 +148,7 @@ class TestClientes(unittest.TestCase):
 
         url, stop = _serve(h)
         try:
-            settings.update({"torrent_client": "transmission", "torrent_url": url,
-                             "torrent_path": "/biblioteca"})
+            settings.update({"tr_url": url, "tr_path": "/biblioteca"})
             d = torrents.snapshot(force=True)
             self.assertTrue(d["ok"], d["error"])
             rutas = {e["path"]: e["seconds"] for e in d["entries"]}
@@ -158,33 +158,116 @@ class TestClientes(unittest.TestCase):
             stop()
 
     def test_error_del_cliente_no_rompe(self):
-        settings.update({"torrent_client": "qbittorrent", "torrent_url": "http://127.0.0.1:9"})
+        settings.update({"qb_url": "http://127.0.0.1:9"})
         d = torrents.snapshot(force=True)
         self.assertFalse(d["ok"])
         self.assertTrue(d["error"])
         self.assertEqual(d["entries"], [])
+
+    def test_los_dos_a_la_vez_toma_el_que_menos_lleva(self):
+        def h_qb(req, metodo):
+            body = json.dumps([
+                {"name": "Peli", "hash": "q1", "content_path": "/biblioteca/Pelis/Peli.mkv",
+                 "progress": 1, "seeding_time": 8 * 86400},
+            ]).encode()
+            req.send_response(200)
+            req.send_header("Content-Type", "application/json")
+            req.send_header("Content-Length", str(len(body)))
+            req.end_headers()
+            req.wfile.write(body)
+
+        def h_tr(req, metodo):
+            n = int(req.headers.get("Content-Length") or 0)
+            if n:
+                req.rfile.read(n)
+            if req.headers.get("X-Transmission-Session-Id") != "sid":
+                req.send_response(409)
+                req.send_header("X-Transmission-Session-Id", "sid")
+                req.end_headers()
+                return
+            body = json.dumps({"result": "success", "arguments": {"torrents": [
+                {"name": "Peli", "hashString": "t1", "downloadDir": "/biblioteca/Pelis",
+                 "percentDone": 1, "secondsSeeding": 2 * 86400,
+                 "files": [{"name": "Peli.mkv"}]},
+            ]}}).encode()
+            req.send_response(200)
+            req.send_header("Content-Type", "application/json")
+            req.send_header("Content-Length", str(len(body)))
+            req.end_headers()
+            req.wfile.write(body)
+
+        url_qb, stop_qb = _serve(h_qb)
+        url_tr, stop_tr = _serve(h_tr)
+        try:
+            os.makedirs(torrents.ROOT + "/Pelis", exist_ok=True)
+            settings.update({"qb_url": url_qb, "qb_path": "/biblioteca",
+                             "tr_url": url_tr, "tr_path": "/biblioteca"})
+            d = torrents.snapshot(force=True)
+            self.assertTrue(d["ok"], d["error"])
+            self.assertEqual(len(d["clients"]), 2)
+            self.assertTrue(all(c["ok"] for c in d["clients"]))
+            self.assertEqual(d["torrents"], 2)
+            # el mismo fichero en los dos: gana el tiempo menor (2 días)
+            r = torrents.annotate([R + "/Pelis/Peli.mkv"], d)
+            self.assertEqual(r[R + "/Pelis/Peli.mkv"]["seconds"], 2 * 86400)
+        finally:
+            stop_qb()
+            stop_tr()
+
+    def test_uno_caido_y_el_otro_vale(self):
+        def h_qb(req, metodo):
+            body = json.dumps([
+                {"name": "Peli", "hash": "q1", "content_path": "/biblioteca/Pelis/Peli.mkv",
+                 "progress": 1, "seeding_time": 30 * 86400},
+            ]).encode()
+            req.send_response(200)
+            req.send_header("Content-Type", "application/json")
+            req.send_header("Content-Length", str(len(body)))
+            req.end_headers()
+            req.wfile.write(body)
+
+        url_qb, stop_qb = _serve(h_qb)
+        try:
+            settings.update({"qb_url": url_qb, "qb_path": "/biblioteca",
+                             "tr_url": "http://127.0.0.1:9", "tr_path": "/biblioteca"})
+            d = torrents.snapshot(force=True)
+            self.assertTrue(d["ok"])
+            self.assertIn("Transmission", d["error"])
+            estados = {c["id"]: c for c in d["clients"]}
+            self.assertTrue(estados["qbittorrent"]["ok"])
+            self.assertFalse(estados["transmission"]["ok"])
+            # los datos del que sí responde siguen valiendo
+            self.assertEqual(len(d["entries"]), 1)
+        finally:
+            stop_qb()
 
 
 class TestApiTorrents(Base):
     def setUp(self):
         super().setUp()
         self.client = TestClient(main.app)
-        settings.update({"torrent_client": "", "torrent_url": "", "torrent_user": "",
-                         "torrent_pass": "", "torrent_path": "", "min_seed_days": 7})
+        settings.update({"qb_url": "", "qb_user": "", "qb_pass": "", "qb_path": "",
+                         "tr_url": "", "tr_user": "", "tr_pass": "", "tr_path": "",
+                         "min_seed_days": 7})
 
     def test_la_contrasena_no_sale_al_navegador(self):
         r = self.client.put("/api/settings", json={"values": {
-            "torrent_client": "qbittorrent", "torrent_url": "http://192.168.2.34:9092",
-            "torrent_path": "/biblioteca", "min_seed_days": 7, "torrent_pass": "SECRETA"}})
+            "qb_url": "http://192.168.2.34:9092", "qb_path": "/biblioteca",
+            "tr_url": "http://192.168.2.34:9091", "tr_path": "/biblioteca",
+            "min_seed_days": 7, "qb_pass": "SECRETA", "tr_pass": "OTRA"}})
         self.assertEqual(r.status_code, 200)
         d = self.client.get("/api/settings").json()
-        self.assertEqual(d["settings"]["torrent_pass"], "")
-        self.assertTrue(d["settings"]["torrent_pass_set"])
-        self.assertEqual(d["defaults"]["torrent_pass"], "")
+        self.assertEqual(d["settings"]["qb_pass"], "")
+        self.assertTrue(d["settings"]["qb_pass_set"])
+        self.assertEqual(d["settings"]["tr_pass"], "")
+        self.assertTrue(d["settings"]["tr_pass_set"])
+        self.assertEqual(d["defaults"]["qb_pass"], "")
+        self.assertEqual(d["defaults"]["tr_pass"], "")
         self.assertEqual(d["settings"]["min_seed_days"], 7)
         # guardar sin escribir la contraseña no la borra
         self.client.put("/api/settings", json={"values": {"min_seed_days": 10}})
-        self.assertEqual(settings.get("torrent_pass"), "SECRETA")
+        self.assertEqual(settings.get("qb_pass"), "SECRETA")
+        self.assertEqual(settings.get("tr_pass"), "OTRA")
         self.assertEqual(settings.get("min_seed_days"), 10)
 
     def test_status_sin_cliente(self):

@@ -91,7 +91,8 @@ const I18N = {
     "seed.days": "d", "seed.hours": "h", "seed.mins": "min",
     "seed.test": "Probar conexión",
     "seed.testing": "Probando…",
-    "seed.testok": "Conexión correcta: {n} torrent(s), {m} con ruta en la biblioteca",
+    "seed.testone": "{name}: {n} torrent(s), {m} con ruta en la biblioteca",
+    "seed.testerrone": "{name}: no se pudo conectar — {e}",
     "seed.testerr": "No se pudo conectar: {e}",
     "seed.testtip": "Prueba los ajustes guardados", "seed.tipnosave": "Guarda antes de probar",
     "seed.notconfigured": "Sin cliente de torrents configurado",
@@ -154,7 +155,8 @@ const I18N = {
     "seed.days": "d", "seed.hours": "h", "seed.mins": "min",
     "seed.test": "Test connection",
     "seed.testing": "Testing…",
-    "seed.testok": "Connection OK: {n} torrent(s), {m} with a path in the library",
+    "seed.testone": "{name}: {n} torrent(s), {m} with a path in the library",
+    "seed.testerrone": "{name}: could not connect — {e}",
     "seed.testerr": "Could not connect: {e}",
     "seed.testtip": "Tests the saved settings", "seed.tipnosave": "Save before testing",
     "seed.notconfigured": "No torrent client configured",
@@ -2292,8 +2294,14 @@ async function testSeed() {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
     if (!d.configured) { out.textContent = L("Sin cliente de torrents configurado", "No torrent client configured"); return; }
-    if (d.ok) out.textContent = t("seed.testok", { n: d.torrents || 0, m: d.entries || 0 });
-    else out.textContent = t("seed.testerr", { e: d.error || "?" });
+    const partes = (d.clients || []).map((c) => {
+      const nombre = c.id === "qbittorrent" ? "qBittorrent" : "Transmission";
+      return c.ok ? t("seed.testone", { name: nombre, n: c.torrents || 0, m: c.entries || 0 })
+        : t("seed.testerrone", { name: nombre, e: c.error || "?" });
+    });
+    out.textContent = partes.join(" · ") || (d.ok
+      ? t("seed.testone", { name: "torrents", n: d.torrents || 0, m: d.entries || 0 })
+      : t("seed.testerr", { e: d.error || "?" }));
   } catch (e) {
     out.textContent = t("seed.testerr", { e: e.message || String(e) });
   } finally {
@@ -5386,42 +5394,49 @@ function renderSettings() {
     </div>
     <div class="setgroup">
       <div class="settitle">${L("Torrents (tiempo compartido)", "Torrents (seeding time)")}</div>
-      <div class="dim small" style="margin-bottom:6px">${L("Conecta con qBittorrent o Transmission para ver en la biblioteca cuánto lleva compartiéndose cada fichero y avisar antes de convertirlo o sustituirlo si aún no llega al mínimo.", "Connect qBittorrent or Transmission to see in the library how long each file has been seeding, and warn before converting or replacing it if it hasn't reached the minimum yet.")}</div>
+      <div class="dim small" style="margin-bottom:6px">${L("Conecta qBittorrent, Transmission o los dos a la vez para ver en la biblioteca cuánto lleva compartiéndose cada fichero y avisar antes de convertirlo o sustituirlo si aún no llega al mínimo. Deja la URL en blanco para no usar ese cliente.", "Connect qBittorrent, Transmission or both at once to see in the library how long each file has been seeding, and warn before converting or replacing it if it hasn't reached the minimum yet. Leave a URL blank to skip that client.")}</div>
+      <div class="dim small" style="margin:10px 0 0;font-weight:600;color:var(--txt)">qBittorrent</div>
       <div class="setrow">
-        <label for="settclient">${L("Cliente", "Client")}</label>
+        <label for="qburl">${L("URL", "URL")}</label>
+        <div><input id="qburl" type="text" spellcheck="false" value="${esc(st.qb_url || "")}" placeholder="http://192.168.2.34:9092"></div>
+      </div>
+      <div class="setrow">
+        <label for="qbuser">${L("Usuario", "User")}</label>
+        <div><input id="qbuser" type="text" autocomplete="off" value="${esc(st.qb_user || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="qbpass">${L("Contraseña", "Password")}</label>
+        <div><input id="qbpass" type="password" autocomplete="new-password" placeholder="${st.qb_pass_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("sin contraseña", "no password yet")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="qbpath">${L("Ruta de la biblioteca en el cliente", "Library path in the client")}</label>
         <div>
-          <select id="settclient">
-            ${[["", [L("Sin conexión", "Not connected")]],
-               ["qbittorrent", ["qBittorrent"]],
-               ["transmission", ["Transmission"]]].map(([k, v]) =>
-              `<option value="${k}" ${(st.torrent_client || "") === k ? "selected" : ""}>${esc(v[0])}</option>`).join("")}
-          </select>
+          <input id="qbpath" type="text" spellcheck="false" value="${esc(st.qb_path || "")}" placeholder="/biblioteca">
+          <div class="dim small">${L("Cómo ve qBittorrent la raíz de la biblioteca: sus torrents guardan /biblioteca/Pelis/… y aquí se ve como /media/Pelis/…. Vacío = las rutas son iguales.", "How qBittorrent sees the library root: its torrents store /biblioteca/Pelis/… and here it shows as /media/Pelis/…. Empty = same paths.")}</div>
         </div>
       </div>
+      <div class="dim small" style="margin:14px 0 0;font-weight:600;color:var(--txt)">Transmission</div>
       <div class="setrow">
-        <label for="setturl">${L("URL", "URL")}</label>
-        <div><input id="setturl" type="text" spellcheck="false" value="${esc(st.torrent_url || "")}" placeholder="${L("http://192.168.2.34:9092", "http://192.168.2.34:9092")}"></div>
+        <label for="trurl">${L("URL", "URL")}</label>
+        <div><input id="trurl" type="text" spellcheck="false" value="${esc(st.tr_url || "")}" placeholder="${L("http://192.168.2.34:9091 (o …/transmission/rpc)", "http://192.168.2.34:9091 (or …/transmission/rpc)")}"></div>
       </div>
       <div class="setrow">
-        <label for="settuser">${L("Usuario", "User")}</label>
-        <div><input id="settuser" type="text" autocomplete="off" value="${esc(st.torrent_user || "")}"></div>
+        <label for="truser">${L("Usuario", "User")}</label>
+        <div><input id="truser" type="text" autocomplete="off" value="${esc(st.tr_user || "")}"></div>
       </div>
       <div class="setrow">
-        <label for="settpass">${L("Contraseña", "Password")}</label>
-        <div><input id="settpass" type="password" autocomplete="new-password" placeholder="${st.torrent_pass_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("sin contraseña", "no password yet")}"></div>
+        <label for="trpass">${L("Contraseña", "Password")}</label>
+        <div><input id="trpass" type="password" autocomplete="new-password" placeholder="${st.tr_pass_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("sin contraseña", "no password yet")}"></div>
       </div>
       <div class="setrow">
-        <label for="settpath">${L("Ruta de la biblioteca en el cliente", "Library path in the client")}</label>
-        <div>
-          <input id="settpath" type="text" spellcheck="false" value="${esc(st.torrent_path || "")}" placeholder="/biblioteca">
-          <div class="dim small">${L("Cómo ve el cliente la raíz de la biblioteca: los torrents guardan /biblioteca/Pelis/… y aquí se ve como /media/Pelis/…. Vacío = las rutas son iguales.", "How the client sees the library root: torrents store /biblioteca/Pelis/… and here it shows as /media/Pelis/…. Empty = same paths.")}</div>
-        </div>
+        <label for="trpath">${L("Ruta de la biblioteca en el cliente", "Library path in the client")}</label>
+        <div><input id="trpath" type="text" spellcheck="false" value="${esc(st.tr_path || "")}" placeholder="/biblioteca"></div>
       </div>
       <div class="setrow">
         <label for="settmindays">${L("Mínimo de días compartiendo", "Minimum days seeding")}</label>
         <div>
           <input id="settmindays" type="number" min="0" max="3650" step="1" value="${Number(st.min_seed_days ?? 7)}">
-          <div class="dim small">${L("Si un fichero no llega al mínimo, al convertirlo o sustituirlo se pedirá confirmación. 0 = no avisar.", "If a file hasn't reached the minimum, converting or replacing it will ask for confirmation. 0 = no warning.")}</div>
+          <div class="dim small">${L("Si un fichero no llega al mínimo, al convertirlo o sustituirlo se pedirá confirmación. 0 = no avisar. Si está en los dos clientes se toma el tiempo menor.", "If a file hasn't reached the minimum, converting or replacing it will ask for confirmation. 0 = no warning. If it is in both clients, the shorter time is used.")}</div>
         </div>
       </div>
       <div class="setrow">
@@ -5790,10 +5805,12 @@ $("#settingssave").addEventListener("click", async () => {
     scan_workers: Number($("#setworkers").value || 6),
     scan_skip: $("#setscanskip").value,
     scan_on_start: $("#setonstart").checked,
-    torrent_client: $("#settclient").value,
-    torrent_url: $("#setturl").value.trim(),
-    torrent_user: $("#settuser").value.trim(),
-    torrent_path: $("#settpath").value.trim(),
+    qb_url: $("#qburl").value.trim(),
+    qb_user: $("#qbuser").value.trim(),
+    qb_path: $("#qbpath").value.trim(),
+    tr_url: $("#trurl").value.trim(),
+    tr_user: $("#truser").value.trim(),
+    tr_path: $("#trpath").value.trim(),
     min_seed_days: Number($("#settmindays").value || 0),
     notify_done: $("#setndone").checked,
     notify_error: $("#setnerror").checked,
@@ -5831,8 +5848,10 @@ $("#settingssave").addEventListener("click", async () => {
   if (emkey) values.emby_key = emkey;
   const pxtoken = $("#setpxtoken").value.trim();
   if (pxtoken) values.plex_token = pxtoken;
-  const tpass = $("#settpass").value;
-  if (tpass) values.torrent_pass = tpass;
+  const qbpass = $("#qbpass").value;
+  if (qbpass) values.qb_pass = qbpass;
+  const trpass = $("#trpass").value;
+  if (trpass) values.tr_pass = trpass;
   const pw = $("#setauthpass").value;
   if (pw) values.auth_pass = pw;
   const r = await fetch("/api/settings", {

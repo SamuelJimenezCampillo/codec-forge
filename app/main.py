@@ -565,14 +565,16 @@ def settings_get():
     data["auth_pass"] = ""
     data["auth_pass_set"] = bool(settings.get("auth_pass"))
     data["auth_secret"] = ""
-    data["torrent_pass"] = ""
-    data["torrent_pass_set"] = bool(settings.get("torrent_pass"))
+    data["qb_pass"] = ""
+    data["qb_pass_set"] = bool(settings.get("qb_pass"))
+    data["tr_pass"] = ""
+    data["tr_pass_set"] = bool(settings.get("tr_pass"))
     # sin usuario/contraseña guardados no se puede pedir acceso
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
     # los defaults también salen al navegador: nada de secretos de entorno ahí
     defaults = dict(settings.DEFAULTS)
     for secreto in ("jellyfin_key", "emby_key", "plex_token", "telegram_token",
-                    "auth_pass", "auth_secret", "torrent_pass"):
+                    "auth_pass", "auth_secret", "qb_pass", "tr_pass"):
         defaults[secreto] = ""
     return {"settings": data, "defaults": defaults}
 
@@ -581,7 +583,8 @@ def settings_get():
 def settings_put(body: SettingsIn):
     values = dict(body.values or {})
     # vacío = no cambiar; "__clear__" = borrar la clave
-    for secreto in ("jellyfin_key", "emby_key", "plex_token", "telegram_token", "torrent_pass"):
+    for secreto in ("jellyfin_key", "emby_key", "plex_token", "telegram_token",
+                    "qb_pass", "tr_pass"):
         key = values.pop(secreto, None)
         if key == "__clear__":
             values[secreto] = ""
@@ -615,8 +618,10 @@ def settings_put(body: SettingsIn):
     data["auth_pass"] = ""
     data["auth_pass_set"] = bool(settings.get("auth_pass"))
     data["auth_secret"] = ""
-    data["torrent_pass"] = ""
-    data["torrent_pass_set"] = bool(settings.get("torrent_pass"))
+    data["qb_pass"] = ""
+    data["qb_pass_set"] = bool(settings.get("qb_pass"))
+    data["tr_pass"] = ""
+    data["tr_pass_set"] = bool(settings.get("tr_pass"))
     bot.start()                     # por si se acaba de poner el token del bot
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
     # lo que se descartó o se ajustó, en el idioma de la web
