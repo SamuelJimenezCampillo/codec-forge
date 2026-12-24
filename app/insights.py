@@ -41,13 +41,15 @@ def cola(precalc=None):
     por = {}
 
     def _maquina(nombre):
-        return por.setdefault(nombre, {"worker": nombre, "running": 0, "queued": 0,
+        return por.setdefault(nombre, {"worker": nombre, "running": 0, "paused": 0, "queued": 0,
                                        "remaining": 0.0, "sin_estimar": 0,
                                        "slots": jobs.worker_slots(nombre)})
 
     for j in en_marcha:
         d = _maquina(j.get("worker") or jobs.LOCAL_WORKER)
         d["running"] += 1
+        if j.get("paused"):
+            d["paused"] += 1
         d["remaining"] += _restante(j, ahora)
     for j in esperando:
         d = _maquina(j.get("worker") or jobs.LOCAL_WORKER)
@@ -94,6 +96,7 @@ def cola(precalc=None):
         "running_jobs": en_marcha,
         "queue": {
             "running": max(len(en_marcha), tot.get("running", 0)),
+            "paused": sum(1 for j in en_marcha if j.get("paused")),
             "queued": max(len(esperando), tot.get("queued", 0)),
             "eta_seconds": int(max(0.0, fin - ahora)) if fin else None,
             "finish_at": fin,
@@ -169,7 +172,11 @@ def summary():
                      "progress": round(float(j.get("progress") or 0), 1),
                      "eta": int(_restante(j, ahora)),
                      "elapsed": int(_reloj(j, ahora) or 0),
-                     "ssim": j.get("ssim")} for j in en_marcha],
+                     "ssim": j.get("ssim"),
+                     "paused": bool(j.get("paused")),
+                     "paused_text": j.get("paused_text"),
+                     "pause_manual": bool(j.get("pause_manual")),
+                     "pause_auto": bool(j.get("pause_auto"))} for j in en_marcha],
         "queue": c["queue"],
         "last": ({"id": ultimo["job_id"], "name": nombre_ultimo,
                   "finished": ultimo.get("finished")} if ultimo else None),

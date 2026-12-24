@@ -7867,6 +7867,17 @@ def list_jobs(limit=200, filt="", logs=None):
         pass
     for j in rows:
         j["has_backup"] = job_has_backup(j)
+    # pausado y el porqué: en local, el proceso congelado con el texto que
+    # quedó en `_local`; en un agente, la petición de pausa y su mensaje
+    with _lock:
+        local_paused = {j: st.get("paused") for j, st in _local.items() if st.get("suspended")}
+    for j in rows:
+        w = j.get("worker") or LOCAL_WORKER
+        congelado = j.get("status") == "running" and (
+            j["id"] in local_paused if w == LOCAL_WORKER else bool(j.get("pause_requested")))
+        j["paused"] = congelado
+        j["paused_text"] = (((local_paused.get(j["id"]) if w == LOCAL_WORKER else None)
+                            or j.get("message") or None) if congelado else None)
         if logs is not None:
             j.pop("cmd", None)
             if j.get("log") and j["id"] not in logs:

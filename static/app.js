@@ -2591,7 +2591,8 @@ const MSGS = [
   [/^prueba de velocidad$/i, () => "speed test"],
   [/^⏸ pausado: (.+) transcodificando; se reanuda solo$/i, (m, s) => `⏸ paused: ${s} is transcoding; it resumes by itself`],
   [/^⏸ pausado por (.+) \(recuperado tras reinicio\)$/i, (m, s) => `⏸ paused by ${s} (restored after restart)`],
-  [/^pausado por ti \((.+) también transcodifica\)$/i, (m, s) => `paused by you (${s} is transcoding too)`],
+  [/^pausado por ti \(.+ también transcodifica\)$/i, (m, s) => `paused by you (${s} is transcoding too)`],
+  [/^pausado por (.+)$/i, (m, s) => `paused by ${s}`],
   [/^no se pudo deshacer: (.+)$/i, (m, e) => `could not undo: ${e}`],
   [/^no se pudo cerrar: (.+)$/i, (m, e) => `could not close: ${e}`],
   [/^no se pudo preparar: (.+)$/i, (m, e) => `could not prepare: ${e}`],
@@ -6879,6 +6880,7 @@ function renderHome(d) {
   let subCola = esc(L("La cola está vacía", "The queue is empty"));
   if (hayCola) {
     const partes = [];
+    if (q.paused) partes.push(L(`${q.paused} en pausa`, `${q.paused} paused`));
     if (q.running) partes.push(L(`${q.running} convirtiendo`, `${q.running} running`));
     if (q.queued) partes.push(L(`${q.queued} en cola`, `${q.queued} queued`));
     subCola = esc(partes.join(" · "));
@@ -6909,12 +6911,15 @@ function renderHome(d) {
   $("#homemachines").innerHTML = maquinas.map((m) => {
     const nombre = m.label && m.label !== m.worker ? `${m.label} (${m.worker})`
       : (m.worker === "local" ? L("este servidor", "this server") : m.worker);
+    const pausada = m.running && m.paused >= m.running;
     const estado = m.online === false ? L("sin conexión", "offline")
-      : (m.running ? L("convirtiendo", "converting")
-        : (m.queued ? L("en espera", "waiting") : L("parada", "idle")));
-    const cls = m.online === false ? "bad" : (m.running ? "ok" : (m.queued ? "mid" : ""));
+      : (pausada ? L("en pausa", "paused")
+        : (m.running ? L("convirtiendo", "converting")
+          : (m.queued ? L("en espera", "waiting") : L("parada", "idle"))));
+    const cls = m.online === false ? "bad" : (pausada ? "mid" : (m.running ? "ok" : (m.queued ? "mid" : "")));
     const extra = [];
     if (m.running) extra.push(L(`${m.running} en marcha`, `${m.running} running`));
+    if (m.paused) extra.push(L(`${m.paused} en pausa`, `${m.paused} paused`));
     if (m.queued) extra.push(L(`${m.queued} en cola`, `${m.queued} queued`));
     if (m.remaining) extra.push(L(`quedan ${fmtDur(m.remaining)}`, `${fmtDur(m.remaining)} left`));
     return `<div class="machinerow">
@@ -6925,6 +6930,7 @@ function renderHome(d) {
   }).join("") || `<div class="dim small">${esc(L("Sin máquinas configuradas.", "No machines configured."))}</div>`;
 
   const enCurso = d.running || [];
+  const enPausa = enCurso.filter((j) => j.paused);
   // aviso visible arriba del todo: si algo se está convirtiendo, se ve al entrar
   const live = $("#homelive");
   state.homeRunning = enCurso.length;
@@ -6933,19 +6939,23 @@ function renderHome(d) {
     if (enCurso.length) {
       const trozos = enCurso.slice(0, 3).map((j) => `${j.name || ""} · ${numES(j.progress)} %`);
       const mas = enCurso.length > 3 ? L(` y ${enCurso.length - 3} más`, ` and ${enCurso.length - 3} more`) : "";
-      live.innerHTML = `<div class="livehead"><span class="livedot"></span>${esc(L(`Convirtiendo ahora (${enCurso.length})`, `Converting now (${enCurso.length})`))}${q.finish_at ? esc(" · " + L("termina ", "ends ") + cuandoAcaba(q.finish_at)) : ""}</div>`
-        + `<div class="livesub">${esc(trozos.join("  ·  ") + mas)}</div>`;
+      const motivos = enPausa.slice(0, 2).map((j) => `⏸ ${j.name || ""}: ${tmsg(j.paused_text || L("pausa", "paused"))}`).join("  ·  ");
+      live.innerHTML = `<div class="livehead"><span class="livedot${enPausa.length ? " pausa" : ""}"></span>${esc(L(`Convirtiendo ahora (${enCurso.length})`, `Converting now (${enCurso.length})`))}${enPausa.length ? esc(" · " + L(`${enPausa.length} en pausa`, `${enPausa.length} paused`)) : ""}${q.finish_at ? esc(" · " + L("termina ", "ends ") + cuandoAcaba(q.finish_at)) : ""}</div>`
+        + `<div class="livesub">${esc(trozos.join("  ·  ") + mas)}</div>`
+        + (enPausa.length ? `<div class="livesub livepaused">${esc(motivos + (enPausa.length > 2 ? L(` y ${enPausa.length - 2} más`, ` and ${enPausa.length - 2} more`) : ""))}</div>` : "");
     }
   }
   $("#homenow").innerHTML = enCurso.length ? enCurso.map((j) => `
-    <div class="nowrow">
+    <div class="nowrow${j.paused ? " paused" : ""}">
       <div class="nowhead">
         <span class="nowname">${esc(j.name || "")}</span>
         <span class="dim small">${esc(j.worker === "local" ? L("este servidor", "this server") : j.worker)}</span>
+        ${j.paused ? `<span class="tag mid">${esc(L("en pausa", "paused"))}</span>` : ""}
         <span class="nowpct">${numES(j.progress)} %</span>
       </div>
+      ${j.paused ? `<div class="nowpause">⏸ ${esc(L("En pausa", "Paused"))} — ${esc(tmsg(j.paused_text || L("pausa", "paused")))}</div>` : ""}
       <div class="bar"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, j.progress))}%"></div></div>
-      <div class="dim small">${esc(L("lleva ", "running for ") + fmtDur(j.elapsed || 0) + (j.eta ? L(" · le quedan ", " · ") + fmtDur(j.eta) : ""))}</div>
+      <div class="dim small">${esc(L("lleva ", "running for ") + fmtDur(j.elapsed || 0) + (j.eta && !j.paused ? L(" · le quedan ", " · ") + fmtDur(j.eta) : ""))}</div>
     </div>`).join("")
     : `<div class="dim small">${esc(q.queued ? L(`Nada convirtiendo ahora; ${q.queued} en cola.`, `Nothing converting now; ${q.queued} queued.`) : L("Nada convirtiendo ahora.", "Nothing converting now."))}</div>`;
 }
