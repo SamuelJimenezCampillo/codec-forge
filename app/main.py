@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, bot, db, insights, jobs, scanner, settings, wizard
+from . import auth, bot, db, insights, jobs, scanner, settings, torrents, wizard
 from . import version
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
@@ -306,11 +306,16 @@ def browse(
             wsql_all, params_all = _files_where(base, sel, q, recursive)
             hidden = conn.execute(f"SELECT COUNT(*) c FROM files WHERE {wsql_all}",
                                   params_all).fetchone()["c"] - count
-        frows = conn.execute(
-            f"SELECT * FROM files WHERE {wsql} ORDER BY {sort_col} {direction}, name ASC "
-            f"LIMIT ? OFFSET ?",
-            params + [limit, max(0, offset)],
-        ).fetchall()
+        if sort == "seed":
+            # el tiempo compartido no está en SQLite: se ordena en memoria
+            frows = conn.execute(
+                f"SELECT * FROM files WHERE {wsql} ORDER BY name ASC", params).fetchall()
+        else:
+            frows = conn.execute(
+                f"SELECT * FROM files WHERE {wsql} ORDER BY {sort_col} {direction}, name ASC "
+                f"LIMIT ? OFFSET ?",
+                params + [limit, max(0, offset)],
+            ).fetchall()
 
         files = []
         for r in frows:
@@ -326,6 +331,27 @@ def browse(
             # subcarpeta relativa: la web la muestra cuando se listan subcarpetas
             d["folder"] = d["dir"][len(base) + 1:] if len(d["dir"]) > len(base) else ""
             files.append(d)
+
+        seed = torrents.snapshot()
+        if seed["configured"] and seed["ok"]:
+            hits = torrents.annotate([f["path"] for f in files], seed)
+            limite = seed["min_days"] * 86400
+            for f in files:
+                h = hits.get(f["path"])
+                f["seed_seconds"] = h["seconds"] if h else None
+                f["seed_torrent"] = h["name"] if h else ""
+                f["seed_below"] = bool(h and limite and h["seconds"] < limite)
+            if sort == "seed":
+                con = lambda f: (f.get("seed_seconds") is None,
+                                 (f.get("seed_seconds") or 0) * (1 if direction == "ASC" else -1),
+                                 (f.get("name") or "").lower())
+                files.sort(key=con)
+                files = files[max(0, offset): max(0, offset) + limit]
+        else:
+            for f in files:
+                f["seed_seconds"] = None
+                f["seed_torrent"] = ""
+                f["seed_below"] = False
 
         crumbs = [{"name": jobs._T("Biblioteca", "Library"), "path": ""}]
         acc = []
@@ -357,6 +383,8 @@ def browse(
         "scan": scanner.status(),
         "last_scan": float(last_scan) if last_scan else None,
         "root": ROOT,
+        "seed": {"configured": seed["configured"], "ok": seed["ok"],
+                 "error": seed["error"], "min_days": seed["min_days"]},
     }
 
 @app.get("/api/browse/paths")
@@ -505,6 +533,22 @@ def api_version():
     return {"version": version.__version__}
 
 
+class SeedPathsIn(BaseModel):
+    paths: list[str]
+
+
+@app.get("/api/seed/status")
+def seed_status():
+    """Prueba de la conexión con qBittorrent/Transmission (botón de ajustes)."""
+    return torrents.status()
+
+
+@app.post("/api/seed/check")
+def seed_check(body: SeedPathsIn):
+    """De `paths`, los que aún no llegan al mínimo de días compartiendo."""
+    return torrents.check(body.paths)
+
+
 @app.get("/api/settings")
 def settings_get():
     data = settings.get_all()
@@ -519,12 +563,14 @@ def settings_get():
     data["auth_pass"] = ""
     data["auth_pass_set"] = bool(settings.get("auth_pass"))
     data["auth_secret"] = ""
+    data["torrent_pass"] = ""
+    data["torrent_pass_set"] = bool(settings.get("torrent_pass"))
     # sin usuario/contraseña guardados no se puede pedir acceso
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
     # los defaults también salen al navegador: nada de secretos de entorno ahí
     defaults = dict(settings.DEFAULTS)
     for secreto in ("jellyfin_key", "emby_key", "plex_token", "telegram_token",
-                    "auth_pass", "auth_secret"):
+                    "auth_pass", "auth_secret", "torrent_pass"):
         defaults[secreto] = ""
     return {"settings": data, "defaults": defaults}
 
@@ -533,7 +579,7 @@ def settings_get():
 def settings_put(body: SettingsIn):
     values = dict(body.values or {})
     # vacío = no cambiar; "__clear__" = borrar la clave
-    for secreto in ("jellyfin_key", "emby_key", "plex_token", "telegram_token"):
+    for secreto in ("jellyfin_key", "emby_key", "plex_token", "telegram_token", "torrent_pass"):
         key = values.pop(secreto, None)
         if key == "__clear__":
             values[secreto] = ""
@@ -567,6 +613,8 @@ def settings_put(body: SettingsIn):
     data["auth_pass"] = ""
     data["auth_pass_set"] = bool(settings.get("auth_pass"))
     data["auth_secret"] = ""
+    data["torrent_pass"] = ""
+    data["torrent_pass_set"] = bool(settings.get("torrent_pass"))
     bot.start()                     # por si se acaba de poner el token del bot
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
     # lo que se descartó o se ajustó, en el idioma de la web

@@ -1,0 +1,212 @@
+"""Tiempo compartido en torrents: cruce de rutas, mínimo de días y clientes."""
+import json
+import threading
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+from fastapi.testclient import TestClient
+
+from app import main, settings, torrents
+from tests.base import Base
+
+R = torrents.ROOT
+
+
+def _serve(handler_fn):
+    """Levanta un HTTP de mentira en un puerto libre y devuelve (url, cierre)."""
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            handler_fn(self, "GET")
+
+        def do_POST(self):
+            handler_fn(self, "POST")
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    def stop():
+        srv.shutdown()
+        srv.server_close()
+
+    return f"http://127.0.0.1:{srv.server_address[1]}", stop
+
+
+class TestCruce(unittest.TestCase):
+    def test_ruta_del_cliente_a_la_biblioteca(self):
+        self.assertEqual(torrents._to_library("/biblioteca/Pelis/x.mkv", "/biblioteca"), torrents.ROOT + "/Pelis/x.mkv")
+        self.assertEqual(torrents._to_library("/biblioteca", "/biblioteca"), torrents.ROOT)
+        self.assertIsNone(torrents._to_library("/otra/Pelis/x.mkv", "/biblioteca"))
+        # sin ruta en el cliente, las rutas se toman tal cual
+        self.assertEqual(torrents._to_library(torrents.ROOT + "/Pelis/x.mkv", ""), torrents.ROOT + "/Pelis/x.mkv")
+
+    def test_anota_fichero_y_carpeta_y_gana_el_que_menos_lleva(self):
+        data = {"entries": [
+            {"path": R + "/Pelis/A", "seconds": 100, "name": "A", "hash": "1", "dir": True},
+            {"path": R + "/Pelis/A/x.mkv", "seconds": 50, "name": "A2", "hash": "2"},
+            {"path": R + "/Pelis/B/y.mkv", "seconds": 999, "name": "B", "hash": "3"},
+        ]}
+        r = torrents.annotate([R + "/Pelis/A/x.mkv", R + "/Pelis/A/sub/z.srt",
+                               R + "/Pelis/B/y.mkv", R + "/Pelis/C/w.mkv"], data)
+        self.assertEqual(r[R + "/Pelis/A/x.mkv"]["seconds"], 50)
+        self.assertEqual(r[R + "/Pelis/A/sub/z.srt"]["seconds"], 100)
+        self.assertEqual(r[R + "/Pelis/B/y.mkv"]["seconds"], 999)
+        self.assertNotIn(R + "/Pelis/C/w.mkv", r)
+
+    def test_below_min(self):
+        items = {"/a": {"seconds": 3 * 86400, "name": "A", "hash": ""},
+                 "/b": {"seconds": 8 * 86400, "name": "B", "hash": ""}}
+        bajo = torrents.below_min(items, 7)
+        self.assertEqual([x["path"] for x in bajo], ["/a"])
+        self.assertEqual(torrents.below_min(items, 0), [])
+
+    def test_borrar_cache_al_cambiar_ajustes(self):
+        settings.update({"torrent_client": ""})
+        self.assertFalse(torrents.snapshot(force=True)["configured"])
+
+
+class TestClientes(unittest.TestCase):
+    def setUp(self):
+        settings.update({"torrent_client": "", "torrent_url": "", "torrent_user": "",
+                         "torrent_pass": "", "torrent_path": "", "min_seed_days": 7})
+
+    def tearDown(self):
+        settings.update({"torrent_client": "", "torrent_url": "", "torrent_user": "",
+                         "torrent_pass": "", "torrent_path": ""})
+
+    def test_qbittorrent(self):
+        vistos = {"login": None, "info": 0}
+
+        def h(req, metodo):
+            if req.path == "/api/v2/auth/login":
+                n = int(req.headers.get("Content-Length") or 0)
+                vistos["login"] = urllib.parse.parse_qs(req.rfile.read(n).decode())
+                body = b"Ok."
+                req.send_response(200)
+                req.send_header("Set-Cookie", "SID=abc; HttpOnly; path=/")
+            else:
+                vistos["info"] += 1
+                body = json.dumps([
+                    {"name": "Peli", "hash": "h1", "content_path": "/biblioteca/Pelis/Peli",
+                     "progress": 1, "seeding_time": 3600},
+                    {"name": "Medio", "hash": "h2", "content_path": "/biblioteca/Pelis/Medio.mkv",
+                     "progress": 0.5, "seeding_time": 999999},
+                    {"name": "Suelto", "hash": "h3", "save_path": "/biblioteca/Otros",
+                     "content_path": "/biblioteca/Otros/s.mkv", "progress": 1, "seeding_time": 0},
+                ]).encode()
+                req.send_response(200)
+            req.send_header("Content-Type", "application/json")
+            req.send_header("Content-Length", str(len(body)))
+            req.end_headers()
+            req.wfile.write(body)
+
+        url, stop = _serve(h)
+        try:
+            settings.update({"torrent_client": "qbittorrent", "torrent_url": url,
+                             "torrent_user": "yo", "torrent_pass": "clave", "torrent_path": "/biblioteca"})
+            d = torrents.snapshot(force=True)
+            self.assertTrue(d["ok"], d["error"])
+            self.assertEqual(vistos["login"], {"username": ["yo"], "password": ["clave"]})
+            self.assertEqual(vistos["info"], 1)
+            self.assertEqual(d["torrents"], 2)
+            rutas = {e["path"]: e["seconds"] for e in d["entries"]}
+            self.assertEqual(rutas, {R + "/Pelis/Peli": 3600, R + "/Otros/s.mkv": 0})
+        finally:
+            stop()
+
+    def test_transmission_pide_session_id(self):
+        def h(req, metodo):
+            if req.headers.get("X-Transmission-Session-Id") != "sid-7":
+                req.send_response(409)
+                req.send_header("X-Transmission-Session-Id", "sid-7")
+                req.end_headers()
+                return
+            n = int(req.headers.get("Content-Length") or 0)
+            cuerpo = json.loads(req.rfile.read(n))
+            self.assertEqual(cuerpo["method"], "torrent-get")
+            body = json.dumps({"result": "success", "arguments": {"torrents": [
+                {"name": "Serie", "hashString": "t1", "downloadDir": "/biblioteca/Series",
+                 "percentDone": 1, "secondsSeeding": 7200,
+                 "files": [{"name": "T1/c1.mkv"}, {"name": "T1/c2.mkv"}]},
+                {"name": "A medias", "hashString": "t2", "downloadDir": "/biblioteca/Series",
+                 "percentDone": 0.2, "secondsSeeding": 1, "files": [{"name": "x.mkv"}]},
+            ]}}).encode()
+            req.send_response(200)
+            req.send_header("Content-Type", "application/json")
+            req.send_header("Content-Length", str(len(body)))
+            req.end_headers()
+            req.wfile.write(body)
+
+        url, stop = _serve(h)
+        try:
+            settings.update({"torrent_client": "transmission", "torrent_url": url,
+                             "torrent_path": "/biblioteca"})
+            d = torrents.snapshot(force=True)
+            self.assertTrue(d["ok"], d["error"])
+            rutas = {e["path"]: e["seconds"] for e in d["entries"]}
+            self.assertEqual(rutas, {R + "/Series/T1/c1.mkv": 7200,
+                                     R + "/Series/T1/c2.mkv": 7200})
+        finally:
+            stop()
+
+    def test_error_del_cliente_no_rompe(self):
+        settings.update({"torrent_client": "qbittorrent", "torrent_url": "http://127.0.0.1:9"})
+        d = torrents.snapshot(force=True)
+        self.assertFalse(d["ok"])
+        self.assertTrue(d["error"])
+        self.assertEqual(d["entries"], [])
+
+
+class TestApiTorrents(Base):
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(main.app)
+        settings.update({"torrent_client": "", "torrent_url": "", "torrent_user": "",
+                         "torrent_pass": "", "torrent_path": "", "min_seed_days": 7})
+
+    def test_la_contrasena_no_sale_al_navegador(self):
+        r = self.client.put("/api/settings", json={"values": {
+            "torrent_client": "qbittorrent", "torrent_url": "http://192.168.2.34:9092",
+            "torrent_path": "/biblioteca", "min_seed_days": 7, "torrent_pass": "SECRETA"}})
+        self.assertEqual(r.status_code, 200)
+        d = self.client.get("/api/settings").json()
+        self.assertEqual(d["settings"]["torrent_pass"], "")
+        self.assertTrue(d["settings"]["torrent_pass_set"])
+        self.assertEqual(d["defaults"]["torrent_pass"], "")
+        self.assertEqual(d["settings"]["min_seed_days"], 7)
+        # guardar sin escribir la contraseña no la borra
+        self.client.put("/api/settings", json={"values": {"min_seed_days": 10}})
+        self.assertEqual(settings.get("torrent_pass"), "SECRETA")
+        self.assertEqual(settings.get("min_seed_days"), 10)
+
+    def test_status_sin_cliente(self):
+        r = self.client.get("/api/seed/status").json()
+        self.assertFalse(r["configured"])
+        self.assertFalse(r["ok"])
+
+    def test_check_avisa_de_los_que_no_llegan(self):
+        datos = {"configured": True, "ok": True, "error": None, "min_days": 7,
+                 "entries": [{"path": "/lib/Peli.mkv", "seconds": 2 * 86400,
+                              "name": "Peli", "hash": "h"}]}
+        with mock.patch.object(torrents, "snapshot", return_value=datos):
+            r = self.client.post("/api/seed/check", json={"paths": ["/lib/Peli.mkv", "/lib/Otra.mkv"]})
+        p = r.json()
+        self.assertEqual(p["total"], 1)
+        self.assertEqual(p["below"][0]["path"], "/lib/Peli.mkv")
+        # el que no está en ningún torrent no se avisa
+        self.assertEqual(p["below"][0]["seconds"], 2 * 86400)
+
+    def test_check_sin_pendientes(self):
+        datos = {"configured": True, "ok": True, "error": None, "min_days": 7,
+                 "entries": [{"path": "/lib/Peli.mkv", "seconds": 30 * 86400,
+                              "name": "Peli", "hash": "h"}]}
+        with mock.patch.object(torrents, "snapshot", return_value=datos):
+            p = self.client.post("/api/seed/check", json={"paths": ["/lib/Peli.mkv"]}).json()
+        self.assertEqual(p["total"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

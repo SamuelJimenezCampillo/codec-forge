@@ -1140,3 +1140,11 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 .missingmain{display:flex;flex-direction:column;gap:4px;font-size:13px;min-width:0}
 .missingmain code{overflow-wrap:anywhere}
 .missingopt{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:3px 0}
+
+/* tiempo compartido (torrents) */
+#table.no-seed .seedcol{display:none}
+.seedwarn{color:#f59e0b;font-weight:600}
+th.seederr{color:#f59e0b}
+.seedlist{margin:6px 0 0;padding-left:18px;max-height:180px;overflow:auto;font-size:13px}
+.seedlist li{margin:2px 0}
+.cwarn + .cflow, .cwarn + .clist{margin-top:10px}

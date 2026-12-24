@@ -36,6 +36,17 @@ DEFAULTS = {
     # papeleras…): nombres («Extras») o rutas de la biblioteca («Series/Viejas»)
     "scan_skip": os.environ.get("SCAN_SKIP", ""),
     "scan_on_start": os.environ.get("SCAN_ON_START", "1") == "1",
+    # torrents (qBittorrent o Transmission): cuánto lleva compartiéndose cada
+    # fichero. Las credenciales no salen al navegador (ver settings_get).
+    "torrent_client": "",               # "" | qbittorrent | transmission
+    "torrent_url": "",                  # p. ej. http://192.168.2.34:9092 (Transmission: .../transmission/rpc)
+    "torrent_user": "",
+    "torrent_pass": "",                 # secreto
+    # cómo ve la biblioteca el cliente de torrents (los torrents guardan
+    # /biblioteca/Pelis/… y aquí la biblioteca es /media/Pelis/…)
+    "torrent_path": "",
+    # días mínimos compartiendo antes de convertir o sustituir (0 = sin aviso)
+    "min_seed_days": 7,
     # vídeos con los que se mide una máquina (uno por línea: 720p, 1080p, 4K).
     # "auto" = se genera a partir del de 1080p escalándolo con ffmpeg.
     "bench_urls": ("https://download.blender.org/durian/trailer/sintel_trailer-720p.mp4\n"
@@ -124,6 +135,7 @@ _ALLOWED = {
     "audio_fallback": {"all", "first", "none"},
     "sub_mode": {"", "all", "first", "none"},
     "jellyfin_action": {"suspend", "requeue"},
+    "torrent_client": {"", "qbittorrent", "transmission"},
     "theme": {"auto", "dark", "light", "oled", "bosque", "oceano", "ciruela", "ambar",
               "contraste", "papel", "menta"},
 }
@@ -138,6 +150,7 @@ INT_RANGE = {
     "ssim_skip_start": (0, 900),
     "ssim_skip_end": (0, 900),
     "ssim_retry_step": (1, 30),
+    "min_seed_days": (0, 3650),
 }
 SLOTS_MAX = 16
 WATTS_MAX = 5000
