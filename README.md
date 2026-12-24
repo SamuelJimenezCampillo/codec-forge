@@ -7,6 +7,9 @@ sustitución del original y cálculo de ahorro.
 - Escanea la biblioteca con `ffprobe` y cachea en SQLite (`./data/library.db`).
 - La UI lee de la caché, así que navegar es instantáneo aunque el NAS sea NFS.
 - Rescaneo incremental al arrancar y cada N horas (configurable en Ajustes).
+- Si le conectas qBittorrent o Transmission, la Biblioteca enseña cuánto lleva
+  compartiéndose cada fichero y avisa antes de convertir o sustituir uno que aún
+  no ha llegado al mínimo de días (7 por defecto).
 
 ## Índice
 
@@ -120,7 +123,7 @@ Si no quieres el código en tu equipo, basta con un fichero:
 
 La imagen (`ghcr.io/samueljimenezcampillo/codec-forge`) se publica en cada
 versión para `amd64` y `arm64`. Por defecto baja `latest`; para fijar una
-versión, `TAG=1.6.1 docker compose up -d`.
+versión, `TAG=1.7.0 docker compose up -d`.
 
 ### Etiquetas de la imagen <a id="etiquetas-de-la-imagen"></a>
 
@@ -132,10 +135,10 @@ nueva. Se ven sin arrancar el contenedor:
 
     docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' codec-forge
 
-La versión la pone el workflow desde el tag (`v1.6.1` → `1.6.1`) y **falla el
+La versión la pone el workflow desde el tag (`v1.7.0` → `1.7.0`) y **falla el
 build si no coincide con `app/version.py`**, así que la etiqueta no puede decir
-una cosa y el código otra. Al construir a mano, `VERSION=1.6.1 docker compose
-build` (o `docker build --build-arg VERSION=1.6.1 .`); sin nada, la imagen se
+una cosa y el código otra. Al construir a mano, `VERSION=1.7.0 docker compose
+build` (o `docker build --build-arg VERSION=1.7.0 .`); sin nada, la imagen se
 identifica como `dev`.
 
 **El agente se versiona por separado.** La app usa tags `vX.Y.Z` (solo construye
@@ -259,7 +262,7 @@ Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
 
 `.env`:
 
-    TAG=1.6.1
+    TAG=1.7.0
     PORT=8099
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
@@ -435,6 +438,14 @@ de HandBrake, sin tocar el compose:
 - **Jellyfin / Emby / Plex**: URL y clave de API (la clave no se devuelve al navegador),
   pausar si transcodifica vídeo o también audio, y si al pausar se congela
   HandBrake o se devuelve a la cola.
+- **Torrents (tiempo compartido)**: cliente (qBittorrent o Transmission), URL,
+  usuario y contraseña (la contraseña no se devuelve al navegador) y la ruta con
+  la que el cliente ve la biblioteca (`/biblioteca` si aquí es `/media`). Solo se
+  lee su API: la Biblioteca añade la columna **Compartido** (cuánto lleva
+  sembrando cada fichero, ordenable; los que comparte una carpeta cuentan para lo
+  que cuelga de ella) y, con un mínimo de días (7 por defecto; 0 = no avisar), al
+  convertir o sustituir avisa de los que aún no llegan y pide confirmación. Si el
+  cliente no responde, la Biblioteca sigue funcionando sin la columna.
 - **Biblioteca**: cada cuántas horas rescanear, hilos de `ffprobe`, escanear al
   arrancar y carpetas que no se escanean (un nombre, como `Extras`, se salta esté
   donde esté; una ruta, como `Series/Viejas`, solo esa). Las instantáneas y

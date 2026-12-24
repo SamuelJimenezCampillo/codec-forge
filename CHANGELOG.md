@@ -1,5 +1,19 @@
 # Cambios
 
+## 1.7.0 — 2026-12-24
+
+- **Tiempo compartido en torrents**: conecta Codec Forge con qBittorrent o
+  Transmission (solo lectura: consulta su API web) y la Biblioteca enseña cuánto
+  lleva compartiendo cada fichero en una columna **Compartido**, ordenable. Lo
+  que va dentro de una carpeta compartida cuenta con el tiempo de su torrent.
+- **Aviso al convertir o sustituir**: si alguno de los ficheros aún no llega al
+  mínimo de días compartiendo (7 por defecto, configurable; 0 = no avisar), se
+  pide confirmación antes de encolarlo, con la lista de los que no llegan.
+- **Ajustes → Torrents**: cliente (qBittorrent o Transmission), URL, usuario y
+  contraseña (no sale al navegador), la ruta con la que el cliente ve la
+  biblioteca (`/biblioteca` → `/media`) y botón **Probar conexión**. Si el
+  cliente no responde, la Biblioteca sigue funcionando sin la columna.
+
 ## 1.6.1 — 2026-12-24
 
 - **Seguridad**: `GET /api/settings` devolvía en `defaults` las claves de API que

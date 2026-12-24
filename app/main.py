@@ -352,6 +352,8 @@ def browse(
                 f["seed_seconds"] = None
                 f["seed_torrent"] = ""
                 f["seed_below"] = False
+            if sort == "seed":
+                files = files[max(0, offset): max(0, offset) + limit]
 
         crumbs = [{"name": jobs._T("Biblioteca", "Library"), "path": ""}]
         acc = []
