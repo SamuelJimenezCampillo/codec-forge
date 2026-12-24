@@ -3011,7 +3011,16 @@ class TestAvisosAgrupados(Base):
     def test_telegram_pide_esperar_y_se_reintenta_una_vez(self):
         import io
         import urllib.error
-        llamadas = []
+        llamadas, esperas = [], []
+        # `sleep` es global: los hilos que dejan otras pruebas también lo usan,
+        # así que solo cuentan las esperas de este
+        este, dormir = threading.get_ident(), time.sleep
+
+        def sleep(s):
+            if threading.get_ident() == este:
+                esperas.append(s)
+            else:
+                dormir(s)
 
         def urlopen(url, data=None, timeout=0):
             llamadas.append(url)
@@ -3021,11 +3030,11 @@ class TestAvisosAgrupados(Base):
             return io.BytesIO(b'{"ok":true,"result":{"message_id":5}}')
         settings.update({"telegram_token": "123:abc", "telegram_chat": "111"})
         with mock.patch("urllib.request.urlopen", side_effect=urlopen), \
-             mock.patch.object(jobs.time, "sleep") as dormir:
+             mock.patch.object(jobs.time, "sleep", sleep):
             res, err = jobs._tg_call("sendMessage", {"text": "x"})
         self.assertEqual((res, err), ({"message_id": 5}, None))
         self.assertEqual(len(llamadas), 2)
-        dormir.assert_called_once()
+        self.assertEqual(esperas, [2.5])
 
 
 class TestNoPerderDatos(Base):
