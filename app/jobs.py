@@ -2687,6 +2687,13 @@ def _loop(orphans=()):
                 ultimo_afinado = time.time()
                 _tune_reconcile()
             _reap_stale()
+            # con la cola encadenada el análisis de calidad no encontraba hueco
+            # nunca (una conversión a la vez) y se quedaba días esperando: se
+            # hace aquí, entre trabajo y trabajo, antes de coger el siguiente
+            try:
+                _ssim_tick(bloqueante=not local_running())
+            except Exception:  # noqa: BLE001
+                pass
             if queue_hold():
                 _set(paused=_T("cola en pausa", "queue paused"))
                 time.sleep(2)
@@ -4271,8 +4278,16 @@ def save_ssim(job_id, value, error=None, frags=None):
             _update(conn, job_id, message=f"SSIM: {error}"[:200], ssim_requested=0,
                     auto_replace_pending=0, ssim_frags="")
         else:
-            _update(conn, job_id, ssim=value, ssim_at=time.time(), ssim_requested=0,
-                    auto_replace_pending=0, ssim_frags=_clean_ssim_frags(frags))
+            cambios = dict(ssim=value, ssim_at=time.time(), ssim_requested=0,
+                           auto_replace_pending=0, ssim_frags=_clean_ssim_frags(frags))
+            # si el análisis falló en un intento anterior (fichero movido y
+            # luego encontrado), no dejar el «SSIM: ...» de error en el aviso
+            if (fila.get("message") or "").startswith("SSIM:"):
+                cambios["message"] = (_T("completado y verificado",
+                                         "completed and verified")
+                                      if fila.get("verify_ok") else
+                                      _T("completado, revisar", "completed, check it"))
+            _update(conn, job_id, **cambios)
         conn.commit()
     finally:
         conn.close()
@@ -4320,6 +4335,12 @@ def _ssim_job(job):
     try:
         if (job.get("kind") or "") in ("bench", "test"):
             raise ValueError("test job")
+        ok, err = _ssim_available(job)
+        if not ok:
+            # el fichero se movió o lo borraron mientras esperaba turno: mejor
+            # un motivo claro que el «No such file or directory» de ffmpeg
+            save_ssim(job["id"], None, err)
+            return
         val, frags = compute_ssim_detail(
             job["path"], job["out_path"],
             skip_start=float(cfg.get("ssim_skip_start") if cfg.get("ssim_skip_start") is not None else 90),
@@ -4414,30 +4435,51 @@ def _local_busy_for_ssim():
     return worker_slots(LOCAL_WORKER) <= 1
 
 
+def _ssim_siguiente():
+    """Trabajo de este servidor pendiente de análisis, o None."""
+    try:
+        conn = db.connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE ssim_requested = 1 AND status = 'done'"
+                " AND COALESCE(kind, '') NOT IN ('bench', 'test')"
+                " AND COALESCE(worker, ?) = ? AND out_path IS NOT NULL"
+                " ORDER BY id LIMIT 1", (LOCAL_WORKER, LOCAL_WORKER)).fetchone()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return None
+    return dict(row) if row else None
+
+
+def _ssim_tick(bloqueante=False):
+    """Lanza un análisis pendiente si hay hueco. Devuelve si lo ha hecho.
+
+    Con `bloqueante` se hace en este hilo y se espera a que acabe: lo usa el
+    bucle de conversión entre trabajo y trabajo, donde sí hay un hueco real.
+    """
+    if _state.get("ssim_running") or _local_busy_for_ssim():
+        return False
+    job = _ssim_siguiente()
+    if not job:
+        return False
+    with _lock:
+        if _state.get("ssim_running"):
+            return False
+        _state["ssim_running"] = True
+    if bloqueante:
+        _ssim_job(job)
+    else:
+        threading.Thread(target=_ssim_job, args=(job,), daemon=True,
+                         name="ssim").start()
+    return True
+
+
 def _ssim_loop(interval=15):
     """Recoge los análisis que quedaron pendientes en este servidor."""
     while True:
         time.sleep(interval)
-        if _state.get("ssim_running") or _local_busy_for_ssim():
-            continue
-        try:
-            conn = db.connect()
-            row = conn.execute(
-                "SELECT * FROM jobs WHERE ssim_requested = 1 AND status = 'done'"
-                " AND COALESCE(worker, ?) = ? AND out_path IS NOT NULL"
-                " ORDER BY id LIMIT 1", (LOCAL_WORKER, LOCAL_WORKER)).fetchone()
-            conn.close()
-        except Exception:  # noqa: BLE001
-            continue
-        if not row:
-            continue
-        with _lock:
-            if _state.get("ssim_running"):
-                continue
-            _state["ssim_running"] = True
-        threading.Thread(target=_ssim_job, args=(dict(row),), daemon=True,
-                         name="ssim").start()
-    return True, None
+        _ssim_tick()
 
 
 def _mark_paused(job_id):
@@ -4860,6 +4902,14 @@ def _build_cmd(job):
     if es_prueba and not job.get("test_src"):
         raise ValueError(_T("la prueba no tiene su trozo de vídeo", "the test has no video clip"))
     origen = job["test_src"] if es_prueba else job["path"]
+    if not es_prueba and not os.path.exists(origen):
+        # si la biblioteca movió o renombró el fichero, HandBrake acabaría con
+        # un «No title found» (código 2) que no dice nada: mejor pararlo aquí
+        raise FileNotFoundError(_T(
+            f"el fichero original ya no existe: {origen}"
+            " (¿lo ha movido o renombrado la biblioteca?)",
+            f"the source file no longer exists: {origen}"
+            " (moved or renamed by the library?)"))
     if es_prueba:
         # En el afinado los tres trozos de una iteración se codifican a la vez
         # en la misma máquina: sin un sufijo propio los tres escribirían en el

@@ -504,6 +504,71 @@ class TestCalidad(Base):
         self.assertFalse(ok)
         self.assertIn("disco", err)
 
+    def test_ssim_bien_quita_el_error_de_un_intento_anterior(self):
+        jid = self.add_done("local", verify_ok=1)
+        self.conn.execute("UPDATE jobs SET message = 'SSIM: RuntimeError: x' WHERE id = ?", (jid,))
+        self.conn.commit()
+        jobs.save_ssim(jid, 0.9712)
+        self.assertEqual(self.job(jid)["message"], "completado y verificado")
+
+    def test_ssim_sin_original_lo_dice_sin_llamar_a_ffmpeg(self):
+        # esperando turno la biblioteca movió el original: no buscarlo con
+        # ffmpeg (daba «No such file or directory»)
+        jid = self.add_done("local")
+        self.conn.execute("UPDATE jobs SET ssim_requested = 1 WHERE id = ?", (jid,))
+        self.conn.commit()
+        os.remove(self.orig)
+        with mock.patch.object(jobs, "compute_ssim_detail") as falso:
+            jobs._ssim_job(self.job(jid))
+        falso.assert_not_called()
+        job = self.job(jid)
+        self.assertIsNone(job["ssim"])
+        self.assertIn("original", job["message"])
+        self.assertEqual(job["ssim_requested"], 0)
+
+    def test_ssim_pendiente_se_hace_entre_trabajos(self):
+        # con una conversión a la vez la cola llena dejaba el análisis esperando
+        # para siempre; el bucle lo hace cuando queda un hueco de verdad
+        jid = self.add_done("local")
+        self.conn.execute("UPDATE jobs SET ssim_requested = 1 WHERE id = ?", (jid,))
+        self.conn.commit()
+        with mock.patch.object(jobs, "compute_ssim_detail",
+                               return_value=(0.9812, [])) as cs:
+            self.assertTrue(jobs._ssim_tick(bloqueante=True))
+        cs.assert_called_once()
+        self.assertAlmostEqual(self.job(jid)["ssim"], 0.9812)
+        self.assertFalse(jobs._ssim_tick(bloqueante=True))   # ya no queda nada
+
+    def test_ssim_no_se_lanza_si_este_servidor_convierte(self):
+        jid = self.add_done("local")
+        self.conn.execute("UPDATE jobs SET ssim_requested = 1 WHERE id = ?", (jid,))
+        self.conn.commit()
+        with mock.patch.dict(jobs._local, {7: {"pid": 1}}), \
+                mock.patch.object(jobs, "compute_ssim_detail") as falso:
+            self.assertFalse(jobs._ssim_tick(bloqueante=True))
+        falso.assert_not_called()
+        self.assertEqual(self.job(jid)["ssim_requested"], 1)
+
+    def test_original_que_ya_no_esta_se_para_antes_de_handbrake(self):
+        # si la biblioteca movió el fichero, HandBrake salía con código 2
+        # («No title found»); ahora se dice qué pasó y no se llega a lanzarlo
+        jid = self.add_job("movida.mkv")
+        with mock.patch.object(jobs, "_run") as corre:
+            r = jobs.claim("local")
+        self.assertIsInstance(r, dict)
+        self.assertIn("error", r)
+        corre.assert_not_called()
+        job = self.job(jid)
+        self.assertEqual(job["status"], "error")
+        self.assertIn("ya no existe", job["message"])
+
+    def test_original_presente_se_construye_el_comando(self):
+        self.write(self.orig, b"Q")
+        jid = self.add_job("Q.mkv")
+        with mock.patch.object(jobs, "_audio_plan", return_value=([], "")):
+            cmd, _out, _note = jobs._build_cmd(self.job(jid))
+        self.assertIn(self.orig, cmd)
+
 
 class TestSustitucion(Base):
     def setUp(self):
@@ -4029,6 +4094,7 @@ class TestPruebaMientrasConvierte(Base):
         enc = self.add_job("encode.mkv", status="running", worker="nas")
         t1 = self.add_job("prueba1.mkv", worker="nas", **self._trabajo_prueba())
         self.add_job("prueba2.mkv", worker="nas", **self._trabajo_prueba())
+        self.write(os.path.join(LIB, "Peliculas", "normal.mkv"), b"N")
         self.add_job("normal.mkv", worker="nas")
         res = jobs.claim("nas", extra=True)
         self.assertEqual(res["job_id"], t1)
@@ -4044,6 +4110,7 @@ class TestPruebaMientrasConvierte(Base):
         settings.update({"tests_while_encoding": True, "worker_slots": "nas=2"})
         self.add_job("prueba1.mkv", worker="nas", **self._trabajo_prueba(status="running"))
         self.add_job("prueba2.mkv", worker="nas", **self._trabajo_prueba())
+        self.write(os.path.join(LIB, "Peliculas", "normal.mkv"), b"N")
         nid = self.add_job("normal.mkv", worker="nas")
         res = jobs.claim("nas")
         self.assertEqual(res["job_id"], nid)
