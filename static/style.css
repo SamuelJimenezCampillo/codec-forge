@@ -785,7 +785,8 @@ input[type=search]:focus{box-shadow:var(--ring)}
 #view-queue .job .btn[data-act],#view-queue .job .qmove .btn,
 #view-tests .testcard .btn[data-tact],
 #bulkreplace,#bulkresume,#bulkpause,#bulkretry,#bulktop,#bulkbottom,#bulkworkergo,
-#bulkssim,#bulkundo,#bulkcancel,#bulkdel,#bulkdelout,#bulkclear,#replacestop,#holdbtn.ghost{
+#bulkssim,#bulkundo,#bulkcancel,#bulkdel,#bulkdelout,#bulkclear,#replacestop,#holdbtn.ghost,
+#tbulkfull,#tbulkcancel,#tbulkdel,#tbulkclear{
   --c:var(--accent);
   background:color-mix(in srgb,var(--c) 14%,transparent) !important;
   color:color-mix(in srgb,var(--c) 85%,var(--txt)) !important;
@@ -794,13 +795,13 @@ input[type=search]:focus{box-shadow:var(--ring)}
 #view-queue .job .btn[data-act]:hover,#view-tests .testcard .btn[data-tact]:hover,
 .jobselbar .btn:hover{background:color-mix(in srgb,var(--c) 24%,transparent) !important;filter:none}
 #view-queue .job .btn[data-act="cancel"],#view-queue .job .btn[data-act="del"],
-#bulkcancel,#bulkdel,#bulkdelout,#replacestop,#view-tests .testcard .btn[data-tact="del"]{--c:var(--other)}
+#bulkcancel,#bulkdel,#bulkdelout,#replacestop,#tbulkdel,#view-tests .testcard .btn[data-tact="del"]{--c:var(--other)}
 #view-queue .job .btn[data-act="pause"],#bulkpause,#holdbtn.ghost,
-#view-tests .testcard .btn[data-tact="cancel"]{--c:var(--h264)}
-#view-queue .job .btn[data-act="resume"],#bulkresume,#bulkreplace{--c:var(--h265)}
+#tbulkcancel,#view-tests .testcard .btn[data-tact="cancel"]{--c:var(--h264)}
+#view-queue .job .btn[data-act="resume"],#bulkresume,#bulkreplace,#tbulkfull{--c:var(--h265)}
 #view-queue .job .btn[data-act="undo"],#bulkundo{--c:#f97316}
 #view-queue .job .btn[data-act="ssim"],#bulkssim{--c:var(--av1)}
-#view-queue .job .btn[data-act="log"],#view-queue .job .btn[data-act="dequeue"],#bulkclear{--c:var(--dim)}
+#view-queue .job .btn[data-act="log"],#view-queue .job .btn[data-act="dequeue"],#bulkclear,#tbulkclear{--c:var(--dim)}
 /* la acción principal de una conversión terminada, sólida */
 #view-queue .job .btn[data-act="replace"],#view-tests .testcard .btn[data-tact="full"]{
   --c:var(--h265);background:var(--h265) !important;color:var(--on-accent) !important;border-color:transparent !important}

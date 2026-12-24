@@ -6273,24 +6273,82 @@ def list_tests(limit=50):
     return out
 
 
-def tests_counts():
+def test_briefs():
+    """Todas las pruebas de la pestaña Prueba, resumidas y sin el límite de la
+    lista: {id, status, active, encoding}. `active` cuenta también la de la
+    escena muy movida; `encoding`, que alguna de las dos está convirtiendo ya."""
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            "SELECT t.id, t.status,"
+            " MAX(CASE WHEN h.status IN ('queued','running') THEN 1 ELSE 0 END) AS hija,"
+            " MAX(CASE WHEN h.status = 'running' THEN 1 ELSE 0 END) AS hija_run"
+            " FROM jobs t LEFT JOIN jobs h ON h.parent_test = t.id AND h.kind = 'test'"
+            " WHERE t.kind = 'test' AND COALESCE(t.tune_id, 0) = 0"
+            " AND COALESCE(t.parent_test, 0) = 0"
+            " GROUP BY t.id ORDER BY t.id DESC").fetchall()
+    finally:
+        conn.close()
+    return [{"id": r["id"], "status": r["status"],
+             "active": r["status"] in ("queued", "running") or bool(r["hija"]),
+             "encoding": r["status"] == "running" or bool(r["hija_run"])} for r in rows]
+
+
+def tests_counts(briefs=None):
     """Cuántas pruebas de la pestaña Prueba se pueden borrar y cuántas están en
     marcha (contando las de la escena muy movida), sin depender del límite de
     la lista. Mismo criterio que delete_all_tests."""
-    conn = db.connect()
-    try:
-        fila = conn.execute(
-            "SELECT"
-            " SUM(CASE WHEN t.status IN ('queued','running') OR EXISTS ("
-            "   SELECT 1 FROM jobs h WHERE h.kind = 'test' AND h.parent_test = t.id"
-            "   AND h.status IN ('queued','running')) THEN 1 ELSE 0 END),"
-            " COUNT(*) FROM jobs t WHERE t.kind = 'test'"
-            " AND COALESCE(t.tune_id, 0) = 0 AND COALESCE(t.parent_test, 0) = 0").fetchone()
-    finally:
-        conn.close()
-    total = int(fila[1] or 0)
-    en_marcha = int(fila[0] or 0)
-    return {"clearable": total - en_marcha, "running": en_marcha}
+    briefs = test_briefs() if briefs is None else briefs
+    en_marcha = sum(1 for b in briefs if b["active"])
+    return {"clearable": len(briefs) - en_marcha, "running": en_marcha}
+
+
+TEST_BULK_ACTIONS = ("cancel", "delete", "full")
+
+
+def bulk_tests(action, ids):
+    """El botón de cada tarjeta de Prueba, para muchas a la vez: cancelar,
+    borrar o convertir completamente. Las que no admiten la acción se saltan
+    con su motivo. Devuelve (hechas, [{id, error}])."""
+    if action not in TEST_BULK_ACTIONS:
+        raise ValueError(_T("acción desconocida", "unknown action"))
+    info = {b["id"]: b for b in test_briefs()}
+    pedidas = sorted({int(i) for i in ids})      # en el orden en que se lanzaron
+    if action == "cancel":
+        # las que esperan, antes que las que convierten: al soltar la máquina
+        # no debe arrancar otra que también se iba a cancelar
+        pedidas.sort(key=lambda i: bool(info.get(i, {}).get("encoding")))
+    hechas, errores = [], []
+    for tid in pedidas:
+        b = info.get(tid)
+        try:
+            if not b:
+                ok, err = False, _T("no existe esa prueba", "no such test")
+            elif action == "cancel":
+                # con la principal ya terminada, cancel() solo para la de la
+                # escena muy movida y devuelve False: también cuenta
+                solo_hija = b["active"] and b["status"] not in ("queued", "running")
+                ok = b["active"] and (cancel(tid) or solo_hija)
+                err = _T("la prueba no está en marcha", "the test is not running")
+            elif action == "delete":
+                ok, _rutas, err = delete_test(tid)
+            elif b["active"] or b["status"] != "done":
+                ok, err = False, _T("la prueba no ha terminado bien",
+                                    "the test has not finished successfully")
+            else:
+                aviso = full_test(tid).get("warning")
+                ok = not aviso
+                err = aviso and _T(f"encolada, pero la prueba no se pudo borrar: {aviso}",
+                                   f"queued, but the test could not be deleted: {aviso}")
+        except ValueError as e:
+            ok, err = False, str(e)
+        except Exception as e:  # noqa: BLE001
+            ok, err = False, f"{type(e).__name__}: {e}"[:200]
+        if ok:
+            hechas.append(tid)
+        else:
+            errores.append({"id": tid, "error": err or _T("no se pudo", "could not")})
+    return hechas, errores
 
 
 def delete_all_tests():

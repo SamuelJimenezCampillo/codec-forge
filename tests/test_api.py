@@ -710,6 +710,86 @@ class TestCopiaParaSafari(Base):
         self.assertIn("/p/e.mp4", jobs._compat)          # el error se sigue viendo
 
 
+class TestPruebasEnBloque(Base):
+    """Selección múltiple en la pestaña Prueba: cancelar, borrar y convertir."""
+
+    def bulk(self, action, ids):
+        c = TestClient(main.app, base_url=URL)
+        return c.post("/api/tests/bulk", json={"action": action, "ids": ids})
+
+    def test_cancela_las_que_estan_en_marcha_y_salta_las_demas(self):
+        cola = self.add_job("P1.mkv", kind="test")
+        remota = self.add_job("P2.mkv", status="running", kind="test", worker="nas")
+        hecha = self.add_job("P3.mkv", status="done", kind="test")
+        conv = self.add_job("P4.mkv")
+        d = self.bulk("cancel", [cola, remota, hecha, conv]).json()
+        self.assertEqual(sorted(d["done"]), [cola, remota])
+        self.assertEqual({e["id"] for e in d["errors"]}, {hecha, conv})
+        self.assertEqual(self.job(cola)["status"], "canceled")
+        self.assertEqual(self.job(remota)["cancel_requested"], 1)
+        self.assertEqual(self.job(conv)["status"], "queued")      # la cola no se toca
+
+    def test_cancela_antes_las_que_esperan(self):
+        marcha = self.add_job("P1.mkv", status="running", kind="test", worker="nas")
+        cola = self.add_job("P2.mkv", kind="test", worker="nas")
+        orden = []
+        with mock.patch.object(jobs, "cancel", side_effect=lambda i: orden.append(i) or True):
+            self.bulk("cancel", [marcha, cola])
+        self.assertEqual(orden, [cola, marcha])
+
+    def test_cancelar_alcanza_a_la_escena_movida_de_una_ya_terminada(self):
+        padre = self.add_job("P1.mkv", status="done", kind="test")
+        hija = self.add_job("P1.mkv", kind="test", parent_test=padre)
+        d = self.bulk("cancel", [padre]).json()
+        self.assertEqual((d["done"], d["errors"]), ([padre], []))
+        self.assertEqual(self.job(hija)["status"], "canceled")
+        self.assertEqual(self.job(padre)["status"], "done")
+
+    def test_borra_solo_las_elegidas_y_nunca_las_que_estan_en_marcha(self):
+        vid = self.write(os.path.join(OUT, "pruebas", "b1.mkv"), b"x")
+        self.addCleanup(lambda: os.path.exists(vid) and os.unlink(vid))
+        una = self.add_job("P1.mkv", status="done", kind="test", out_path=vid)
+        otra = self.add_job("P2.mkv", status="error", kind="test")
+        marcha = self.add_job("P3.mkv", status="running", kind="test")
+        afinado = self.add_job("P4.mkv", status="done", kind="test", tune_id=7)
+        d = self.bulk("delete", [una, marcha, afinado]).json()
+        self.assertEqual(d["done"], [una])
+        self.assertEqual({e["id"] for e in d["errors"]}, {marcha, afinado})
+        self.assertFalse(os.path.exists(vid))
+        quedan = {r[0] for r in self.conn.execute("SELECT id FROM jobs").fetchall()}
+        self.assertEqual(quedan, {otra, marcha, afinado})
+
+    def test_convierte_del_todo_solo_las_que_terminaron_bien(self):
+        rutas = [self.write(os.path.join(LIB, "Peliculas", f"B{n}.mkv"), b"x") for n in (1, 2)]
+        for r in rutas:
+            self.addCleanup(os.remove, r)
+        a, b = (self.add_job(os.path.basename(r), status="done", kind="test", worker="nas",
+                             preset_full=PRESET) for r in rutas)
+        mal = self.add_job("B3.mkv", status="error", kind="test", worker="nas")
+        d = self.bulk("full", [b, a, mal]).json()
+        self.assertEqual(d["done"], [a, b])
+        self.assertEqual([e["id"] for e in d["errors"]], [mal])
+        filas = self.conn.execute("SELECT name, preset_full, worker FROM jobs"
+                                  " WHERE COALESCE(kind, '') != 'test' ORDER BY priority").fetchall()
+        self.assertEqual([tuple(f) for f in filas],
+                         [("B1.mkv", PRESET, "nas"), ("B2.mkv", PRESET, "nas")])
+        self.assertIsNone(self.job(a))
+        self.assertIsNotNone(self.job(mal))
+
+    def test_peticiones_no_validas(self):
+        self.assertEqual(self.bulk("cancel", []).status_code, 400)
+        self.assertEqual(self.bulk("explotar", [1]).status_code, 400)
+
+    def test_la_lista_trae_el_resumen_de_todas(self):
+        ids = [self.add_job(f"T{n}.mkv", status="done", kind="test") for n in range(3)]
+        self.add_job("T0.mkv", status="running", kind="test", parent_test=ids[0])
+        self.add_job("Afinado.mkv", status="done", kind="test", tune_id=7)
+        d = TestClient(main.app, base_url=URL).get("/api/tests?limit=1").json()
+        self.assertEqual(len(d["tests"]), 1)
+        self.assertEqual([t["id"] for t in d["all"]], ids[::-1])
+        self.assertEqual([t["active"] for t in d["all"]], [False, False, True])
+
+
 class TestBorrarTodasLasPruebas(Base):
     """«Borrar todas las pruebas»: las terminadas se van; las en marcha y las
     del afinado se quedan."""

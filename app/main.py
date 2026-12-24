@@ -883,7 +883,26 @@ def test_create(req: TestRequest):
 
 @app.get("/api/tests")
 def test_list(limit: int = 50):
-    return {"tests": jobs.list_tests(limit), **jobs.tests_counts()}
+    # `all`: todas, resumidas, para la selección múltiple (la lista va limitada)
+    todas = jobs.test_briefs()
+    return {"tests": jobs.list_tests(limit), "all": todas, **jobs.tests_counts(todas)}
+
+
+class TestBulk(BaseModel):
+    action: str
+    ids: list[int]
+
+
+@app.post("/api/tests/bulk")
+def test_bulk(body: TestBulk):
+    """Cancelar, borrar o convertir completamente muchas pruebas a la vez."""
+    if not body.ids:
+        raise HTTPException(400, jobs._T("sin pruebas seleccionadas", "no tests selected"))
+    try:
+        hechas, errores = jobs.bulk_tests(body.action, body.ids)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"done": hechas, "errors": errores}
 
 
 @app.post("/api/tests/clear")

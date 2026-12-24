@@ -32,6 +32,8 @@ const state = {
   // cargado en la lista o no: con «Seleccionar todo» pueden ser miles
   jobInfo: new Map(),
   tests: [],         // pruebas de conversión de la pestaña Prueba
+  testsAll: [],      // todas ellas resumidas ({id, status, active…}): la lista va limitada
+  testSel: new Set(),
   // filtros: ocultar ficheros con una conversión terminada sin sustituir
   hideConvertedLib: localStorage.getItem("hideConvertedLib") === "1",
   hideConvertedPending: localStorage.getItem("hideConvertedPending") !== "0",
@@ -84,6 +86,7 @@ const I18N = {
     "lib.test.title": "Convierte tres fragmentos de 20 s de distintas partes del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
     "tests.title": "Prueba de conversión",
     "tests.clear": "Borrar todas las pruebas",
+    "tests.selectall.title": "Marcar o desmarcar todas las pruebas",
     "tests.subtitle": "Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
     "tests.empty": "No hay pruebas.",
     "tests.motion": "Escena muy movida (10 s)",
@@ -127,6 +130,7 @@ const I18N = {
     "lib.test.title": "Converts three 20 s clips from different parts of the video and checks them like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
     "tests.title": "Conversion test",
     "tests.clear": "Delete all tests",
+    "tests.selectall.title": "Check or uncheck every test",
     "tests.subtitle": "Converts three 20 s clips from different parts of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
     "tests.empty": "No tests yet.",
     "tests.motion": "High-motion scene (10 s)",
@@ -2241,6 +2245,7 @@ function testCardHtml(t) {
   ].filter(Boolean).join(" ");
   return `<div class="job testcard ${t.status}" data-id="${t.id}">
     <div class="jobtop">
+      ${preparando ? "" : `<label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" data-testpick="${t.id}"${state.testSel.has(t.id) ? " checked" : ""}></label>`}
       <div class="jobname" title="${esc(t.path || t.name)}">${esc(t.name)}</div>
       <span class="st ${t.status}">${statusLabel(t.status)}</span>
     </div>
@@ -2284,6 +2289,8 @@ function renderTests(list) {
     let el = existentes.get(id);
     if (el && el.dataset.sig === sig) {
       keep.add(el);
+      const pick = el.querySelector("[data-testpick]");
+      if (pick) pick.checked = state.testSel.has(t.id);
       const bar = el.querySelector("[data-testbar]");
       if (bar) bar.style.width = (t.status === "done" ? 100 : Math.max(0, Math.min(100, Number(t.progress) || 0))) + "%";
       const pctEl = el.querySelector("[data-testpct]");
@@ -2325,8 +2332,12 @@ async function pollTests() {
     const d = await r.json();
     if (seq !== pollTests._seq) return;
     state.tests = d.tests || [];
+    state.testsAll = d.all || [];
     state.testsClear = { clearable: d.clearable || 0, running: d.running || 0 };
+    const vivas = new Set(state.testsAll.map((t) => t.id));
+    state.testSel.forEach((id) => { if (!vivas.has(id)) state.testSel.delete(id); });
     renderTests(state.tests);
+    renderTestSelBar();
     $("#testsclear").hidden = !state.testsClear.clearable;
     activo = state.tests.some((t) => t.status === "queued" || t.status === "running"
       || (t.motion && (t.motion.status === "queued" || t.motion.status === "running")));
@@ -2337,6 +2348,107 @@ async function pollTests() {
   clearTimeout(pollTests._t);
   pollTests._t = setTimeout(pollTests, activo ? 1500 : 15000);
 }
+
+/* ---- selección múltiple en Prueba: como la de la cola ---- */
+const TEST_CAN = {
+  full: (t) => t.status === "done" && !t.active,
+  cancel: (t) => t.active,
+  delete: (t) => !t.active,
+};
+const selectedTests = (can) => state.testsAll.filter((t) => state.testSel.has(t.id) && (!can || can(t)));
+
+function renderTestSelBar() {
+  const total = state.testsAll.length, n = selectedTests().length;
+  $("#testall").hidden = !total;
+  const all = $("#testselectall");
+  all.checked = total > 0 && n === total;
+  all.indeterminate = n > 0 && n < total;
+  $("#testbars").hidden = !n;
+  if (state.testBulkBusy) return;            // «Trabajando…» hasta que acabe
+  $("#testselcount").textContent = L(`${n} seleccionada${n === 1 ? "" : "s"}`, `${n} selected`);
+  $("#tbulkclear").textContent = L("Limpiar selección", "Clear selection");
+  const boton = (id, k, una, varias) => {
+    const c = selectedTests(TEST_CAN[k]).length;
+    $(id).hidden = !c;
+    $(id).textContent = c > 1 ? varias(c) : una;
+  };
+  boton("#tbulkfull", "full", L("Convertir completamente", "Convert full video"),
+        (c) => L(`Convertir ${c} completamente`, `Convert ${c} full videos`));
+  boton("#tbulkcancel", "cancel", L("Cancelar", "Cancel"), (c) => L(`Cancelar ${c}`, `Cancel ${c}`));
+  boton("#tbulkdel", "delete", L("Borrar prueba", "Delete test"), (c) => L(`Borrar ${c} pruebas`, `Delete ${c} tests`));
+}
+
+async function runTestBulk(action, confirmArg) {
+  if (state.testBulkBusy) return;
+  const ids = selectedTests(TEST_CAN[action]).map((t) => t.id);
+  if (!ids.length || !await askConfirm(confirmArg(ids.length)) || state.testBulkBusy) return;
+  state.testBulkBusy = true;
+  $("#testselbar").classList.add("busy");
+  $("#testselcount").textContent = L("Trabajando…", "Working…");
+  try {
+    const r = await fetch("/api/tests/bulk", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, ids }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.detail || L("No se pudo", "Could not"), "bad", 8000); return; }
+    const n = (d.done || []).length, errs = d.errors || [];
+    let msg = action === "cancel" ? L(`${n} cancelada(s)`, `${n} cancelled`)
+      : action === "delete" ? L(`${n} borrada(s)`, `${n} deleted`)
+      : L(`${n} conversión(es) completa(s) encolada(s)`, `${n} full conversion(s) queued`);
+    if (errs.length) msg += L(` · ${errs.length} no se pudieron (siguen marcadas) — `, ` · ${errs.length} could not (still selected) — `) + reasonsText(errs);
+    toast(msg, errs.length ? "bad" : "ok", errs.length ? 10000 : 4000);
+    // las hechas se desmarcan; lo que no se pudo sigue marcado, para verlo
+    (d.done || []).forEach((id) => state.testSel.delete(id));
+  } catch (e) {
+    toast(L("No se pudo hablar con el servidor: no se sabe si se hizo. Mira la lista antes de repetirlo.",
+            "Could not reach the server: it is unknown whether it was done. Check the list before retrying."), "bad", 9000);
+  } finally {
+    state.testBulkBusy = false;
+    $("#testselbar").classList.remove("busy");
+    renderTests(state.tests);
+    renderTestSelBar();
+    pollTests();
+  }
+}
+
+$("#tbulkcancel").addEventListener("click", () => runTestBulk("cancel", (n) => ({
+  title: n === 1 ? L("¿Cancelar la prueba?", "Cancel the test?") : L(`¿Cancelar ${n} pruebas?`, `Cancel ${n} tests?`),
+  text: L("Las que se están convirtiendo se cortan y pierden lo que llevaban.",
+          "Those converting stop and lose their progress."),
+  ok: n === 1 ? L("Cancelar la prueba", "Cancel the test") : L(`Cancelar ${n} pruebas`, `Cancel ${n} tests`),
+  cancel: L("Volver", "Go back"), danger: true,
+})));
+$("#tbulkdel").addEventListener("click", () => runTestBulk("delete", (n) => ({
+  title: n === 1 ? L("¿Borrar la prueba?", "Delete the test?") : L(`¿Borrar ${n} pruebas?`, `Delete ${n} tests?`),
+  text: L("Se borran también sus vídeos de Convertidos/pruebas (no se puede deshacer).",
+          "Their videos in Convertidos/pruebas are deleted too (cannot be undone)."),
+  ok: L(`Borrar ${n}`, `Delete ${n}`), danger: true,
+})));
+$("#tbulkfull").addEventListener("click", () => runTestBulk("full", (n) => ({
+  title: n === 1 ? L("¿Encolar la conversión completa?", "Queue the full conversion?")
+                 : L(`¿Encolar ${n} conversiones completas?`, `Queue ${n} full conversions?`),
+  text: L("Cada una con el perfil y la máquina de su prueba. Las pruebas encoladas se borran.",
+          "Each with its test's profile and machine. The queued tests are deleted."),
+  ok: L(`Encolar ${n}`, `Queue ${n}`), danger: false,
+})));
+$("#tbulkclear").addEventListener("click", () => {
+  state.testSel.clear();
+  renderTests(state.tests);
+  renderTestSelBar();
+});
+$("#testselectall").addEventListener("change", (e) => {
+  state.testSel = new Set(e.target.checked ? state.testsAll.map((t) => t.id) : []);
+  renderTests(state.tests);
+  renderTestSelBar();
+});
+$("#tests").addEventListener("change", (e) => {
+  const cb = e.target.closest && e.target.closest("[data-testpick]");
+  if (!cb) return;
+  const id = Number(cb.dataset.testpick);
+  if (cb.checked) state.testSel.add(id); else state.testSel.delete(id);
+  renderTestSelBar();
+});
 
 $("#testsclear").addEventListener("click", async () => {
   const c = state.testsClear || {};

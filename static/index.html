@@ -153,6 +153,23 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
     </div>
     <button class="btn ghost" id="testsclear" hidden data-i18n="tests.clear">Borrar todas las pruebas</button>
   </div>
+  <div class="queuebars" id="testbars" hidden>
+    <div class="jobselbar" id="testselbar">
+      <span id="testselcount">0 seleccionadas</span>
+      <!-- las mismas acciones que cada tarjeta; solo se ven las que admite
+           alguna seleccionada -->
+      <button class="btn tiny" id="tbulkfull" hidden>Convertir completamente</button>
+      <button class="btn tiny ghost" id="tbulkcancel" hidden>Cancelar</button>
+      <button class="btn tiny ghost danger" id="tbulkdel" hidden>Borrar</button>
+      <button class="btn tiny ghost" id="tbulkclear">Limpiar selección</button>
+    </div>
+  </div>
+  <div class="joball" id="testall" hidden>
+    <label class="jpickall" data-i18n-title="tests.selectall.title"
+           title="Marcar o desmarcar todas las pruebas">
+      <input type="checkbox" id="testselectall"> <span data-i18n="queue.selectall">Seleccionar todo</span>
+    </label>
+  </div>
   <div id="tests" class="tests"></div>
   <div class="empty" id="testsempty" hidden data-i18n="tests.empty">No hay pruebas.</div>
 </section>
