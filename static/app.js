@@ -446,7 +446,7 @@ function applyFoldersLimit() {
     bar.innerHTML = `<button class="btn tiny ghost" id="folderscollapse">${esc(L("Ver solo 2 filas", "Show only 2 rows"))}</button>`;
   } else {
     bar.innerHTML = `<button class="btn tiny ghost" id="foldersexpand">${esc(L(`Ver todas las carpetas (${total})`, `Show all folders (${total})`))}</button>
-      <span class="dim small">${esc(L(`Se ven 2 filas de ${total}`, `Showing 2 rows of ${total}`))}</span>`;
+      <span class="dim small">${esc(L(`Se ven 2 filas de ${total} · el resto está desplegable`, `Showing 2 rows of ${total} · the rest is one click away`))}</span>`;
   }
   bar.querySelector("button").onclick = () => {
     state.foldersOpen = !state.foldersOpen;
@@ -6606,7 +6606,7 @@ function pendingFromParams(p) {
   applyI18n();
   moveTabIndicator(true);
   // la vista desde el principio (si no, se ve un parpadeo de la Biblioteca)
-  const v0 = ["home", "queue", "tests", "pending", "presets", "settings"].includes(p.get("v")) ? p.get("v") : "home";
+  const v0 = ["home", "lib", "queue", "tests", "pending", "presets", "settings"].includes(p.get("v")) ? p.get("v") : "home";
   setView(v0);
   await loadPresets();
   await loadWorkers();
