@@ -1113,3 +1113,12 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 .nowhead{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
 .nowname{font-weight:600;font-size:13px;overflow-wrap:anywhere}
 .nowpct{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600}
+
+/* ---------- aviso de originales movidos o borrados ---------- */
+.missingbar{margin:8px 18px 0;max-width:1100px;background:color-mix(in srgb,var(--h264) 12%,var(--panel));border:1px solid color-mix(in srgb,var(--h264) 45%,var(--line));border-left:3px solid var(--h264);border-radius:10px;padding:10px 14px;display:flex;flex-direction:column;gap:8px}
+.missingbar[hidden]{display:none}
+.missinghead{font-weight:600;font-size:13px}
+.missingrow{background:var(--panel2);border-radius:8px;padding:8px 10px}
+.missingmain{display:flex;flex-direction:column;gap:4px;font-size:13px;min-width:0}
+.missingmain code{overflow-wrap:anywhere}
+.missingopt{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:3px 0}

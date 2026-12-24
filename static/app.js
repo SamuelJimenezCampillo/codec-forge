@@ -3806,6 +3806,7 @@ async function pollJobs() {
     if (!pollJobs._w || Date.now() - pollJobs._w > 20000) {
       pollJobs._w = Date.now();
       loadWorkers();
+      loadMissing();
     }
     const r = await fetch(jobsUrl());
     if (r.status === 401) { location.href = "/login"; return; }   // la sesión caducó
@@ -6788,6 +6789,7 @@ async function loadHome() {
     return;
   }
   renderHome(d);
+  loadMissing();
   clearTimeout(loadHome._t);
   if (state.view === "home") loadHome._t = setTimeout(loadHome, 10000);
 }
@@ -6886,3 +6888,54 @@ function renderHome(d) {
     </div>`).join("")
     : `<div class="dim small">${esc(q.queued ? L(`Nada convirtiendo ahora; ${q.queued} en cola.`, `Nothing converting now; ${q.queued} queued.`) : L("Nada convirtiendo ahora.", "Nothing converting now."))}</div>`;
 }
+
+/* ---------------- originales que ya no están donde la app los busca ---------------- */
+async function loadMissing() {
+  let lista;
+  try {
+    const r = await fetch("/api/missing");
+    if (!r.ok) return;
+    lista = (await r.json()).missing || [];
+  } catch (e) { return; }
+  const est = {
+    queued: L("en cola", "queued"), paused: L("en pausa", "paused"),
+    running: L("convirtiendo", "converting"), error: L("con error", "failed"),
+    done: L("pendiente de medir la calidad", "quality check pending"),
+  };
+  const html = lista.length ? `
+    <div class="missinghead">⚠ ${esc(L(`Originales que ya no están donde la app los busca (${lista.length})`, `Originals no longer where the app looks for them (${lista.length})`))}</div>
+    ${lista.map((j) => `<div class="missingrow">
+      <div class="missingmain">
+        <b>${esc(j.name || "")}</b> <span class="dim small">· ${esc(est[j.status] || j.status || "")}</span>
+        <div class="dim small">${esc(L("apunta a", "points to"))}: <code>${esc(j.path)}</code></div>
+        ${(j.opciones || []).map((p) => `<div class="missingopt"><code>${esc(p)}</code>
+          <button class="btn tiny" data-relink="${j.id}" data-path="${esc(p)}">${esc(L("Usar esta ruta", "Use this path"))}</button></div>`).join("")
+          || `<div class="dim small">${esc(L("No encuentro el mismo fichero en otro sitio: hay que volver a elegirlo en la biblioteca.", "Can't find the same file anywhere else: pick it again in the library."))}</div>`}
+      </div>
+    </div>`).join("")}` : "";
+  for (const id of ["#missingbar", "#homemissing"]) {
+    const el = $(id);
+    if (!el) continue;
+    el.hidden = !lista.length;
+    el.innerHTML = html;
+  }
+}
+
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-relink]");
+  if (!b || b.disabled) return;
+  b.disabled = true;
+  try {
+    const r = await fetch(`/api/missing/${b.dataset.relink}/relink`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: b.dataset.path }),
+    });
+    if (!r.ok) throw new Error((await r.text()) || ("HTTP " + r.status));
+    b.textContent = L("✓ Ruta actualizada", "✓ Path updated");
+    pollJobs();
+    await loadMissing();
+  } catch (e) {
+    b.disabled = false;
+    b.textContent = L("No se pudo: ", "Failed: ") + (e.message || "");
+  }
+});

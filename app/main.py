@@ -795,6 +795,10 @@ def presets_stats_clear(body: PresetStats):
     return {"deleted": deleted}
 
 
+class RelinkRequest(BaseModel):
+    path: str
+
+
 @app.get("/api/jobs")
 def job_list(filter: str = "", limit: int = 200, logs: str = ""):
     """Cola por páginas: la web pide más al deslizar. `counts` cuenta todos los
@@ -812,6 +816,23 @@ def job_list(filter: str = "", limit: int = 200, logs: str = ""):
 def api_summary():
     """Lo ya conseguido (para la pestaña Inicio) y cómo va la cola."""
     return insights.summary()
+
+
+@app.get("/api/missing")
+def api_missing():
+    """Trabajos en espera cuyo original ya no está, con posibles rutas nuevas."""
+    return {"missing": insights.faltan()}
+
+
+@app.post("/api/missing/{job_id}/relink")
+def api_relink(job_id: int, req: RelinkRequest):
+    """Repunta el trabajo a la ruta nueva que se le diga."""
+    try:
+        return insights.reanudar(job_id, req.path)
+    except KeyError:
+        raise HTTPException(404, "trabajo no encontrado")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/jobs")

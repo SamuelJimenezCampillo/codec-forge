@@ -138,3 +138,80 @@ def summary():
                   "finished": ultimo.get("finished")} if ultimo else None),
         "at": ahora,
     }
+
+
+# ---------------------------------------------------------------------------
+# Originales movidos o borrados (la biblioteca se ha reorganizado debajo)
+# ---------------------------------------------------------------------------
+
+def _candidatos(conn, job):
+    """Dónde puede estar ahora el original: por nombre y, si no, por tamaño."""
+    ruta = job.get("path") or ""
+    base = os.path.basename(ruta)
+    opciones = []
+    if base:
+        for (p,) in conn.execute("SELECT path FROM files WHERE name = ?", (base,)):
+            if p != ruta and os.path.isfile(p) and p not in opciones:
+                opciones.append(p)
+    if not opciones and job.get("size"):
+        dur = job.get("duration") or 0
+        for (p,) in conn.execute(
+                "SELECT path FROM files WHERE size = ? AND COALESCE(duration, 0) BETWEEN ? AND ?",
+                (job["size"], dur - 2, dur + 2)):
+            if p != ruta and os.path.isfile(p) and p not in opciones:
+                opciones.append(p)
+        # por tamaño a secas solo vale si no hay duda
+        if len(opciones) > 1:
+            opciones = opciones[:5]
+    return opciones[:5]
+
+
+def faltan():
+    """Trabajos en espera cuyo original ya no está, con la ruta nueva si se encuentra."""
+    conn = db.connect()
+    filas = [dict(r) for r in conn.execute(
+        "SELECT id, name, path, rel, status, size, duration, worker, message, ssim_requested"
+        " FROM jobs WHERE COALESCE(kind, '') NOT IN ('bench', 'test')"
+        " AND (status IN ('queued', 'paused', 'running', 'error')"
+        "      OR (status = 'done' AND ssim_requested = 1))"
+        " ORDER BY id").fetchall()]
+    avisos = []
+    for r in filas:
+        if not r["path"] or os.path.exists(r["path"]):
+            continue
+        avisos.append({"id": r["id"], "name": r["name"], "path": r["path"],
+                       "rel": r.get("rel"), "status": r["status"],
+                       "opciones": _candidatos(conn, r)})
+    conn.close()
+    return avisos
+
+
+def reanudar(job_id, ruta):
+    """Repunta un trabajo a la ruta nueva del original (dentro de la biblioteca)."""
+    if not ruta or not os.path.isfile(ruta):
+        raise ValueError("el fichero nuevo no existe")
+    ruta = os.path.realpath(ruta)
+    if not jobs._inside(jobs.LIBRARY_ROOT, ruta):
+        raise ValueError("la ruta está fuera de la biblioteca")
+    conn = db.connect()
+    fila = conn.execute("SELECT id, status, message FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if not fila:
+        conn.close()
+        raise KeyError(job_id)
+    rel = ruta[len(jobs.LIBRARY_ROOT):].lstrip(os.sep)
+    dato = conn.execute("SELECT size, duration FROM files WHERE path = ?", (ruta,)).fetchone()
+    cambios = "path = ?, rel = ?"
+    args = [ruta, rel]
+    if dato:
+        cambios += ", size = ?, duration = ?"
+        args += [dato[0], dato[1]]
+    msg = fila["message"] or ""
+    if "ya no existe" in msg or "no longer exists" in msg or msg.startswith("SSIM:"):
+        cambios += ", message = NULL"
+        if fila["status"] == "done":
+            cambios += ", ssim_requested = 1"
+    args.append(job_id)
+    conn.execute(f"UPDATE jobs SET {cambios} WHERE id = ?", args)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "id": job_id, "path": ruta, "rel": rel}
