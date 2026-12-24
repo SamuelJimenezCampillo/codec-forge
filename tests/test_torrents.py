@@ -1,5 +1,6 @@
 """Tiempo compartido en torrents: cruce de rutas, mínimo de días y clientes."""
 import json
+import os
 import threading
 import unittest
 import urllib.parse
@@ -79,6 +80,8 @@ class TestClientes(unittest.TestCase):
 
     def test_qbittorrent(self):
         vistos = {"login": None, "info": 0}
+        # la carpeta existe en la biblioteca: su torrent vale para lo que cuelga
+        os.makedirs(torrents.ROOT + "/Pelis/Peli", exist_ok=True)
 
         def h(req, metodo):
             if req.path == "/api/v2/auth/login":
@@ -114,6 +117,8 @@ class TestClientes(unittest.TestCase):
             self.assertEqual(d["torrents"], 2)
             rutas = {e["path"]: e["seconds"] for e in d["entries"]}
             self.assertEqual(rutas, {R + "/Pelis/Peli": 3600, R + "/Otros/s.mkv": 0})
+            hijos = torrents.annotate([R + "/Pelis/Peli/c1.mkv"], d)
+            self.assertEqual(hijos[R + "/Pelis/Peli/c1.mkv"]["seconds"], 3600)
         finally:
             stop()
 

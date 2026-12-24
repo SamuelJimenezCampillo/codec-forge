@@ -107,9 +107,12 @@ def _refresh(cfg, sig):
                 lib = _to_library(it["path"], cfg["path"])
                 if not lib:
                     continue
+                isdir = it.get("dir")
+                if isdir is None:   # qBittorrent no lo dice: se mira en la biblioteca
+                    isdir = os.path.isdir(lib)
                 entries.append({"path": lib, "seconds": int(it.get("seconds") or 0),
                                 "name": it.get("name") or "", "hash": it.get("hash") or "",
-                                "dir": bool(it.get("dir"))})
+                                "dir": bool(isdir)})
             data = _data(cfg, ok=True, entries=entries, torrents=len(raw))
             ttl = TTL_OK
         _cache.update({"at": now, "sig": sig, "ttl": ttl, "data": data})
@@ -167,9 +170,10 @@ def _qbittorrent(cfg):
             path = save + "/" + (t.get("name") or "")
         if not path or path == "/":
             continue
+        # dir se decide al traducir la ruta: la del cliente no existe aquí
         out.append({"path": path, "seconds": t.get("seeding_time") or 0,
                     "name": t.get("name") or "", "hash": t.get("hash") or "",
-                    "dir": os.path.isdir(path)})
+                    "dir": None})
     return out
 
 
