@@ -433,21 +433,24 @@ class TestPruebasApi(Base):
         self.assertFalse(defaults["tests_while_encoding"])
         self.assertFalse(defaults["pause_encode_on_test"])
 
-    def test_ajustes_no_filtran_claves_en_defaults(self):
+    def test_ajustes_no_filtran_ningun_secreto_en_defaults(self):
+        """Cualquier default con pinta de secreto (clave, token, contraseña o
+        secreto) que venga del entorno debe salir vacío al navegador."""
         from app import settings as st_mod
-        viejos = {k: st_mod.DEFAULTS.get(k) for k in ("emby_key", "jellyfin_key", "plex_token")}
-        st_mod.DEFAULTS["emby_key"] = "SECRETO_EMBY"
-        st_mod.DEFAULTS["jellyfin_key"] = "SECRETO_JF"
-        st_mod.DEFAULTS["plex_token"] = "SECRETO_PLEX"
+        secretos = [k for k in st_mod.DEFAULTS
+                    if any(t in k.lower() for t in ("key", "token", "pass", "secret"))]
+        self.assertIn("emby_key", secretos)
+        self.assertIn("jellyfin_key", secretos)
+        viejos = {k: st_mod.DEFAULTS[k] for k in secretos}
+        for k in secretos:
+            st_mod.DEFAULTS[k] = "SECRETO_" + k.upper()
         try:
             r = self.client.get("/api/settings").json()
-            self.assertEqual(r["defaults"]["emby_key"], "")
-            self.assertEqual(r["defaults"]["jellyfin_key"], "")
-            self.assertEqual(r["defaults"]["plex_token"], "")
-            self.assertEqual(r["settings"]["emby_key"], "")
+            for k in secretos:
+                self.assertEqual(r["defaults"][k], "", k)
+                self.assertEqual(r["settings"][k], "", k)
         finally:
-            for k, v in viejos.items():
-                st_mod.DEFAULTS[k] = v
+            st_mod.DEFAULTS.update(viejos)
 
     def test_ajustes_de_autosustituir(self):
         r = self.client.put("/api/settings", json={"values": {
