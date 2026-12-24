@@ -1119,6 +1119,12 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 /* ---------- aviso de originales movidos o borrados ---------- */
 .missingbar{margin:8px 18px 0;max-width:1100px;background:color-mix(in srgb,var(--h264) 12%,var(--panel));border:1px solid color-mix(in srgb,var(--h264) 45%,var(--line));border-left:3px solid var(--h264);border-radius:10px;padding:10px 14px;display:flex;flex-direction:column;gap:8px}
 .missingbar[hidden]{display:none}
+.livebar{margin:8px 18px 0;max-width:1100px;background:color-mix(in srgb,var(--accent) 12%,var(--panel));border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));border-left:3px solid var(--accent);border-radius:10px;padding:10px 14px;display:flex;flex-direction:column;gap:3px;font-size:13px}
+.livebar[hidden]{display:none}
+.livehead{font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.livedot{width:9px;height:9px;border-radius:50%;background:var(--accent);display:inline-block;animation:livepulse 1.6s infinite;flex:none}
+@keyframes livepulse{0%,100%{opacity:1}50%{opacity:.3}}
+.livesub{color:var(--dim);font-size:12px;overflow-wrap:anywhere}
 .missinghead{font-weight:600;font-size:13px}
 .missingrow{background:var(--panel2);border-radius:8px;padding:8px 10px}
 .missingmain{display:flex;flex-direction:column;gap:4px;font-size:13px;min-width:0}

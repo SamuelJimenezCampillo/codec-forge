@@ -6839,7 +6839,7 @@ async function loadHome() {
     $("#homegrid").innerHTML = `<div class="statcard"><div class="statsub">${esc(L("No se pudo cargar el resumen: ", "Could not load the summary: ") + (e && e.message ? e.message : e))}</div></div>`;
   } finally {
     // pase lo que pase, se vuelve a intentar (un fallo puntual no congela Inicio)
-    if (state.view === "home") loadHome._t = setTimeout(loadHome, 10000);
+    if (state.view === "home") loadHome._t = setTimeout(loadHome, state.homeRunning ? 5000 : 10000);
   }
 }
 
@@ -6925,6 +6925,18 @@ function renderHome(d) {
   }).join("") || `<div class="dim small">${esc(L("Sin máquinas configuradas.", "No machines configured."))}</div>`;
 
   const enCurso = d.running || [];
+  // aviso visible arriba del todo: si algo se está convirtiendo, se ve al entrar
+  const live = $("#homelive");
+  state.homeRunning = enCurso.length;
+  if (live) {
+    live.hidden = !enCurso.length;
+    if (enCurso.length) {
+      const trozos = enCurso.slice(0, 3).map((j) => `${j.name || ""} · ${numES(j.progress)} %`);
+      const mas = enCurso.length > 3 ? L(` y ${enCurso.length - 3} más`, ` and ${enCurso.length - 3} more`) : "";
+      live.innerHTML = `<div class="livehead"><span class="livedot"></span>${esc(L(`Convirtiendo ahora (${enCurso.length})`, `Converting now (${enCurso.length})`))}${q.finish_at ? esc(" · " + L("termina ", "ends ") + cuandoAcaba(q.finish_at)) : ""}</div>`
+        + `<div class="livesub">${esc(trozos.join("  ·  ") + mas)}</div>`;
+    }
+  }
   $("#homenow").innerHTML = enCurso.length ? enCurso.map((j) => `
     <div class="nowrow">
       <div class="nowhead">
