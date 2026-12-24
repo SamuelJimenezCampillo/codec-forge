@@ -510,6 +510,8 @@ def settings_get():
     data = settings.get_all()
     data["jellyfin_key"] = ""          # los secretos no salen al navegador
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    data["emby_key"] = ""
+    data["emby_key_set"] = bool(settings.get("emby_key"))
     data["plex_token"] = ""
     data["plex_token_set"] = bool(settings.get("plex_token"))
     data["telegram_token"] = ""
@@ -526,7 +528,7 @@ def settings_get():
 def settings_put(body: SettingsIn):
     values = dict(body.values or {})
     # vacío = no cambiar; "__clear__" = borrar la clave
-    for secreto in ("jellyfin_key", "plex_token", "telegram_token"):
+    for secreto in ("jellyfin_key", "emby_key", "plex_token", "telegram_token"):
         key = values.pop(secreto, None)
         if key == "__clear__":
             values[secreto] = ""
@@ -551,6 +553,8 @@ def settings_put(body: SettingsIn):
     data = settings.update(values, notas)
     data["jellyfin_key"] = ""
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
+    data["emby_key"] = ""
+    data["emby_key_set"] = bool(settings.get("emby_key"))
     data["plex_token"] = ""
     data["plex_token_set"] = bool(settings.get("plex_token"))
     data["telegram_token"] = ""
@@ -1491,11 +1495,12 @@ def benchmark_status():
 
 @app.get("/api/jellyfin")
 def jellyfin_info():
-    # una sola evaluación: sesiones de Jellyfin y, si está configurado, de Plex
+    # una sola evaluación: sesiones de Jellyfin y, si están configurados, de Emby y Plex
     st = jobs._evaluate_jellyfin()
     sessions, busy, why, method = st["sessions"], st["busy"], st["why"], st["method"]
     return {
         "configured": bool(jobs.jf_url() and jobs.jf_key()),
+        "emby_configured": bool(jobs.emby_url() and jobs.emby_key()),
         "plex_configured": bool(jobs.px_url() and jobs.px_token()),
         "url": jobs.jf_url() or None,
         "method": method,

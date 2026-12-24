@@ -24,6 +24,7 @@ class Base(unittest.TestCase):
                          "notify_group_minutes": 10,
                          # Plex y máquinas que se pausan: sin configurar
                          "plex_url": "", "plex_token": "", "pause_nodes": "",
+                         "emby_url": "", "emby_key": "",
                          "jellyfin_url": "", "jellyfin_key": "", "media_refresh": True,
                          "jellyfin_path": "", "plex_path": "",
                          "sub_langs": "", "sub_mode": "", "scan_skip": "",

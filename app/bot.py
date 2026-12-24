@@ -93,8 +93,9 @@ def status_text(listado=None, estado=None):
     if st.get("pause_manual"):
         lineas.append(_T("⏸ En pausa a mano", "⏸ Paused manually"))
     elif st.get("suspended") or st.get("jellyfin_transcoding"):
-        lineas.append(_T("⏸ En pausa: Jellyfin está transcodificando",
-                         "⏸ Paused: Jellyfin is transcoding"))
+        quien = st.get("media_names") or "Jellyfin"
+        lineas.append(_T(f"⏸ En pausa: {quien} está transcodificando",
+                         f"⏸ Paused: {quien} is transcoding"))
 
     if not en_marcha and not en_espera:
         lineas.append("")

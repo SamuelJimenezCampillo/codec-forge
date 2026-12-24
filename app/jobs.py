@@ -60,18 +60,30 @@ def px_token():
     return (cfg.get("plex_token") or "").strip()
 
 
+def emby_url():
+    """URL de Emby sin la barra final ni el «/emby» de la API (se admite con él)."""
+    url = (cfg.get("emby_url") or "").strip().rstrip("/")
+    return url[:-len("/emby")] if url.lower().endswith("/emby") else url
+
+
+def emby_key():
+    return (cfg.get("emby_key") or "").strip()
+
+
 def media_names():
     """Servidores multimedia que se vigilan, para los textos ("Jellyfin", "Plex"…)."""
     nombres = []
-    if jf_url() and jf_key() or not (px_url() and px_token()):
-        nombres.append("Jellyfin")      # sin API de Jellyfin se mira /proc igualmente
+    if emby_url() and emby_key():
+        nombres.append("Emby")
     if px_url() and px_token():
         nombres.append("Plex")
+    if jf_url() and jf_key() or not nombres:
+        nombres.insert(0, "Jellyfin")   # sin API de Jellyfin se mira /proc igualmente
     return "/".join(nombres)
 
 
 def pause_nodes():
-    """Máquinas que se pausan cuando Jellyfin/Plex transcodifica. Vacío = todas."""
+    """Máquinas que se pausan cuando Jellyfin/Emby/Plex transcodifica. Vacío = todas."""
     raw = (cfg.get("pause_nodes") or "").replace("\n", ",")
     return [n.strip() for n in raw.split(",") if n.strip()]
 
@@ -80,7 +92,7 @@ def pause_hits(worker):
     """¿La pausa por transcodificación afecta a esta máquina?
 
     Por defecto, a todas. Si en Ajustes se eligen máquinas concretas (p. ej. la
-    que comparte equipo con Jellyfin o Plex), solo a esas: el resto sigue
+    que comparte equipo con Jellyfin, Emby o Plex), solo a esas: el resto sigue
     convirtiendo aunque alguien esté viendo algo transcodificado.
     """
     nodos = pause_nodes()
@@ -343,7 +355,15 @@ def jellyfin_sessions():
             continue
     if data is None:
         return None
+    return _mb_sessions(data)
 
+
+def _mb_sessions(data):
+    """Sesiones con algo en reproducción de la respuesta de /Sessions.
+
+    Vale para Jellyfin y para Emby: vienen del mismo proyecto y contestan con
+    los mismos campos.
+    """
     out = []
     for s in data if isinstance(data, list) else []:
         np = s.get("NowPlayingItem") or {}
@@ -367,9 +387,30 @@ def jellyfin_sessions():
             "audio_transcode": bool(ti) and not bool(a_dir),
             "video_codec": ti.get("VideoCodec"),
             "audio_codec": ti.get("AudioCodec"),
-            "hw": ti.get("HardwareAccelerationType") or None,
+            # Jellyfin lo da en un campo; Emby, por separado al codificar y decodificar
+            "hw": (ti.get("HardwareAccelerationType") or ti.get("VideoEncoderHwAccel")
+                   or ti.get("VideoDecoderHwAccel") or None),
         })
     return out
+
+
+def emby_sessions():
+    """Sesiones activas de Emby vía API. None si no hay API configurada o falla.
+
+    Mismo formato que jellyfin_sessions(). La API de Emby cuelga de /emby y
+    acepta la clave en X-Emby-Token.
+    """
+    url, key = emby_url(), emby_key()
+    if not (url and key):
+        return None
+    try:
+        req = urllib.request.Request(f"{url}/emby/Sessions", headers={
+            "X-Emby-Token": key, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as fh:
+            data = json.loads(fh.read() or b"[]")
+    except Exception:  # noqa: BLE001
+        return None
+    return [dict(s, server="Emby") for s in _mb_sessions(data)]
 
 
 def plex_sessions():
@@ -636,7 +677,7 @@ def _media_refresh_async(rels):
 
 
 def _heavy_reason(sessions):
-    """(transcodificando, motivo) de una lista de sesiones de Jellyfin o Plex."""
+    """(transcodificando, motivo) de una lista de sesiones de Jellyfin, Emby o Plex."""
     heavy = [s for s in sessions
              if s["video_transcode"] or (jf_pause_audio() and s["audio_transcode"])]
     if not heavy:
@@ -645,12 +686,12 @@ def _heavy_reason(sessions):
     who = s["user"] or s["device"] or "alguien"
     kind = "vídeo" if s["video_transcode"] else "solo audio"
     extra = f" ({s['device']})" if s["device"] and s["user"] else ""
-    donde = f"{s['server']}: " if s.get("server") == "Plex" else ""
+    donde = f"{s['server']}: " if s.get("server") in ("Emby", "Plex") else ""
     return True, f"{donde}{who} está viendo «{s['title'][:60]}»{extra} · transcode de {kind}"
 
 
 def _evaluate_jellyfin():
-    """Una sola consulta: estado + sesiones activas de Jellyfin y, si está, de Plex."""
+    """Una sola consulta: estado + sesiones activas de Jellyfin y, si están, de Emby y Plex."""
     sessions = jellyfin_sessions()
     if sessions is None:
         busy, why = jellyfin_transcoding()
@@ -660,13 +701,14 @@ def _evaluate_jellyfin():
             s.setdefault("server", "Jellyfin")
         busy, why = _heavy_reason(sessions)
         st = {"busy": busy, "why": why, "method": "api", "sessions": sessions}
-    plex = plex_sessions()
-    if plex is not None:
-        p_busy, p_why = _heavy_reason(plex)
-        st["sessions"] = (st["sessions"] or []) + plex
-        st["method"] = f'{st["method"]}+plex'
-        if p_busy and not st["busy"]:
-            st["busy"], st["why"] = True, p_why
+    for nombre, otras in (("emby", emby_sessions()), ("plex", plex_sessions())):
+        if otras is None:
+            continue
+        o_busy, o_why = _heavy_reason(otras)
+        st["sessions"] = (st["sessions"] or []) + otras
+        st["method"] = f'{st["method"]}+{nombre}'
+        if o_busy and not st["busy"]:
+            st["busy"], st["why"] = True, o_why
     return st
 
 
@@ -8873,6 +8915,7 @@ def status():
             "suspended": bool(pausados),
             "pause_manual": a_mano,
             "jellyfin_api": bool(jf_url() and jf_key()),
+            "emby_api": bool(emby_url() and emby_key()),
             "plex_api": bool(px_url() and px_token()),
             "media_names": media_names(),
             "library_root": LIBRARY_ROOT,      # ejemplo en Ajustes → rutas de Jellyfin/Plex
@@ -8884,7 +8927,7 @@ def status():
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
     st["hold"] = queue_hold()
-    if jf_pause() or jf_url() or px_url():
+    if jf_pause() or jf_url() or emby_url() or px_url():
         cache = jellyfin_state()
         st["jellyfin_transcoding"] = cache["busy"]
         st["jellyfin_why"] = cache["why"]

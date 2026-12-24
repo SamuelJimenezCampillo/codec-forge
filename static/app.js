@@ -2504,6 +2504,8 @@ if (window.ResizeObserver) {
 }
 
 // los mensajes de estado los escribe el servidor en español; aquí se traducen
+// (`SRV`: los servidores multimedia vigilados, «Jellyfin», «Emby/Plex»…)
+const SRV = "((?:Jellyfin|Emby|Plex)(?:/(?:Jellyfin|Emby|Plex))*)";
 const MSGS = [
   [/^completado y verificado(.*)$/i, (m, rest) => `completed and verified${tmsg(rest)}`],
   [/^ \(prueba\)$/i, () => " (test)"],
@@ -2512,13 +2514,13 @@ const MSGS = [
   [/^arrancando HandBrakeCLI$/i, () => "starting HandBrakeCLI"],
   [/^cancelado por el usuario$/i, () => "cancelled by the user"],
   [/^cancelado antes de empezar$/i, () => "cancelled before starting"],
-  [/^reencolado: (Jellyfin|Plex|Jellyfin\/Plex) empezó a transcodificar$/i, (m, s) => `re-queued: ${s} started transcoding`],
+  [new RegExp(`^reencolado: ${SRV} empezó a transcodificar$`, "i"), (m, s) => `re-queued: ${s} started transcoding`],
   [/^reenganchado tras reiniciar la app$/i, () => "re-attached after restarting the app"],
   [/^interrumpido: el proceso de HandBrake ya no existe$/i, () => "interrupted: the HandBrake process no longer exists"],
   [/^sustituyendo el original…$/i, () => "replacing the original…"],
   [/^sustitución deshecha$/i, () => "replacement undone"],
   [/^▶ reanudado$/i, () => "▶ resumed"],
-  [/^⏸ pausado: (Jellyfin|Plex|Jellyfin\/Plex) transcodificando — (.+)$/i, (m, s, w) => `⏸ paused: ${s} transcoding — ${w}`],
+  [new RegExp(`^⏸ pausado: ${SRV} transcodificando — (.+)$`, "i"), (m, s, w) => `⏸ paused: ${s} transcoding — ${w}`],
   [/^⏸ pausado por ti$/i, () => "⏸ paused by you"],
   [/^⏸ pausado por ti \(recuperado tras reinicio\)$/i, () => "⏸ paused by you (restored after restart)"],
   [/^⏸ pausa pedida a (.+)$/i, (m, w) => `⏸ pause requested on ${w}`],
@@ -2551,7 +2553,7 @@ const MSGS = [
   // --- el cartel de pausa de la cola
   [/^cola en pausa$/i, () => "queue paused"],
   [/^pausa manual$/i, () => "manual pause"],
-  [/^(Jellyfin|Plex|Jellyfin\/Plex) transcodificando — (.+)$/i, (m, s, w) => `${s} transcoding — ${w}`],
+  [new RegExp(`^${SRV} transcodificando — (.+)$`, "i"), (m, s, w) => `${s} transcoding — ${w}`],
 ];
 
 // Los detalles de cada comprobación se guardan en español con la conversión
@@ -3087,7 +3089,7 @@ function renderJobs() {
       const hw = s.hw ? ` · ${esc(s.hw)}` : "";
       return `<div class="watchrow">
         <span class="wdot ${cls}"></span>
-        <span class="wname">${s.server === "Plex" ? `<small class="tag">Plex</small> ` : ""}<b>${esc(s.user || s.device)}</b> · ${esc(s.title)}${s.series && s.series !== s.title ? ` <small class="dim">(${esc(s.series)})</small>` : ""}</span>
+        <span class="wname">${s.server === "Emby" || s.server === "Plex" ? `<small class="tag">${s.server}</small> ` : ""}<b>${esc(s.user || s.device)}</b> · ${esc(s.title)}${s.series && s.series !== s.title ? ` <small class="dim">(${esc(s.series)})</small>` : ""}</span>
         <span class="tag ${cls}">${tag}</span>
         <small class="dim">${esc(s.device)}${hw}</small>
       </div>`;
@@ -4734,17 +4736,29 @@ function renderSettings() {
       </div>
     </div>
     <div class="setgroup">
-      <div class="settitle">${L("Jellyfin / Plex", "Jellyfin / Plex")}</div>
+      <div class="settitle">Jellyfin / Emby / Plex</div>
       <div class="setrow">
-        <label for="setjfurl">${L("URL del servidor", "Server URL")}</label>
+        <label for="setjfurl">${L("URL de Jellyfin", "Jellyfin URL")}</label>
         <div><input id="setjfurl" type="text" placeholder="http://192.168.1.10:8096" value="${esc(st.jellyfin_url || "")}"></div>
       </div>
       <div class="setrow">
-        <label for="setjfkey">${L("Clave de API", "API key")}</label>
+        <label for="setjfkey">${L("Clave de API de Jellyfin", "Jellyfin API key")}</label>
         <div>
           <input id="setjfkey" type="text" autocomplete="off" placeholder="${st.jellyfin_key_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("opcional", "optional")}">
           ${st.jellyfin_key_set ? `<button class="btn tiny ghost" data-clearsecret="jellyfin_key">${L("Quitar", "Remove")}</button>` : ""}
           <div class="dim small">${L("La clave no se envía al navegador. Déjalo vacío para no cambiarla.", "The key is never sent to the browser. Leave empty to keep it.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
+        <label for="setemurl">${L("URL de Emby", "Emby URL")}</label>
+        <div><input id="setemurl" type="text" placeholder="http://192.168.1.10:8096" value="${esc(st.emby_url || "")}"></div>
+      </div>
+      <div class="setrow">
+        <label for="setemkey">${L("Clave de API de Emby", "Emby API key")}</label>
+        <div>
+          <input id="setemkey" type="text" autocomplete="off" placeholder="${st.emby_key_set ? L("(guardada — escribe para cambiarla)", "(saved — type to change)") : L("opcional", "optional")}">
+          ${st.emby_key_set ? `<button class="btn tiny ghost" data-clearsecret="emby_key">${L("Quitar", "Remove")}</button>` : ""}
+          <div class="dim small">${L("Solo para pausar cuando Emby transcodifica. No se envía al navegador. Déjalo vacío para no cambiarla.", "Only used to pause when Emby transcodes. Never sent to the browser. Leave empty to keep it.")}</div>
         </div>
       </div>
       <div class="setrow">
@@ -4772,7 +4786,7 @@ function renderSettings() {
                                      "The library folder as each server sees it, if its container mounts it elsewhere (e.g. /data/media). Empty = same as here.")}</div>
         </div>
       </div>
-      ${check("setjfpause", st.jellyfin_pause, L("Pausar si Jellyfin o Plex transcodifican", "Pause when Jellyfin or Plex transcode"))}
+      ${check("setjfpause", st.jellyfin_pause, L("Pausar si Jellyfin, Emby o Plex transcodifican", "Pause when Jellyfin, Emby or Plex transcode"))}
       ${check("setjfaudio", st.jellyfin_pause_audio, L("Pausar también si solo transcodifica audio", "Also pause for audio-only transcoding"))}
       <div class="setrow">
         <label for="setjfaction">${L("Al pausar", "When pausing")}</label>
@@ -4789,8 +4803,8 @@ function renderSettings() {
             const lista = [...new Set(["local", ...(state.workers || []).map((w) => w.name), ...elegidas])];
             return lista.map((m) => `<label class="pnode"><input type="checkbox" data-pausenode="${esc(m)}"${elegidas.includes(m) ? " checked" : ""}> ${esc(m === "local" ? localName("este servidor", "this server") : m)}</label>`).join(" ");
           })()}
-          <div class="dim small">${L("Marca la máquina que comparte equipo con Jellyfin o Plex: solo esa se pausa y el resto sigue convirtiendo. Sin ninguna marcada se pausan todas.",
-                                     "Tick the machine that shares hardware with Jellyfin or Plex: only that one pauses and the rest keep converting. With none ticked, all of them pause.")}</div>
+          <div class="dim small">${L("Marca la máquina que comparte equipo con Jellyfin, Emby o Plex: solo esa se pausa y el resto sigue convirtiendo. Sin ninguna marcada se pausan todas.",
+                                     "Tick the machine that shares hardware with Jellyfin, Emby or Plex: only that one pauses and the rest keep converting. With none ticked, all of them pause.")}</div>
         </div>
       </div>
     </div>
@@ -4902,7 +4916,7 @@ function renderSettings() {
       ${check("setnerror", st.notify_error, L("Avisar de errores", "Notify errors"))}
       ${check("setnreplace", st.notify_replace, L("Avisar de sustituciones", "Notify replacements"))}
       ${check("setnworkers", st.notify_workers, L("Avisar si una máquina se cae o vuelve", "Notify when a machine goes offline or comes back"))}
-      ${check("setnpause", st.notify_pause, L("Avisar de pausas y reanudaciones por Jellyfin/Plex", "Notify pauses and resumes caused by Jellyfin/Plex"))}
+      ${check("setnpause", st.notify_pause, L("Avisar de pausas y reanudaciones por Jellyfin/Emby/Plex", "Notify pauses and resumes caused by Jellyfin/Emby/Plex"))}
       ${check("setnqueue", st.notify_queue, L("Avisar cuando la cola se queda vacía, con el balance", "Notify when the queue empties, with the totals"))}
       <div class="setrow">
         <label for="setngroup">${L("Agrupar avisos (minutos)", "Group notices (minutes)")}</label>
@@ -5223,6 +5237,7 @@ $("#settingssave").addEventListener("click", async () => {
     jellyfin_pause: $("#setjfpause").checked,
     jellyfin_pause_audio: $("#setjfaudio").checked,
     jellyfin_action: $("#setjfaction").value,
+    emby_url: $("#setemurl").value,
     plex_url: $("#setpxurl").value,
     telegram_chat: $("#settgchat").value.trim(),
     public_url: $("#setpublicurl").value.trim(),
@@ -5267,6 +5282,8 @@ $("#settingssave").addEventListener("click", async () => {
   if (key) values.jellyfin_key = key;
   const tgtoken = $("#settgtoken").value.trim();
   if (tgtoken) values.telegram_token = tgtoken;
+  const emkey = $("#setemkey").value.trim();
+  if (emkey) values.emby_key = emkey;
   const pxtoken = $("#setpxtoken").value.trim();
   if (pxtoken) values.plex_token = pxtoken;
   const pw = $("#setauthpass").value;
@@ -6714,7 +6731,7 @@ document.addEventListener("change", (e) => {
 
 /* ---------- Ajustes: quitar una clave o token guardado ---------- */
 // el servidor admitía borrarlos, pero la web no tenía cómo pedirlo: una vez
-// puesto un token de Telegram, Plex o Jellyfin no había forma de quitarlo
+// puesto un token de Telegram, Plex, Emby o Jellyfin no había forma de quitarlo
 document.addEventListener("click", async (e) => {
   const b = e.target.closest && e.target.closest("[data-clearsecret]");
   if (!b) return;
