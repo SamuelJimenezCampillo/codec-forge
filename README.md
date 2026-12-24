@@ -23,6 +23,7 @@ sustitución del original y cálculo de ahorro.
   - [5. Con GPU](#5-con-gpu)
 - [Ajustes (en la web) e idiomas](#ajustes-e-idiomas)
 - [Qué muestra](#que-muestra)
+- [Inicio: lo conseguido y la cola](#inicio)
 - [Variables de entorno](#variables-de-entorno)
 - [Conversión a AV1 / H.265 con HandBrake](#conversion-av1-h265)
 - [Importar perfiles de HandBrake](#importar-perfiles-de-handbrake)
@@ -52,16 +53,32 @@ sustitución del original y cálculo de ahorro.
 
 ## Capturas <a id="capturas"></a>
 
+**Inicio**: lo ya conseguido (espacio liberado, conversiones, tiempo y luz), lo
+que está en marcha ahora mismo y lo que queda en la cola:
+
+![Inicio](docs/screenshots/inicio.png)
+
 Biblioteca, con el codec, la resolución y el tamaño de cada fichero:
 
 ![Biblioteca](docs/screenshots/biblioteca.png)
+
+Carpetas en la Biblioteca: como mucho dos filas, con botón encima para verlas
+todas:
+
+![Carpetas](docs/screenshots/carpetas.png)
 
 Vista «Pendientes»: qué falta por convertir, cuánto tarda y cuánto se ahorra,
 antes de encolar nada:
 
 ![Pendientes](docs/screenshots/pendientes.png)
 
-Cola con el progreso real de cada trabajo:
+**Prueba**: filtros por resultado, buscador y selección múltiple para repetir,
+mover o convertir varias a la vez:
+
+![Prueba](docs/screenshots/pruebas.png)
+
+Cola con el progreso real de cada trabajo, el tiempo restante y la hora
+estimada de fin:
 
 ![Cola](docs/screenshots/cola.png)
 
@@ -454,7 +471,9 @@ cola conservan el comando con el que se crearon.
 
 ## Qué muestra <a id="que-muestra"></a>
 
-- Navegación por carpetas (clic en las tarjetas), breadcrumb para volver.
+- Navegación por carpetas (clic en las tarjetas), breadcrumb para volver. La
+  rejilla de carpetas muestra como mucho **dos filas**, con un botón encima para
+  desplegarlas todas (y plegarlas); el enlace directo `?v=lib` abre Biblioteca.
 - Filtro por codec (chips con nº de archivos y GB) — multi-selección.
 - Tabla ordenable: nombre, codec, resolución, bits, HDR/DV, audio, tamaño,
   fecha de modificación y de creación. Clic en una fila = detalle (perfil,
@@ -473,6 +492,25 @@ cola conservan el comando con el que se crearon.
   recuenta y ajusta totales, carpetas y CSV). En Biblioteca viene desmarcada;
   en Pendientes viene marcada (esos ficheros ya no se contaban entre los
   pendientes) y al desmarcarla vuelven a la lista como pendientes.
+
+## Inicio: lo conseguido y la cola <a id="inicio"></a>
+
+La pestaña **Inicio** resume, con cifras medidas de las conversiones terminadas:
+
+- **Espacio liberado**, **conversiones terminadas**, **tiempo de conversión** y
+  su coste aproximado en luz (con tu precio y los vatios de cada máquina).
+- **Queda en la cola**: tiempo total restante y hora estimada de fin, calculados
+  en el servidor sobre la cola entera. Lo mismo sale en la cabecera de Cola
+  («Quedan 2 h 13 min · termina las 09:20»).
+- **Aviso de lo que se está convirtiendo ahora**, arriba del todo: nombres,
+  porcentaje y hora prevista de fin; se refresca cada 5 s mientras hay
+  conversiones. Si un trabajo está **en pausa**, lo dice y explica el motivo
+  (Jellyfin, Emby, Plex, pausa manual o una prueba en marcha), tanto en el
+  aviso como en «Ahora mismo» y en la fila de su máquina.
+- **Originales movidos**: si un trabajo en espera apunta a un original que ya no
+  está en su ruta, avisa con la ruta nueva encontrada (solo dentro de la
+  biblioteca) y permite repuntarlo; si el trabajo estaba en error o cancelado,
+  lo reencola.
 
 ## Variables de entorno <a id="variables-de-entorno"></a>
 
@@ -720,6 +758,10 @@ con un reproductor para verlo y escucharlo.
   agente viejo sigue esperando a quedar libre.
 - **Convertir completamente** encola la conversión del fichero entero con el
   mismo perfil y máquina, y borra la prueba.
+- **En bloque**: marca varias (o «Seleccionar todo»), y con la barra inferior
+  cancélalas, bórralas, conviértelas enteras, repítelas, cámbialas de máquina o
+  muévelas de puesto. Los filtros por resultado (verificadas, a revisar, con
+  error…) cuentan todas las pruebas, no solo las cargadas.
 - **Borrar prueba** elimina el vídeo de prueba y el trozo temporal.
 - **Filtros y buscador**: convirtiendo, en cola, verificadas, a revisar, con
   error y canceladas, cada uno con cuántas hay, y búsqueda por nombre (también

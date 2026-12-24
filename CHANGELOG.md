@@ -13,9 +13,9 @@
   en la cabecera de Cola, calculados en servidor sobre la cola entera.
 - **Carpetas en dos filas**: la rejilla de carpetas muestra como mucho dos
   filas, con botón para desplegar/plegar encima y enlace directo `?v=lib`.
-- **Emby** (PR #35 de @dgongut): la pausa automática, los avisos y el refresco
-  de biblioteca funcionan también con Emby; Jellyfin, Emby y Plex se consultan a
-  la vez para decidir la pausa.
+- **Emby** (PR #35 de @dgongut): la pausa automática y los avisos funcionan
+  también con Emby; Jellyfin, Emby y Plex se consultan a la vez para decidir
+  la pausa.
 - **Pruebas en bloque** (PR #35 de @dgongut): buscar, cargar más, filtrar por
   resultado, repetir, mover de puesto, cambiar de máquina, cancelar, borrar y
   convertir completamente varias pruebas a la vez, con aviso por Telegram que
