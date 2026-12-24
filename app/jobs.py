@@ -6070,6 +6070,13 @@ def _add_motion_test(parent_id, src, rel, name, preset, preset_full, worker,
             return None
         conn = db.connect()
         try:
+            # mientras se buscaba la escena, la principal pudo cambiar de
+            # máquina o de puesto en la cola: la hija va donde esté ahora
+            p = conn.execute("SELECT worker, priority FROM jobs WHERE id = ?",
+                             (parent_id,)).fetchone()
+            if p:
+                worker = p["worker"] or worker
+                priority = p["priority"] + 1 if p["priority"] is not None else priority
             cur = conn.execute(
                 "INSERT INTO jobs (path, rel, name, size, duration, preset, preset_full,"
                 " status, created, worker, priority, kind, test_src, test_at,"
@@ -6208,22 +6215,26 @@ _TEST_FIELDS = ("id, path, rel, name, preset, preset_full, status, progress, fps
                 " cancel_requested, parent_test")
 
 
+TESTS_MAX = 1000                 # tope de tarjetas que se piden de una vez
+
+
 def list_tests(limit=50, ids=None):
-    """Pruebas de conversión para la pestaña Prueba (lo más nuevo arriba).
-    Con `ids`, solo esas (las de un filtro)."""
-    limit = max(1, min(int(limit), 200))
-    solo = ""
-    if ids is not None:
-        ids = sorted((int(i) for i in ids), reverse=True)[:limit]
-        solo = f" AND id IN ({','.join('?' * len(ids))})"
+    """Pruebas de conversión para la pestaña Prueba, en el orden de
+    test_briefs(). Con `ids`, solo esas (las de un filtro o una búsqueda)."""
+    limit = max(1, min(int(limit), TESTS_MAX))
+    if ids is None:
+        ids = [b["id"] for b in test_briefs()]
+    ids = [int(i) for i in ids][:limit]
+    puesto = {tid: n for n, tid in enumerate(ids)}
+    repitiendo = _repeating()
     conn = db.connect()
     out = []
     try:
         rows = conn.execute(
             f"SELECT {_TEST_FIELDS} FROM jobs WHERE kind = 'test'"
-            f" AND COALESCE(tune_id, 0) = 0 AND COALESCE(parent_test, 0) = 0{solo}"
-            " ORDER BY id DESC LIMIT ?", (*(ids or ()), limit)).fetchall()
-        for r in rows:
+            " AND COALESCE(tune_id, 0) = 0 AND COALESCE(parent_test, 0) = 0"
+            f" AND id IN ({','.join('?' * len(ids))})", ids).fetchall()
+        for r in sorted(rows, key=lambda r: puesto[r["id"]]):
             d = dict(r)
             d["video"] = bool(output_file(d))
             # El fichero manda: si se pisó por dos pruebas con la misma ruta,
@@ -6279,6 +6290,8 @@ def list_tests(limit=50, ids=None):
                 m = dict(hijo)
                 m["video"] = bool(output_file(m))
                 d["motion"] = m
+            if d["id"] in repitiendo:
+                d.update(status="preparing", repeating=True)
             out.append(d)
     finally:
         conn.close()
@@ -6292,36 +6305,54 @@ TEST_GROUPS = ("running", "queued", "ok", "review", "error", "canceled")
 def _test_group(status, verify_ok, active, encoding):
     """Filtro que le toca a una prueba. Mientras le quede algo por convertir
     (también la escena muy movida) cuenta como en marcha o en cola."""
-    if active:
+    if active:                   # incluye las que se están preparando para repetirse
         return "running" if encoding else "queued"
     if status == "done":
         return "ok" if verify_ok == 1 else "review"
     return "canceled" if status == "canceled" else "error"
 
 
-def test_briefs():
-    """Todas las pruebas de la pestaña Prueba, resumidas y sin el límite de la
-    lista: {id, status, active, encoding, group}. `active` cuenta también la de
-    la escena muy movida; `encoding`, que alguna de las dos está convirtiendo
-    ya; `group`, su filtro (TEST_GROUPS)."""
+def name_clause(q, cols):
+    """(condición, parámetros) SQL para buscar `q` dentro de esas columnas."""
+    q = (q or "").strip()
+    if not q:
+        return "1", []
+    like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    return ("(" + " OR ".join(f"COALESCE({c}, '') LIKE ? ESCAPE '\\'" for c in cols) + ")",
+            [like] * len(cols))
+
+
+def test_briefs(q=""):
+    """Todas las pruebas de la pestaña Prueba (o las que se llaman como `q`),
+    resumidas y sin el límite de la lista: {id, status, worker, active,
+    encoding, group}. `active` cuenta también la de la escena muy movida;
+    `encoding`, que alguna de las dos está convirtiendo ya; `group`, su filtro
+    (TEST_GROUPS). Primero lo que convierte, luego lo que espera en el orden
+    en que va a salir (como la Cola) y después el resto, lo más nuevo arriba."""
+    cond, params = name_clause(q, ["t.name"])
+    repitiendo = _repeating()
     conn = db.connect()
     try:
         rows = conn.execute(
-            "SELECT t.id, t.status, t.verify_ok,"
+            "SELECT t.id, t.status, t.verify_ok, COALESCE(t.worker, ?) AS worker,"
             " MAX(CASE WHEN h.status IN ('queued','running') THEN 1 ELSE 0 END) AS hija,"
             " MAX(CASE WHEN h.status = 'running' THEN 1 ELSE 0 END) AS hija_run"
             " FROM jobs t LEFT JOIN jobs h ON h.parent_test = t.id AND h.kind = 'test'"
             " WHERE t.kind = 'test' AND COALESCE(t.tune_id, 0) = 0"
-            " AND COALESCE(t.parent_test, 0) = 0"
-            " GROUP BY t.id ORDER BY t.id DESC").fetchall()
+            f" AND COALESCE(t.parent_test, 0) = 0 AND {cond}"
+            " GROUP BY t.id ORDER BY CASE t.status WHEN 'running' THEN 0"
+            " WHEN 'queued' THEN 1 ELSE 2 END,"
+            " CASE WHEN t.status = 'queued' THEN COALESCE(t.priority, t.id) ELSE 0 END,"
+            " t.id DESC", [LOCAL_WORKER, *params]).fetchall()
     finally:
         conn.close()
     out = []
     for r in rows:
-        activa = r["status"] in ("queued", "running") or bool(r["hija"])
+        prepara = r["id"] in repitiendo
+        activa = prepara or r["status"] in ("queued", "running") or bool(r["hija"])
         convirtiendo = r["status"] == "running" or bool(r["hija_run"])
-        out.append({"id": r["id"], "status": r["status"], "active": activa,
-                    "encoding": convirtiendo,
+        out.append({"id": r["id"], "status": "preparing" if prepara else r["status"],
+                    "worker": r["worker"], "active": activa, "encoding": convirtiendo,
                     "group": _test_group(r["status"], r["verify_ok"], activa, convirtiendo)})
     return out
 
@@ -6335,15 +6366,172 @@ def tests_counts(briefs=None):
     return {"clearable": len(briefs) - en_marcha, "running": en_marcha}
 
 
-TEST_BULK_ACTIONS = ("cancel", "delete", "full")
+# --------------------------------------------------- repetir pruebas
+# Repetir una prueba es cortar otra vez sus fragmentos, y con un vídeo grande
+# son segundos o minutos: se hace en un hilo, de una en una. La vieja se queda
+# (y se ve «preparando») hasta que la nueva está en cola, así que si algo falla
+# o la app se reinicia no se pierde. Solo vive en memoria, a propósito.
+_repeat = {"ids": [], "running": False}
+_repeat_lock = threading.Lock()
 
 
-def bulk_tests(action, ids):
+def _repeating():
+    """Ids de las pruebas que esperan a que se corten otra vez sus fragmentos."""
+    with _repeat_lock:
+        return set(_repeat["ids"])
+
+
+def _repeat_drop(job_id):
+    """Quita una prueba de las que se van a repetir. True si estaba."""
+    with _repeat_lock:
+        if job_id not in _repeat["ids"]:
+            return False
+        _repeat["ids"].remove(job_id)
+        return True
+
+
+def repeat_tests(ids):
+    """Vuelve a lanzar esas pruebas (con error, canceladas o a revisar) con el
+    mismo vídeo, perfil y máquina. Vuelve en seguida; se preparan en segundo
+    plano. Devuelve (aceptadas, [{id, error}])."""
+    info = {b["id"]: b for b in test_briefs()}
+    aceptadas, errores = [], []
+    for tid in ids:
+        b = info.get(tid)
+        if not b:
+            err = _T("no existe esa prueba", "no such test")
+        elif b["group"] not in ("error", "canceled", "review"):
+            err = _T("solo se repite lo fallido, cancelado o a revisar",
+                     "only failed, canceled or to-check tests can be repeated")
+        else:
+            err = encoder_problem(b["worker"], (get_job(tid) or {}).get("preset_full") or "")
+        if err:
+            errores.append({"id": tid, "error": err})
+            continue
+        with _repeat_lock:
+            if tid not in _repeat["ids"]:
+                _repeat["ids"].append(tid)
+        aceptadas.append(tid)
+    with _repeat_lock:
+        arrancar = bool(_repeat["ids"]) and not _repeat["running"]
+        if arrancar:
+            _repeat["running"] = True
+    if arrancar:
+        threading.Thread(target=_repeat_loop, daemon=True, name="prueba-repetir").start()
+    return aceptadas, errores
+
+
+def _repeat_loop():
+    while True:
+        with _repeat_lock:
+            if not _repeat["ids"]:
+                _repeat["running"] = False
+                return
+            tid = _repeat["ids"][0]
+        try:
+            _repeat_one(tid)
+        except Exception as e:  # noqa: BLE001
+            print(f"[prueba] no se pudo repetir #{tid}: {type(e).__name__}: {e}", flush=True)
+            _repeat_failed(tid, f"{type(e).__name__}: {e}")
+        finally:
+            _repeat_drop(tid)
+
+
+def _repeat_failed(tid, motivo):
+    conn = db.connect()
+    try:
+        _update(conn, tid, message=f"no se pudo repetir: {motivo}"[:250])
+    finally:
+        conn.close()
+
+
+def _repeat_one(tid):
+    job = get_job(tid)
+    if not job:
+        return
+    creadas, saltadas = start_test([job["path"]], job.get("preset_full") or "",
+                                   job.get("worker") or LOCAL_WORKER,
+                                   quality=job.get("tune_q"))
+    if not _repeat_drop(tid):
+        # la cancelaron mientras se cortaba: la nueva sobra y la vieja se queda
+        for nueva in creadas:
+            cancel(nueva)
+            delete_test(nueva)
+        return
+    if creadas:
+        _ok, _rutas, err = delete_test(tid)
+        if err:
+            _repeat_failed(tid, f"la nueva está en marcha, pero esta no se pudo borrar: {err}")
+        return
+    s = saltadas[0] if saltadas else {}
+    _repeat_failed(tid, {
+        "outside": "el original está fuera de la biblioteca",
+        "missing": "el original ya no está",
+        "queued": "ya hay otra igual en marcha",
+        "probe": "no se pudo leer la duración del vídeo",
+    }.get(s.get("reason")) or s.get("detail") or "no se pudieron cortar los fragmentos")
+
+
+def move_tests(ids, edge):
+    """Lleva esas pruebas en cola al principio o al final de las pruebas que
+    esperan, en el orden en que estaban. Solo se reparten entre ellas los
+    puestos que ya ocupan: no adelantan ni retrasan a las conversiones.
+    Devuelve (movidas, [{id, error}])."""
+    ids = set(ids)
+    conn = db.connect()
+    try:
+        filas = [dict(r) for r in conn.execute(
+            "SELECT id, COALESCE(parent_test, 0) AS padre, COALESCE(priority, id) AS p FROM jobs"
+            " WHERE status = 'queued' AND kind = 'test' AND COALESCE(tune_id, 0) = 0"
+            " ORDER BY COALESCE(priority, id), id")]
+        movidas = [f["id"] for f in filas if f["id"] in ids and not f["padre"]]
+        # la escena muy movida va con su prueba
+        tocan = [f for f in filas if (f["padre"] or f["id"]) in movidas]
+        resto = [f for f in filas if (f["padre"] or f["id"]) not in movidas]
+        anterior = None
+        for f, puesto in zip(tocan + resto if edge == "top" else resto + tocan,
+                             [f["p"] for f in filas]):
+            if anterior is not None and puesto <= anterior:
+                puesto = anterior + 0.001        # dos con el mismo puesto: que no empaten
+            conn.execute("UPDATE jobs SET priority = ? WHERE id = ? AND status = 'queued'",
+                         (puesto, f["id"]))
+            anterior = puesto
+        conn.commit()
+    finally:
+        conn.close()
+    return movidas, [{"id": i, "error": _T("solo se mueve lo que está en cola",
+                                          "only queued tests can be moved")}
+                     for i in sorted(ids - set(movidas))]
+
+
+def _set_test_worker(test_id, worker):
+    """Cambia la máquina de una prueba en cola, con su escena muy movida."""
+    ok, err = set_job_worker(test_id, worker)
+    if ok:
+        conn = db.connect()
+        try:
+            conn.execute("UPDATE jobs SET worker = ?, message = NULL WHERE kind = 'test'"
+                         " AND parent_test = ? AND status = 'queued'", (worker, test_id))
+            conn.commit()
+        finally:
+            conn.close()
+    return ok, err
+
+
+TEST_BULK_ACTIONS = ("cancel", "delete", "full", "retry", "worker", "top", "bottom")
+
+
+def bulk_tests(action, ids, worker=None):
     """El botón de cada tarjeta de Prueba, para muchas a la vez: cancelar,
-    borrar o convertir completamente. Las que no admiten la acción se saltan
-    con su motivo. Devuelve (hechas, [{id, error}])."""
+    borrar, convertir completamente, repetir, cambiar de máquina o de puesto.
+    Las que no admiten la acción se saltan con su motivo. Devuelve
+    (hechas, [{id, error}])."""
     if action not in TEST_BULK_ACTIONS:
         raise ValueError(_T("acción desconocida", "unknown action"))
+    if action == "retry":
+        return repeat_tests(sorted({int(i) for i in ids}))
+    if action in ("top", "bottom"):
+        return move_tests([int(i) for i in ids], action)
     info = {b["id"]: b for b in test_briefs()}
     pedidas = sorted({int(i) for i in ids})      # en el orden en que se lanzaron
     if action == "cancel":
@@ -6364,6 +6552,8 @@ def bulk_tests(action, ids):
                 err = _T("la prueba no está en marcha", "the test is not running")
             elif action == "delete":
                 ok, _rutas, err = delete_test(tid)
+            elif action == "worker":
+                ok, err = _set_test_worker(tid, worker or "")
             elif b["active"] or b["status"] != "done":
                 ok, err = False, _T("la prueba no ha terminado bien",
                                     "the test has not finished successfully")
@@ -6422,7 +6612,7 @@ def delete_test(job_id):
         if not row or row["tune_id"]:
             return False, [], _T("no existe esa prueba", "no such test")
         job = dict(row)
-        if job["status"] in ("queued", "running"):
+        if job["status"] in ("queued", "running") or job_id in _repeating():
             return False, [], _T("la prueba está en marcha", "the test is still running")
         hijos = [dict(x) for x in conn.execute(
             "SELECT * FROM jobs WHERE kind = 'test' AND parent_test = ?", (job_id,)).fetchall()]
@@ -7762,23 +7952,29 @@ JOB_FILTERS = {
 }
 
 
-def job_counts():
+JOB_NAME_COLS = ["name", "out_name"]     # el del original y el que se le puso en la cola
+
+
+def job_counts(q=""):
     """Cuántos trabajos hay con cada filtro, contando todos (la lista se pide
-    por páginas y los chips no pueden contar solo lo cargado)."""
+    por páginas y los chips no pueden contar solo lo cargado). Con `q`, solo
+    los que se llaman así."""
+    busca, params = name_clause(q, JOB_NAME_COLS)
     conn = db.connect()
     try:
         sel = ", ".join(f"SUM(CASE WHEN {cond} THEN 1 ELSE 0 END) AS \"{k or 'all'}\""
                         for k, cond in JOB_FILTERS.items())
-        row = conn.execute(f"SELECT {sel} FROM jobs WHERE COALESCE(kind,'') NOT IN ('bench', 'test')").fetchone()
+        row = conn.execute(f"SELECT {sel} FROM jobs WHERE COALESCE(kind,'') NOT IN ('bench', 'test')"
+                           f" AND {busca}", params).fetchone()
         return {k: int(row[k or "all"] or 0) for k in JOB_FILTERS}
     finally:
         conn.close()
 
 
-def job_briefs(filt=None, ids=None):
+def job_briefs(filt=None, ids=None, q=""):
     """Resumen de trabajos para la selección de la cola: lo justo para saber
     qué acciones admite cada uno, sin cargar las tarjetas (con «Seleccionar
-    todo» pueden ser miles). Por filtro (todos los suyos) o por ids."""
+    todo» pueden ser miles). Por filtro y búsqueda (todos los suyos) o por ids."""
     conn = db.connect()
     try:
         if ids is not None:
@@ -7788,9 +7984,10 @@ def job_briefs(filt=None, ids=None):
             marks = ",".join("?" * len(ids))
             cond, params = f"id IN ({marks})", ids
         else:
-            cond, params = JOB_FILTERS.get(filt or "", "1"), []
+            busca, params = name_clause(q, JOB_NAME_COLS)
+            cond = f"({JOB_FILTERS.get(filt or '', '1')}) AND {busca}"
         rows = conn.execute(
-            "SELECT id, name, status, worker, verify_ok, replaced, out_path, ssim,"
+            "SELECT id, name, out_name, status, worker, verify_ok, replaced, out_path, ssim,"
             " ssim_requested, pause_requested, backup_path, message FROM jobs"
             f" WHERE COALESCE(kind,'') NOT IN ('bench', 'test') AND ({cond}) ORDER BY id", params).fetchall()
     finally:
@@ -7801,7 +7998,8 @@ def job_briefs(filt=None, ids=None):
     for r in rows:
         w = r["worker"] or LOCAL_WORKER
         out.append({
-            "id": r["id"], "name": r["name"], "status": r["status"], "worker": w,
+            "id": r["id"], "name": r["name"], "out_name": r["out_name"],
+            "status": r["status"], "worker": w,
             "verify_ok": r["verify_ok"], "replaced": bool(r["replaced"]),
             "out_path": bool(r["out_path"]), "ssim": r["ssim"] is not None,
             "ssim_requested": bool(r["ssim_requested"]),
@@ -7881,20 +8079,22 @@ def bulk_action(action, ids, worker=None):
     return hechos, errores
 
 
-def list_jobs(limit=200, filt="", logs=None):
+def list_jobs(limit=200, filt="", logs=None, q=""):
     """Trabajos para la cola. `logs` (ids) es para la web: sin él va todo como
     siempre; con él, el comando no viaja y el log solo el de las tarjetas que
     lo tienen abierto (con 1500 terminados cargados eran megas cada 2 s)."""
     conn = db.connect()
     cond = JOB_FILTERS.get(filt or "", "1")
+    busca, params = name_clause(q, JOB_NAME_COLS)
     rows = [dict(r) for r in conn.execute(
         f"SELECT * FROM jobs WHERE COALESCE(kind,'') NOT IN ('bench', 'test') AND ({cond})"
+        f" AND {busca}"
         " ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1"
         " ELSE 2 END,"
         # los encolados, en el orden en que van a salir (el mismo que usa el
         # agente al reclamar); el resto, del más reciente al más antiguo
         " CASE WHEN status = 'queued' THEN COALESCE(priority, id) ELSE 0 END,"
-        " id DESC LIMIT ?", (limit,)
+        " id DESC LIMIT ?", (*params, limit)
     ).fetchall()]
     cache = {}
     try:
@@ -8349,6 +8549,8 @@ def _kill_later(pid, seconds=8):
 
 
 def cancel(job_id, _again=False):
+    if _repeat_drop(job_id):
+        return True                     # prueba que se iba a repetir: se queda como estaba
     # Cancelar una prueba cancela también su fragmento de escena movida.
     conn0 = db.connect()
     try:

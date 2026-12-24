@@ -800,16 +800,18 @@ def presets_stats_clear(body: PresetStats):
 
 
 @app.get("/api/jobs")
-def job_list(filter: str = "", limit: int = 200, logs: str = ""):
+def job_list(filter: str = "", limit: int = 200, logs: str = "", q: str = ""):
     """Cola por páginas: la web pide más al deslizar. `counts` cuenta todos los
-    trabajos de cada filtro (no solo los devueltos) y `total`, los del filtro."""
+    trabajos de cada filtro (no solo los devueltos); `found`, los que además se
+    llaman como `q`, y `total`, los del filtro y la búsqueda."""
     if filter not in jobs.JOB_FILTERS:
         filter = ""
     limit = max(1, min(limit, 5000))
     counts = jobs.job_counts()
+    found = jobs.job_counts(q) if q.strip() else counts
     abiertos = {int(x) for x in logs.split(",") if x.strip().isdigit()}
-    return {"jobs": jobs.list_jobs(limit, filter, logs=abiertos), "system": jobs.status(),
-            "counts": counts, "total": counts[filter], "filter": filter, "limit": limit}
+    return {"jobs": jobs.list_jobs(limit, filter, logs=abiertos, q=q), "system": jobs.status(),
+            "counts": counts, "found": found, "total": found[filter], "filter": filter, "limit": limit}
 
 
 @app.post("/api/jobs")
@@ -882,27 +884,31 @@ def test_create(req: TestRequest):
 
 
 @app.get("/api/tests")
-def test_list(limit: int = 50, filter: str = ""):
-    # `all`: todas, resumidas, para los filtros y la selección múltiple (la
-    # lista va limitada)
-    todas = jobs.test_briefs()
-    ids = ([t["id"] for t in todas if t["group"] == filter]
-           if filter in jobs.TEST_GROUPS else None)
-    return {"tests": jobs.list_tests(limit, ids), "all": todas, **jobs.tests_counts(todas)}
+def test_list(limit: int = 50, filter: str = "", q: str = ""):
+    """Pruebas por páginas: la web pide más al deslizar. `all` son todas las
+    que se llaman como `q`, resumidas, para los filtros y la selección
+    múltiple; `clearable` y `running` las cuentan todas, sin buscar."""
+    todas = jobs.test_briefs(q)
+    ids = [t["id"] for t in todas
+           if filter not in jobs.TEST_GROUPS or t["group"] == filter]
+    return {"tests": jobs.list_tests(limit, ids), "all": todas, "total": len(ids),
+            **jobs.tests_counts(None if q.strip() else todas)}
 
 
 class TestBulk(BaseModel):
     action: str
     ids: list[int]
+    worker: str | None = None
 
 
 @app.post("/api/tests/bulk")
 def test_bulk(body: TestBulk):
-    """Cancelar, borrar o convertir completamente muchas pruebas a la vez."""
+    """Cancelar, borrar, convertir completamente, repetir, cambiar de máquina
+    o de puesto muchas pruebas a la vez."""
     if not body.ids:
         raise HTTPException(400, jobs._T("sin pruebas seleccionadas", "no tests selected"))
     try:
-        hechas, errores = jobs.bulk_tests(body.action, body.ids)
+        hechas, errores = jobs.bulk_tests(body.action, body.ids, body.worker)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"done": hechas, "errors": errores}
@@ -1254,6 +1260,7 @@ def job_bulk_replace(body: BulkIds):
 class SelectionIn(BaseModel):
     filter: str | None = None
     ids: list[int] | None = None
+    q: str = ""
 
 
 @app.post("/api/jobs/selection")
@@ -1262,7 +1269,7 @@ def job_selection(body: SelectionIn):
     «Seleccionar todo» marque todos, no solo los cargados, y la barra sepa qué
     acciones admite cada uno."""
     filt = body.filter if body.filter in jobs.JOB_FILTERS else ""
-    return {"jobs": jobs.job_briefs(filt, body.ids)}
+    return {"jobs": jobs.job_briefs(filt, body.ids, body.q)}
 
 
 class BulkAction(BaseModel):

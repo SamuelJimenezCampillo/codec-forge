@@ -721,11 +721,17 @@ con un reproductor para verlo y escucharlo.
 - **Convertir completamente** encola la conversión del fichero entero con el
   mismo perfil y máquina, y borra la prueba.
 - **Borrar prueba** elimina el vídeo de prueba y el trozo temporal.
-- **Filtros**: convirtiendo, en cola, verificadas, a revisar, con error y
-  canceladas, cada uno con cuántas hay.
+- **Filtros y buscador**: convirtiendo, en cola, verificadas, a revisar, con
+  error y canceladas, cada uno con cuántas hay, y búsqueda por nombre (también
+  en la Cola). La lista va cargando más al bajar.
+- **Repetir** vuelve a lanzar una prueba con error, cancelada o a revisar con el
+  mismo perfil y la misma máquina. Los fragmentos se cortan en segundo plano y la
+  prueba anterior se borra cuando la nueva está en cola; si no se puede, se queda
+  y dice por qué.
 - **Varias a la vez**: marca las casillas (o *Seleccionar todo*, que alcanza a
-  todas las del filtro aunque no estén cargadas en la lista) y la barra ofrece
-  cancelar, borrar o convertir completamente las seleccionadas. Por ejemplo,
+  todas las del filtro y la búsqueda aunque no estén cargadas en la lista) y la
+  barra ofrece cancelar, borrar, repetir, convertir completamente, mover al
+  principio o al final de las pruebas en cola y cambiar de máquina. Por ejemplo,
   filtrar por *Canceladas* y borrarlas, o por *Verificadas* y convertirlas
   enteras. Cada botón dice a cuántas afecta.
 - El trozo se guarda en `Convertidos/pruebas/.fuente-…` mientras dura la prueba

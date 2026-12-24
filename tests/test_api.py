@@ -798,8 +798,8 @@ class TestPruebasEnBloque(Base):
         c = TestClient(main.app, base_url=URL)
         for grupo, ids in esperado.items():
             d = c.get(f"/api/tests?filter={grupo}").json()
-            self.assertEqual([t["id"] for t in d["tests"]], ids[::-1], grupo)
-            self.assertEqual([t["id"] for t in d["all"] if t["group"] == grupo], ids[::-1])
+            self.assertEqual(sorted(t["id"] for t in d["tests"]), ids, grupo)
+            self.assertEqual(sorted(t["id"] for t in d["all"] if t["group"] == grupo), ids)
             self.assertEqual(len(d["all"]), 9)            # el resumen, siempre entero
         # las verificadas son las más antiguas: con límite 1 siguen saliendo
         d = c.get("/api/tests?filter=ok&limit=1").json()
@@ -811,6 +811,71 @@ class TestPruebasEnBloque(Base):
         d = TestClient(main.app, base_url=URL).get("/api/tests?filter=canceled").json()
         self.assertEqual((d["tests"], len(d["all"])), ([], 1))
 
+    def orden(self):
+        """Pruebas en cola (con sus escenas movidas), en el orden en que saldrán."""
+        return [r[0] for r in self.conn.execute(
+            "SELECT id FROM jobs WHERE status = 'queued' ORDER BY COALESCE(priority, id), id")]
+
+    def test_mover_al_principio_y_al_final_sin_tocar_la_cola(self):
+        a = self.add_job("A.mkv", kind="test", priority=-30, worker="nas")
+        a2 = self.add_job("A.mkv", kind="test", priority=-29, worker="nas", parent_test=a)
+        conv = self.add_job("Conv.mkv", priority=-25, worker="nas")
+        b = self.add_job("B.mkv", kind="test", priority=-20, worker="nas")
+        c = self.add_job("C.mkv", kind="test", priority=-20, worker="nas")      # empate
+        hecha = self.add_job("D.mkv", status="done", kind="test")
+        d = self.bulk("bottom", [a, hecha]).json()
+        self.assertEqual((d["done"], [e["id"] for e in d["errors"]]), ([a], [hecha]))
+        self.assertEqual(self.orden(), [b, c, conv, a, a2])
+        self.assertEqual(self.job(conv)["priority"], -25)
+        self.bulk("top", [c])
+        self.assertEqual([i for i in self.orden() if i != conv], [c, b, a, a2])
+        # la lista las enseña en ese mismo orden
+        lista = TestClient(main.app, base_url=URL).get("/api/tests").json()["tests"]
+        self.assertEqual([t["id"] for t in lista], [c, b, a, hecha])
+
+    def test_cambiar_de_maquina_lleva_tambien_la_escena_movida(self):
+        self.conn.execute("INSERT OR REPLACE INTO workers (name) VALUES ('nas2')")
+        self.conn.commit()
+
+        def quitar():
+            conn = db.connect()
+            conn.execute("DELETE FROM workers WHERE name = 'nas2'")
+            conn.commit()
+            conn.close()
+        self.addCleanup(quitar)
+        padre = self.add_job("A.mkv", kind="test", worker="nas")
+        hija = self.add_job("A.mkv", kind="test", worker="nas", parent_test=padre)
+        marcha = self.add_job("B.mkv", status="running", kind="test", worker="nas")
+        c = TestClient(main.app, base_url=URL)
+        d = c.post("/api/tests/bulk", json={"action": "worker", "ids": [padre, marcha],
+                                            "worker": "nas2"}).json()
+        self.assertEqual((d["done"], [e["id"] for e in d["errors"]]), ([padre], [marcha]))
+        self.assertEqual({self.job(i)["worker"] for i in (padre, hija)}, {"nas2"})
+        self.assertEqual(self.job(marcha)["worker"], "nas")
+        d = self.bulk("worker", [padre]).json()                # sin decir cuál
+        self.assertEqual(d["done"], [])
+
+    def test_buscar_por_nombre(self):
+        uno = self.add_job("Dune 100%.mkv", status="done", kind="test")
+        self.add_job("Dune 1000.mkv", status="canceled", kind="test")
+        self.add_job("Heat.mkv", status="done", kind="test")
+        c = TestClient(main.app, base_url=URL)
+        d = c.get("/api/tests", params={"q": "dune"}).json()
+        self.assertEqual((len(d["tests"]), d["total"], len(d["all"])), (2, 2, 2))
+        self.assertEqual(d["clearable"], 3)             # «Borrar todas» sigue contando todas
+        d = c.get("/api/tests", params={"q": "100%"}).json()       # el % no es comodín
+        self.assertEqual([t["id"] for t in d["tests"]], [uno])
+        d = c.get("/api/tests", params={"q": "dune", "filter": "canceled"}).json()
+        self.assertEqual((d["total"], len(d["all"])), (1, 2))
+
+    def test_se_pueden_pedir_mas_de_200(self):
+        for n in range(205):
+            self.add_job(f"T{n}.mkv", status="done", kind="test", out_size=1, est_size=1)
+        c = TestClient(main.app, base_url=URL)
+        d = c.get("/api/tests").json()
+        self.assertEqual((len(d["tests"]), d["total"]), (50, 205))
+        self.assertEqual(len(c.get("/api/tests?limit=250").json()["tests"]), 205)
+
     def test_la_lista_trae_el_resumen_de_todas(self):
         ids = [self.add_job(f"T{n}.mkv", status="done", kind="test") for n in range(3)]
         self.add_job("T0.mkv", status="running", kind="test", parent_test=ids[0])
@@ -819,6 +884,115 @@ class TestPruebasEnBloque(Base):
         self.assertEqual(len(d["tests"]), 1)
         self.assertEqual([t["id"] for t in d["all"]], ids[::-1])
         self.assertEqual([t["active"] for t in d["all"]], [False, False, True])
+
+
+class TestRepetirPruebas(Base):
+    """«Repetir»: la nueva se prepara en segundo plano y la vieja no se va
+    hasta que la nueva está en cola."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.esperar)
+
+    def esperar(self):
+        fin = time.time() + 5
+        while jobs._repeat["running"] and time.time() < fin:
+            time.sleep(0.01)
+        self.assertFalse(jobs._repeat["running"])
+
+    def repetir(self, ids):
+        return TestClient(main.app, base_url=URL).post(
+            "/api/tests/bulk", json={"action": "retry", "ids": ids}).json()
+
+    def lanza(self, paths, preset, worker, quality=None):
+        nuevo = self.db_job(os.path.basename(paths[0]), preset, worker, quality)
+        return [nuevo], []
+
+    def db_job(self, name, preset, worker, quality):
+        conn = db.connect()                      # desde el hilo de repetir
+        try:
+            cur = conn.execute("INSERT INTO jobs (path, rel, name, status, kind, preset_full,"
+                               " worker, tune_q, created) VALUES (?,?,?,'queued','test',?,?,?,1)",
+                               ("/x/" + name, name, name, preset, worker, quality))
+            conn.commit()
+            return cur.lastrowid
+        finally:
+            conn.close()
+
+    def test_repite_las_que_fueron_mal_y_salta_las_demas(self):
+        mal = [self.add_job("R1.mkv", status="error", kind="test", worker="nas", tune_q=31.0),
+               self.add_job("R2.mkv", status="canceled", kind="test", worker="nas"),
+               self.add_job("R3.mkv", status="done", verify_ok=0, kind="test", worker="nas")]
+        bien = self.add_job("R4.mkv", status="done", verify_ok=1, kind="test", worker="nas")
+        cola = self.add_job("R5.mkv", kind="test", worker="nas")
+        with mock.patch.object(jobs, "start_test", side_effect=self.lanza) as st:
+            d = self.repetir(mal + [bien, cola])
+            self.esperar()
+        self.assertEqual(d["done"], mal)
+        self.assertEqual({e["id"] for e in d["errors"]}, {bien, cola})
+        self.assertEqual(st.call_count, 3)
+        self.assertEqual([self.job(i) for i in mal], [None] * 3)
+        filas = self.conn.execute("SELECT name, worker, tune_q FROM jobs WHERE status = 'queued'"
+                                  " AND id != ? ORDER BY id", (cola,)).fetchall()
+        self.assertEqual([tuple(f) for f in filas],
+                         [("R1.mkv", "nas", 31.0), ("R2.mkv", "nas", None), ("R3.mkv", "nas", None)])
+
+    def test_si_no_se_puede_la_vieja_se_queda_con_el_motivo(self):
+        uno = self.add_job("R1.mkv", status="error", kind="test")
+        dos = self.add_job("R2.mkv", status="error", kind="test")
+        with mock.patch.object(jobs, "start_test", side_effect=[
+                ([], [{"reason": "missing"}]), RuntimeError("boom")]):
+            self.repetir([uno, dos])
+            self.esperar()
+        self.assertEqual(self.job(uno)["message"], "no se pudo repetir: el original ya no está")
+        self.assertIn("boom", self.job(dos)["message"])
+        self.assertEqual(self.job(uno)["status"], "error")
+        self.assertEqual(jobs._repeating(), set())       # se puede volver a intentar
+
+    def test_mientras_se_prepara_se_ve_no_se_borra_y_se_puede_cancelar(self):
+        import threading
+        uno = self.add_job("R1.mkv", status="error", kind="test", worker="nas")
+        dos = self.add_job("R2.mkv", status="canceled", kind="test", worker="nas")
+        dentro, seguir = threading.Event(), threading.Event()
+
+        def lento(*a, **k):
+            dentro.set()
+            seguir.wait(5)
+            return self.lanza(*a, **k)
+        c = TestClient(main.app, base_url=URL)
+        with mock.patch.object(jobs, "start_test", side_effect=lento) as st:
+            self.addCleanup(seguir.set)
+            self.repetir([uno, dos])
+            self.assertTrue(dentro.wait(5))
+            d = c.get("/api/tests?filter=queued").json()
+            self.assertEqual({t["id"]: t["status"] for t in d["tests"]},
+                             {uno: "preparing", dos: "preparing"})
+            self.assertEqual(d["running"], 2)
+            self.assertEqual(c.delete(f"/api/tests/{dos}").status_code, 409)
+            d = c.post("/api/tests/clear").json()
+            self.assertEqual((d["deleted"], d["running"], d["errors"]), (0, 2, []))
+            c.post(f"/api/jobs/{uno}/cancel")               # ya se está cortando
+            c.post("/api/tests/bulk", json={"action": "cancel", "ids": [dos]})
+            seguir.set()
+            self.esperar()
+        self.assertEqual(st.call_count, 1)                  # la segunda ni empezó
+        self.assertEqual((self.job(uno)["status"], self.job(dos)["status"]), ("error", "canceled"))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 2)
+
+
+class TestBuscarEnLaCola(Base):
+    def test_busca_por_el_nombre_original_o_el_nuevo(self):
+        a = self.add_job("Dune.mkv", status="done")
+        b = self.add_job("x265.mkv", status="done", out_name="Dune 2")
+        self.add_job("Heat.mkv", status="done")
+        self.add_job("Dune error.mkv", status="error")
+        self.add_job("Dune prueba.mkv", status="done", kind="test")
+        c = TestClient(main.app, base_url=URL)
+        d = c.get("/api/jobs", params={"q": "dune", "filter": "done", "limit": 1}).json()
+        self.assertEqual((len(d["jobs"]), d["total"]), (1, 2))
+        self.assertEqual((d["found"][""], d["found"]["error"], d["counts"][""]), (3, 1, 4))
+        d = c.post("/api/jobs/selection", json={"filter": "done", "q": "dune"}).json()
+        self.assertEqual([j["id"] for j in d["jobs"]], [a, b])
 
 
 class TestBorrarTodasLasPruebas(Base):

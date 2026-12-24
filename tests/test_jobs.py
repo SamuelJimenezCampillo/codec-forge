@@ -2795,7 +2795,7 @@ class TestAccionesEnBloque(Base):
         c = TestClient(app)
         d = c.post("/api/jobs/selection", json={"filter": "done"}).json()["jobs"]
         self.assertEqual(len(d), 250)
-        self.assertEqual(set(d[0]), {"id", "name", "status", "worker", "verify_ok", "replaced",
+        self.assertEqual(set(d[0]), {"id", "name", "out_name", "status", "worker", "verify_ok", "replaced",
                                      "out_path", "ssim", "ssim_requested", "paused", "has_backup"})
         self.assertTrue(all(b["status"] == "done" and b["out_path"] for b in d))
         uno = c.post("/api/jobs/selection", json={"ids": [d[0]["id"], 999999]}).json()["jobs"]

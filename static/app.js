@@ -35,6 +35,9 @@ const state = {
   testsAll: [],      // todas ellas resumidas ({id, status, active…}): la lista va limitada
   testSel: new Set(),
   testFilter: "",    // filtro de Prueba por resultado
+  testQ: "",         // búsqueda por nombre en Prueba
+  testLimit: 50,     // tarjetas pedidas; al llegar al final se piden más
+  testsTotal: 0,     // cuántas hay con el filtro y la búsqueda puestos
   // filtros: ocultar ficheros con una conversión terminada sin sustituir
   hideConvertedLib: localStorage.getItem("hideConvertedLib") === "1",
   hideConvertedPending: localStorage.getItem("hideConvertedPending") !== "0",
@@ -42,7 +45,9 @@ const state = {
   // la cola se pide por páginas: se carga más al llegar al final (scroll infinito)
   jobLimit: 200,
   jobCounts: null,   // cuántos hay de cada filtro, contando todos (del servidor)
-  jobTotal: 0,       // cuántos hay con el filtro puesto
+  jobFound: null,    // lo mismo, solo los que se llaman como la búsqueda
+  jobQ: "",          // búsqueda por nombre en la cola
+  jobTotal: 0,       // cuántos hay con el filtro y la búsqueda puestos
   view: "lib",
   jobs: [],
   system: {},
@@ -569,7 +574,9 @@ function syncUrl(push = false) {
     if (state.hideConvertedPending === false) p.set("ph", "0");
   }
   if (state.view === "queue" && state.jobFilter) p.set("jf", state.jobFilter);
+  if (state.view === "queue" && state.jobQ) p.set("jq", state.jobQ);
   if (state.view === "tests" && state.testFilter) p.set("tf", state.testFilter);
+  if (state.view === "tests" && state.testQ) p.set("tq", state.testQ);
   const url = p.toString() ? "?" + p.toString() : location.pathname;
   // push solo en la navegación que el usuario pide (carpeta, pestaña o
   // filtro): el botón Atrás/Adelante sale entonces de la historia de esta
@@ -2160,6 +2167,7 @@ function testSig(t) {
   return JSON.stringify([t.status, t.verify_ok, t.ssim, t.ssim_frags, t.ssim_requested, t.verify,
     t.out_path, t.out_size, t.est_size, t.est_seconds, t.message, t.finished,
     t.preset_full, t.worker, t.test_at, t.duration, t.video,
+    t.status === "queued" ? state.workers.map((w) => w.name) : null,
     t.motion ? [t.motion.status, t.motion.ssim, t.motion.ssim_frags, t.motion.ssim_requested, t.motion.verify,
       t.motion.out_path, t.motion.message, t.motion.finished, t.motion.video] : null]);
 }
@@ -2215,6 +2223,9 @@ function testChecksHtml(prueba) {
     <div class="checks">${tracksCompareHtml(checks, true)}${rows}</div>`;
 }
 
+const testMsg = (t) => (t.status === "preparing"
+  ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…") : t.message);
+
 function testCardHtml(t) {
   const maq = (t.worker || "local") === "local" ? esc(localName("este servidor", "this server")) : esc(t.worker);
   const preparando = t.status === "preparing";
@@ -2225,9 +2236,7 @@ function testCardHtml(t) {
   const pctTxt = t.status === "running"
     ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "")
     : "";
-  const msgTxt = preparando
-    ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…")
-    : t.message;
+  const msgTxt = testMsg(t);
   const msg = msgTxt ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(msgTxt))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
   const video = (t.status === "done" && t.video && t.out_path)
     ? `<video class="testvideo" controls playsinline preload="metadata" ${testVideoSrc(t)}></video><div class="dim small" data-testvideonote="${t.id}"></div>
@@ -2242,12 +2251,16 @@ function testCardHtml(t) {
   const buttons = [
     (t.status === "done" && !activo)
       ? `<button class="btn tiny" data-tact="full" data-id="${t.id}">${L("Convertir completamente", "Convert full video")}</button>` : "",
-    activo ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
+    TEST_CAN.retry({ status: t.status, group: testGroup(t) })
+      ? `<button class="btn tiny ghost" data-tact="retry" data-id="${t.id}">${L("Repetir", "Repeat")}</button>` : "",
+    activo || t.repeating ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
     !activo && !preparando ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
+    t.status === "queued" && state.workers.length > 1
+      ? `<select data-testworker="${t.id}" title="${L("Cambiar de máquina", "Change machine")}">${workerOptions(t.worker || "local")}</select>` : "",
   ].filter(Boolean).join(" ");
   return `<div class="job testcard ${t.status}" data-id="${t.id}">
     <div class="jobtop">
-      ${preparando ? "" : `<label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" data-testpick="${t.id}"${state.testSel.has(t.id) ? " checked" : ""}></label>`}
+      ${preparando && !t.repeating ? "" : `<label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" data-testpick="${t.id}"${state.testSel.has(t.id) ? " checked" : ""}></label>`}
       <div class="jobname" title="${esc(t.path || t.name)}">${esc(t.name)}</div>
       <span class="st ${t.status}">${statusLabel(t.status)}</span>
     </div>
@@ -2271,16 +2284,17 @@ function renderTests(list) {
   const pendientes = (state.testStarting || []).map((p, i) => ({
     ...p, id: `pend${i}`, pending: true, status: "preparing", progress: 0,
   }));
-  if (state.testFilter) {       // al pulsar un filtro, al momento con lo cargado
+  if (state.testFilter || state.testQ) {     // al filtrar, al momento con lo cargado
     const ids = new Set(filteredTests().map((t) => t.id));
-    list = list.filter((t) => ids.has(t.id));
+    list = list.filter((t) => ids.has(t.id) && nameHas(state.testQ, t.name));
   }
   const todo = [...pendientes, ...list];
   const empty = $("#testsempty");
   if (empty) {
     empty.hidden = todo.length > 0;
-    empty.textContent = state.testFilter
-      ? L("No hay pruebas con este filtro.", "No tests match this filter.") : t("tests.empty");
+    empty.textContent = state.testQ
+      ? L(`Ninguna prueba se llama «${state.testQ}» con este filtro.`, `No tests named “${state.testQ}” with this filter.`)
+      : state.testFilter ? L("No hay pruebas con este filtro.", "No tests match this filter.") : t("tests.empty");
   }
   // Quita primero lo que sobra o ha cambiado de firma. Así, al insertar una
   // tarjeta nueva arriba, las demás no se tienen que mover: mover un <video>
@@ -2310,7 +2324,7 @@ function renderTests(list) {
           ? `${pct.toFixed(1)} %` + (t.fps ? ` ${Math.round(t.fps)} fps` : "") + (t.eta ? ` · ${fmtDur(t.eta)}` : "") : "";
       }
       const msgEl = el.querySelector("[data-testmsg]");
-      if (msgEl) msgEl.innerHTML = t.message ? `<span>${esc(tmsg(t.message))}</span>` : "";
+      if (msgEl) msgEl.innerHTML = testMsg(t) ? `<span>${esc(tmsg(testMsg(t)))}</span>` : "";
       // Si lleva un vídeo, nunca se mueve: quitar y reinsertar lo pausa.
       if (box.children[pos] !== el && !el.querySelector("video")) {
         box.insertBefore(el, box.children[pos] || null);
@@ -2328,8 +2342,31 @@ function renderTests(list) {
     pos += 1;
   }
   for (const el of [...box.children]) if (!keep.has(el)) el.remove();
+  renderTestsMore(list.length);
   box.querySelectorAll("video[data-needcompat]:not([data-compat])").forEach(testVideoCompat);
 }
+
+// scroll infinito, como en la cola
+const TEST_PAGE = 50;
+const TEST_LIMIT_MAX = 1000;  // el mismo tope que TESTS_MAX en el servidor
+function renderTestsMore(shown) {
+  const el = $("#testsmore");
+  const total = state.testsTotal;
+  el.hidden = !shown || shown >= total;
+  if (el.hidden) return;
+  el.textContent = state.testLimit >= TEST_LIMIT_MAX
+    ? L(`Mostrando las primeras ${shown} de ${total}; afina el filtro para ver el resto.`,
+        `Showing the first ${shown} of ${total}; narrow the filter to see the rest.`)
+    : L(`Mostrando ${shown} de ${total} · cargando más al bajar…`, `Showing ${shown} of ${total} · scroll for more…`);
+}
+new IntersectionObserver((entries) => {
+  if (!entries.some((e) => e.isIntersecting)) return;
+  if (pollTests._more || state.view !== "tests") return;
+  if (state.tests.length >= state.testsTotal || state.testLimit >= TEST_LIMIT_MAX) return;
+  pollTests._more = true;
+  state.testLimit = Math.min(TEST_LIMIT_MAX, state.testLimit + TEST_PAGE);
+  pollTests().finally(() => { pollTests._more = false; });
+}, { rootMargin: "600px" }).observe($("#testsmore"));
 
 async function pollTests() {
   const seq = (pollTests._seq = (pollTests._seq || 0) + 1);
@@ -2337,12 +2374,14 @@ async function pollTests() {
   if (state.view !== "tests") return;
   let activo = false;
   try {
-    const r = await fetch("/api/tests?" + new URLSearchParams({ filter: state.testFilter }));
+    const r = await fetch("/api/tests?" + new URLSearchParams({
+      filter: state.testFilter, limit: state.testLimit, q: state.testQ }));
     if (!r.ok) throw new Error(r.status);
     const d = await r.json();
     if (seq !== pollTests._seq) return;
     state.tests = d.tests || [];
     state.testsAll = d.all || [];
+    state.testsTotal = d.total ?? state.tests.length;
     state.testsClear = { clearable: d.clearable || 0, running: d.running || 0 };
     const vivas = new Set(state.testsAll.map((t) => t.id));
     state.testSel.forEach((id) => { if (!vivas.has(id)) state.testSel.delete(id); });
@@ -2376,7 +2415,8 @@ const filteredTests = () => state.testsAll.filter((t) => !state.testFilter || t.
 
 function renderTestChips() {
   const el = $("#testchips");
-  el.hidden = !state.testsAll.length;
+  el.hidden = !state.testsAll.length && !state.testQ;
+  $("#testsearch").hidden = el.hidden;
   el.innerHTML = TEST_FILTERS.map((f) => {
     const n = f.key ? state.testsAll.filter((t) => t.group === f.key).length : state.testsAll.length;
     // los vacíos no estorban, salvo el que está puesto (para poder quitarlo)
@@ -2386,10 +2426,13 @@ function renderTestChips() {
   }).join("");
 }
 
-function setTestFilter(key) {
+function setTestFilter(key, q = state.testQ) {
   key = testFilterKey(key);
-  if (key === state.testFilter) return;
+  if (key === state.testFilter && q === state.testQ) return;
   state.testFilter = key;
+  state.testQ = q;
+  if ($("#testsearch").value.trim() !== q) $("#testsearch").value = q;
+  state.testLimit = TEST_PAGE;  // cada filtro empieza por su primera página
   state.testSel.clear();        // lo marcado con otro filtro ya no se ve: no se arrastra
   renderTests(state.tests);
   renderTestChips();
@@ -2405,12 +2448,27 @@ $("#testchips").addEventListener("click", (e) => {
   syncUrl(true);
 });
 
+let testSearchTimer = null;
+$("#testsearch").addEventListener("input", (e) => {
+  clearTimeout(testSearchTimer);
+  testSearchTimer = setTimeout(() => {
+    setTestFilter(state.testFilter, e.target.value.trim());
+    syncUrl();
+  }, 250);
+});
+
 /* ---- selección múltiple en Prueba: como la de la cola ---- */
 const TEST_CAN = {
   full: (t) => t.status === "done" && !t.active,
   cancel: (t) => t.active,
   delete: (t) => !t.active,
+  retry: (t) => ["error", "canceled", "review"].includes(t.group),
+  move: (t) => t.status === "queued",
 };
+// el filtro de una prueba, tal como lo da el servidor en el resumen
+const testGroup = (t) => (state.testsAll.find((x) => x.id === t.id) || {}).group;
+const workerOptions = (sel) => (state.workers.length ? state.workers : [{ name: "local" }]).map((w) =>
+  `<option value="${esc(w.name)}"${w.name === sel ? " selected" : ""}>${esc(w.name === "local" ? localName("este servidor", "this server") : w.name)}</option>`).join("");
 // solo sobre las del filtro: si una marcada cambia de estado y deja de verse, no se toca
 const selectedTests = (can) => filteredTests().filter((t) => state.testSel.has(t.id) && (!can || can(t)));
 
@@ -2431,28 +2489,46 @@ function renderTestSelBar() {
   };
   boton("#tbulkfull", "full", L("Convertir completamente", "Convert full video"),
         (c) => L(`Convertir ${c} completamente`, `Convert ${c} full videos`));
+  boton("#tbulkretry", "retry", L("Repetir", "Repeat"), (c) => L(`Repetir ${c}`, `Repeat ${c}`));
+  boton("#tbulktop", "move", L("Al principio", "To the front"), (c) => L(`${c} al principio`, `${c} to the front`));
+  boton("#tbulkbottom", "move", L("Al final", "To the back"), (c) => L(`${c} al final`, `${c} to the back`));
+  const mover = selectedTests(TEST_CAN.move).length;
+  $("#tbulkmove").hidden = !mover || state.workers.length < 2;
+  const wsel = $("#tbulkworker");
+  if (!$("#tbulkmove").hidden && !wsel.matches(":focus")) wsel.innerHTML = workerOptions(wsel.value);
+  $("#tbulkworkergo").textContent = mover > 1
+    ? L(`Mover ${mover} a esa máquina`, `Move ${mover} to that machine`) : L("Mover a esa máquina", "Move to that machine");
   boton("#tbulkcancel", "cancel", L("Cancelar", "Cancel"), (c) => L(`Cancelar ${c}`, `Cancel ${c}`));
   boton("#tbulkdel", "delete", L("Borrar prueba", "Delete test"), (c) => L(`Borrar ${c} pruebas`, `Delete ${c} tests`));
 }
 
-async function runTestBulk(action, confirmArg) {
+const TEST_DONE = {
+  cancel: (n) => L(`${n} cancelada(s)`, `${n} cancelled`),
+  delete: (n) => L(`${n} borrada(s)`, `${n} deleted`),
+  full: (n) => L(`${n} conversión(es) completa(s) encolada(s)`, `${n} full conversion(s) queued`),
+  retry: (n) => L(`Repitiendo ${n}: preparando los fragmentos`, `Repeating ${n}: preparing the clips`),
+  worker: (n) => L(`${n} cambiada(s) de máquina`, `${n} moved to another machine`),
+  top: (n) => L(`${n} al principio`, `${n} to the front`),
+  bottom: (n) => L(`${n} al final`, `${n} to the back`),
+};
+
+// `confirmArg`: qué preguntar antes (null = no hace falta); `extra`: más datos
+async function runTestBulk(action, confirmArg, extra) {
   if (state.testBulkBusy) return;
-  const ids = selectedTests(TEST_CAN[action]).map((t) => t.id);
-  if (!ids.length || !await askConfirm(confirmArg(ids.length)) || state.testBulkBusy) return;
+  const ids = selectedTests(TEST_CAN[action] || TEST_CAN.move).map((t) => t.id);
+  if (!ids.length || (confirmArg && !await askConfirm(confirmArg(ids.length))) || state.testBulkBusy) return;
   state.testBulkBusy = true;
   $("#testselbar").classList.add("busy");
   $("#testselcount").textContent = L("Trabajando…", "Working…");
   try {
     const r = await fetch("/api/tests/bulk", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, ids }),
+      body: JSON.stringify({ action, ids, ...(extra || {}) }),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { toast(d.detail || L("No se pudo", "Could not"), "bad", 8000); return; }
     const n = (d.done || []).length, errs = d.errors || [];
-    let msg = action === "cancel" ? L(`${n} cancelada(s)`, `${n} cancelled`)
-      : action === "delete" ? L(`${n} borrada(s)`, `${n} deleted`)
-      : L(`${n} conversión(es) completa(s) encolada(s)`, `${n} full conversion(s) queued`);
+    let msg = TEST_DONE[action](n);
     if (errs.length) msg += L(` · ${errs.length} no se pudieron (siguen marcadas) — `, ` · ${errs.length} could not (still selected) — `) + reasonsText(errs);
     toast(msg, errs.length ? "bad" : "ok", errs.length ? 10000 : 4000);
     // las hechas se desmarcan; lo que no se pudo sigue marcado, para verlo
@@ -2469,6 +2545,16 @@ async function runTestBulk(action, confirmArg) {
   }
 }
 
+const repeatConfirm = (n) => ({
+  title: n === 1 ? L("¿Repetir la prueba?", "Repeat the test?") : L(`¿Repetir ${n} pruebas?`, `Repeat ${n} tests?`),
+  text: L("Con el mismo perfil y la misma máquina. La anterior y su vídeo se borran cuando la nueva está en cola.",
+          "With the same profile and machine. The old one and its video are deleted once the new one is queued."),
+  ok: n === 1 ? L("Repetir", "Repeat") : L(`Repetir ${n}`, `Repeat ${n}`), danger: false,
+});
+$("#tbulkretry").addEventListener("click", () => runTestBulk("retry", repeatConfirm));
+$("#tbulktop").addEventListener("click", () => runTestBulk("top", null));
+$("#tbulkbottom").addEventListener("click", () => runTestBulk("bottom", null));
+$("#tbulkworkergo").addEventListener("click", () => runTestBulk("worker", null, { worker: $("#tbulkworker").value }));
 $("#tbulkcancel").addEventListener("click", () => runTestBulk("cancel", (n) => ({
   title: n === 1 ? L("¿Cancelar la prueba?", "Cancel the test?") : L(`¿Cancelar ${n} pruebas?`, `Cancel ${n} tests?`),
   text: L("Las que se están convirtiendo se cortan y pierden lo que llevaban.",
@@ -2499,13 +2585,34 @@ $("#testselectall").addEventListener("change", (e) => {
   renderTests(state.tests);
   renderTestSelBar();
 });
-$("#tests").addEventListener("change", (e) => {
+$("#tests").addEventListener("change", async (e) => {
+  const maq = e.target.closest && e.target.closest("[data-testworker]");
+  if (maq) {
+    await testAction("worker", Number(maq.dataset.testworker), { worker: maq.value });
+    return;
+  }
   const cb = e.target.closest && e.target.closest("[data-testpick]");
   if (!cb) return;
   const id = Number(cb.dataset.testpick);
   if (cb.checked) state.testSel.add(id); else state.testSel.delete(id);
   renderTestSelBar();
 });
+
+// una acción de la tarjeta que va por la misma puerta que las de en bloque
+async function testAction(action, id, extra) {
+  const r = await fetch("/api/tests/bulk", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ids: [id], ...(extra || {}) }),
+  }).catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : {};
+  const err = !r || !r.ok ? d.detail || L("No se pudo", "Could not") : ((d.errors || [])[0] || {}).error;
+  toast(err || TEST_DONE[action](1), err ? "bad" : "ok", err ? 8000 : 4000);
+  if (err) $$("#tests [data-testworker]").forEach((s) => {     // el desplegable, como estaba
+    const t = state.tests.find((x) => String(x.id) === s.dataset.testworker);
+    if (t) s.value = t.worker || "local";
+  });
+  pollTests();
+}
 
 $("#testsclear").addEventListener("click", async () => {
   const c = state.testsClear || {};
@@ -2540,7 +2647,8 @@ $("#testconv").addEventListener("click", async () => {
   // fragmentos y encola el trabajo (igual que la ventana del afinado).
   const presetName = ((state.presets || []).find((p) => p.full === state.preset) || {}).name
     || state.preset;
-  state.testFilter = "";          // que la nueva no quede escondida por un filtro
+  // que la nueva no quede escondida por un filtro o una búsqueda
+  state.testFilter = state.testQ = $("#testsearch").value = "";
   state.testSel.clear();
   state.testStarting = paths.map((path) => ({
     name: String(path).split("/").pop(),
@@ -2627,6 +2735,14 @@ $("#tests").addEventListener("click", async (e) => {
     pollTests();
     return;
   }
+  if (act === "retry") {
+    // la terminada «a revisar» tiene un vídeo que se va a borrar: se pregunta
+    if (t && t.status === "done" && !await askConfirm(repeatConfirm(1))) return;
+    b.disabled = true;
+    await testAction("retry", Number(id));
+    b.disabled = false;
+    return;
+  }
   if (act === "del") {
     const donde = t && t.out_path ? `\n\n${t.out_path}` : "";
     if (!await askConfirm(L(`¿Borrar la prueba y su vídeo?${donde}`, `Delete the test and its video?${donde}`))) return;
@@ -2704,6 +2820,13 @@ const MSGS = [
   [/^original sustituido \(copia en (.+)\)$/i, (m, d) => `original replaced (backup in ${d})`],
   [/^original sustituido \(original borrado\)$/i, () => "original replaced (original deleted)"],
   [/^error al sustituir: (.+)$/i, (m, e) => `error replacing: ${e}`],
+  [/^no se pudo repetir: (.+)$/i, (m, e) => `could not repeat: ${tmsg(e)}`],
+  [/^el original está fuera de la biblioteca$/i, () => "the original is outside the library"],
+  [/^el original ya no está$/i, () => "the original is gone"],
+  [/^ya hay otra igual en marcha$/i, () => "an identical one is already running"],
+  [/^no se pudo leer la duración del vídeo$/i, () => "the video duration could not be read"],
+  [/^no se pudieron cortar los fragmentos$/i, () => "the clips could not be cut"],
+  [/^la nueva está en marcha, pero esta no se pudo borrar: (.+)$/i, (m, e) => `the new one is running, but this one could not be deleted: ${e}`],
   [/^revisar: (.+)$/i, (m, e) => `needs review: ${e}`],
   // --- reencolados, cierres y pausas (mensajes que el servidor guarda en español)
   [/^reencolado: (.+)$/i, (m, w) => `re-queued: ${tmsg(w)}`],
@@ -2860,7 +2983,7 @@ function hasOutput(j) {
 function jobBrief(j, sys) {
   const w = j.worker || "local";
   return {
-    id: j.id, name: j.name, status: j.status, worker: w, verify_ok: j.verify_ok,
+    id: j.id, name: j.name, out_name: j.out_name, status: j.status, worker: w, verify_ok: j.verify_ok,
     replaced: !!j.replaced, out_path: !!j.out_path, ssim: j.ssim != null,
     ssim_requested: !!j.ssim_requested, has_backup: j.has_backup,
     paused: j.status === "running" && (w === "local"
@@ -2917,8 +3040,7 @@ async function refreshSelection() {
 }
 
 function syncJobSelectAll() {
-  const f = jobFilterDef();
-  const marcados = selectedBriefs().filter(f.test).length;
+  const marcados = selectedBriefs().filter(jobMatches).length;
   const total = state.jobTotal || visibleJobs().length;
   const all = $("#jobselectall");
   all.checked = total > 0 && marcados >= total;
@@ -3065,16 +3187,19 @@ function jobFilterDef() {
 // trabajos que se ven con el filtro puesto (la selección y «seleccionar
 // todo» van solo sobre estos, para no tocar nada que no esté a la vista)
 function visibleJobs() {
-  const f = jobFilterDef();
-  return state.jobs.filter(f.test);
+  return state.jobs.filter(jobMatches);
 }
+
+// ¿se llama así? (el nombre del original o el que se le puso en la cola)
+const nameHas = (q, ...nombres) => !q || nombres.some((n) => String(n || "").toLowerCase().includes(q.toLowerCase()));
+const jobMatches = (j) => jobFilterDef().test(j) && nameHas(state.jobQ, j.name, j.out_name);
 
 const JOB_PAGE = 200;
 const JOB_LIMIT_MAX = 5000;   // el mismo tope que /api/jobs en el servidor
 
 function jobsUrl() {
   return "/api/jobs?" + new URLSearchParams({
-    filter: state.jobFilter, limit: state.jobLimit,
+    filter: state.jobFilter, limit: state.jobLimit, q: state.jobQ,
     logs: [...state.logOpen].join(","),      // el log, solo de las tarjetas abiertas
   });
 }
@@ -3090,10 +3215,11 @@ function jobCount(key) {
 function renderJobChips() {
   const el = $("#jobchips");
   el.hidden = jobCount("") === 0;
+  $("#jobsearch").hidden = el.hidden && !state.jobQ;
   if (el.hidden) return;
   const cur = jobFilterDef().key;
   el.innerHTML = JOB_FILTERS.map((f) => {
-    const n = jobCount(f.key);
+    const n = state.jobQ && state.jobFound ? state.jobFound[f.key] || 0 : jobCount(f.key);
     // los vacíos no estorban, salvo el que está puesto (para poder quitarlo)
     if (f.key && !n && f.key !== cur) return "";
     return `<div class="chip ${f.key ? "" : "chip-all"} ${f.key === cur ? "on" : ""}" data-jf="${f.key}">
@@ -3111,6 +3237,18 @@ $("#jobchips").addEventListener("click", (e) => {
   syncUrl(true);
   renderJobs();                   // al momento con lo cargado; luego, del servidor
   pollJobs();
+});
+
+let jobSearchTimer = null;
+$("#jobsearch").addEventListener("input", (e) => {
+  clearTimeout(jobSearchTimer);
+  jobSearchTimer = setTimeout(() => {
+    state.jobQ = e.target.value.trim();
+    state.jobLimit = JOB_PAGE;
+    syncUrl();
+    renderJobs();                 // al momento con lo cargado; luego, del servidor
+    pollJobs();
+  }, 250);
 });
 
 // scroll infinito: al asomar el final de la lista se pide la página siguiente
@@ -3211,7 +3349,8 @@ function renderJobs() {
   renderJobChips();
   $("#jobsempty").hidden = jobs.length > 0;
   $("#jobsempty").textContent = jobCount("") && !jobs.length
-    ? L("Ningún trabajo con este filtro.", "No jobs match this filter.")
+    ? (state.jobQ ? L(`Ningún trabajo se llama «${state.jobQ}» con este filtro.`, `No jobs named “${state.jobQ}” with this filter.`)
+                  : L("Ningún trabajo con este filtro.", "No jobs match this filter."))
     : t("queue.empty");
   $("#joball").hidden = jobs.length === 0;
   renderJobsMore(jobs.length);
@@ -3222,10 +3361,9 @@ function renderJobs() {
   // los cargados refrescan su resumen; la selección pierde lo que el filtro
   // deja fuera (no lo que simplemente no está cargado)
   state.jobs.forEach((j) => state.jobInfo.set(j.id, jobBrief(j, state.system)));
-  const fsel = jobFilterDef();
   [...state.jobSel].forEach((id) => {
     const b = state.jobInfo.get(id);
-    if (b && !fsel.test(b)) state.jobSel.delete(id);
+    if (b && !jobMatches(b)) state.jobSel.delete(id);
   });
 
   const sys = state.system || {};
@@ -3734,7 +3872,7 @@ $("#jobselectall").addEventListener("change", async (e) => {
   if (state.jobTotal > state.jobs.length) {
     all.disabled = true;
     try {
-      const briefs = await fetchBriefs({ filter: state.jobFilter });
+      const briefs = await fetchBriefs({ filter: state.jobFilter, q: state.jobQ });
       briefs.forEach((b) => { state.jobInfo.set(b.id, b); state.jobSel.add(b.id); });
     } catch (err) {
       toast(L("No se pudo obtener la lista completa", "Could not get the full list"), "bad");
@@ -3985,6 +4123,7 @@ async function pollJobs() {
     state.jobs = d.jobs || [];
     state.system = d.system || {};
     state.jobCounts = d.counts || null;
+    state.jobFound = d.found || null;
     state.jobTotal = d.total ?? state.jobs.length;
     // lo seleccionado que no está cargado también cambia (termina, empieza…)
     const cargados = new Set(state.jobs.map((j) => j.id));
@@ -4436,6 +4575,7 @@ document.addEventListener("change", async (e) => {
     state.jobs = d2.jobs || [];
     state.system = d2.system || {};
     state.jobCounts = d2.counts || null;
+    state.jobFound = d2.found || null;
     state.jobTotal = d2.total ?? state.jobs.length;
     renderJobs();
   } catch (e) { /* si falla, el sondeo lo hará en el siguiente ciclo */ }
@@ -6729,6 +6869,8 @@ function pendingFromParams(p) {
   state.hideConvertedPending = pen0.hideConvertedPending;
   if (p.get("jf")) state.jobFilter = p.get("jf");
   state.testFilter = testFilterKey(p.get("tf"));
+  state.jobQ = $("#jobsearch").value = p.get("jq") || "";
+  state.testQ = $("#testsearch").value = p.get("tq") || "";
   const buscador0 = $("#search");
   if (buscador0 && state.q) buscador0.value = state.q;
   _libFilterSeen = libFilterKey();
@@ -6783,13 +6925,14 @@ window.addEventListener("popstate", () => {
   state.hideConvertedPending = pen.hideConvertedPending;
   const tselPend = $("#targetsel");
   if (tselPend && tselPend.value !== state.pendingTarget) tselPend.value = state.pendingTarget;
-  if (state.jobFilter !== jf) {
+  const jq = p.get("jq") || "";
+  if (state.jobFilter !== jf || (view === "queue" && state.jobQ !== jq)) {
     state.jobFilter = jf;
+    if (view === "queue") state.jobQ = $("#jobsearch").value = jq;
     state.jobLimit = JOB_PAGE;
     if (view === "queue") pollJobs();
   }
-  if (view === "tests" && state.view === "tests") setTestFilter(p.get("tf"));
-  else if (view === "tests") { state.testFilter = testFilterKey(p.get("tf")); state.testSel.clear(); }
+  if (view === "tests") setTestFilter(p.get("tf"), p.get("tq") || "");
   // Pendientes recarga si cambia la carpeta o cualquiera de sus filtros
   if (libChanged || (view === "pending" && penChanged)) {
     if (view === "lib") load();
