@@ -4,11 +4,12 @@ import io
 import json
 import time
 import os
+import urllib.parse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import auth, bot, db, insights, jobs, scanner, settings, torrents, wizard
 from . import version
@@ -306,7 +307,8 @@ def browse(
             wsql_all, params_all = _files_where(base, sel, q, recursive)
             hidden = conn.execute(f"SELECT COUNT(*) c FROM files WHERE {wsql_all}",
                                   params_all).fetchone()["c"] - count
-        if sort == "seed":
+        seed_orden = sort == "seed" and bool(torrents.config()["clients"])
+        if seed_orden:
             # el tiempo compartido no está en SQLite: se ordena en memoria
             frows = conn.execute(
                 f"SELECT * FROM files WHERE {wsql} ORDER BY name ASC", params).fetchall()
@@ -341,7 +343,7 @@ def browse(
                 f["seed_seconds"] = h["seconds"] if h else None
                 f["seed_torrent"] = h["name"] if h else ""
                 f["seed_below"] = bool(h and limite and h["seconds"] < limite)
-            if sort == "seed":
+            if seed_orden:
                 con = lambda f: (f.get("seed_seconds") is None,
                                  (f.get("seed_seconds") or 0) * (1 if direction == "ASC" else -1),
                                  (f.get("name") or "").lower())
@@ -352,7 +354,7 @@ def browse(
                 f["seed_seconds"] = None
                 f["seed_torrent"] = ""
                 f["seed_below"] = False
-            if sort == "seed":
+            if seed_orden:
                 files = files[max(0, offset): max(0, offset) + limit]
 
         crumbs = [{"name": jobs._T("Biblioteca", "Library"), "path": ""}]
@@ -536,7 +538,7 @@ def api_version():
 
 
 class SeedPathsIn(BaseModel):
-    paths: list[str]
+    paths: list[str] = Field(default_factory=list, max_length=2000)
 
 
 @app.get("/api/seed/status")
@@ -551,9 +553,27 @@ def seed_check(body: SeedPathsIn):
     return torrents.check(body.paths)
 
 
+def _url_sin_credenciales(u):
+    """Quita usuario:contraseña de una URL antes de mandarla al navegador."""
+    try:
+        p = urllib.parse.urlsplit(u or "")
+        if p.username is None and p.password is None:
+            return u
+        host = p.hostname or ""
+        if ":" in host:
+            host = "[" + host + "]"
+        if p.port:
+            host += ":" + str(p.port)
+        return urllib.parse.urlunsplit((p.scheme, host, p.path, p.query, p.fragment))
+    except (ValueError, TypeError):
+        return ""
+
+
 @app.get("/api/settings")
 def settings_get():
     data = settings.get_all()
+    for k in ("qb_url", "tr_url"):
+        data[k] = _url_sin_credenciales(data.get(k) or "")
     data["jellyfin_key"] = ""          # los secretos no salen al navegador
     data["jellyfin_key_set"] = bool(settings.get("jellyfin_key"))
     data["emby_key"] = ""

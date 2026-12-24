@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import urllib.parse
 
 from . import db
 
@@ -260,6 +261,24 @@ def _clean(values, notes=None):
                     nota(key, f"«{val}» no es una dirección (tiene que empezar por http:// o https://): se queda la anterior",
                          f"“{val}” is not an address (it must start with http:// or https://): the previous one is kept")
                     continue
+            if key in ("qb_url", "tr_url"):
+                val = str(val).strip().rstrip("/")
+                if val:
+                    # sin usuario/contraseña en la URL: eso va en sus campos y,
+                    # si no, se vería en el navegador
+                    try:
+                        u = urllib.parse.urlsplit(val)
+                        _ = u.port
+                    except ValueError:
+                        u = None
+                    if (u is None or u.scheme.lower() not in ("http", "https")
+                            or not u.hostname or u.username is not None
+                            or u.password is not None or any(c.isspace() for c in val)):
+                        nota(key, "tiene que ser una dirección http:// o https:// sin usuario ni contraseña: se queda la anterior",
+                             "it must be an http:// or https:// address without a user or password: the previous one is kept")
+                        continue
+                    val = urllib.parse.urlunsplit(
+                        (u.scheme.lower(), u.netloc.lower(), u.path, u.query, u.fragment))
             if key == "telegram_chat":
                 val = str(val).strip()
                 if val and not re.fullmatch(r"-?\d+|@\w+", val):
@@ -335,6 +354,24 @@ def _clean(values, notes=None):
     return out
 
 
+def _partir_url(val):
+    """(url sin usuario:contraseña, usuario, contraseña) de una URL guardada."""
+    try:
+        u = urllib.parse.urlsplit(str(val or "").strip())
+        if u.username is None and u.password is None:
+            return val, "", ""
+        host = u.hostname or ""
+        if ":" in host:
+            host = "[" + host + "]"
+        if u.port:
+            host += ":" + str(u.port)
+        limpia = urllib.parse.urlunsplit((u.scheme, host, u.path, u.query, u.fragment))
+        return (limpia, urllib.parse.unquote(u.username or ""),
+                urllib.parse.unquote(u.password or ""))
+    except ValueError:
+        return val, "", ""
+
+
 def get_all():
     conn = db.connect()
     try:
@@ -346,15 +383,35 @@ def get_all():
     if raw:
         try:
             previo = json.loads(raw)
+            if not isinstance(previo, dict):
+                previo = {}
+            # URLs antiguas con usuario:contraseña dentro: se pasan a sus campos
+            for pre in ("qb", "tr"):
+                limpia, usuario, clave = _partir_url(previo.get(pre + "_url"))
+                if usuario or clave:
+                    previo[pre + "_url"] = limpia
+                    if not previo.get(pre + "_user"):
+                        previo[pre + "_user"] = usuario
+                    if not previo.get(pre + "_pass"):
+                        previo[pre + "_pass"] = clave
+            if previo.get("torrent_url"):
+                limpia, usuario, clave = _partir_url(previo["torrent_url"])
+                if usuario or clave:
+                    previo["torrent_url"] = limpia
+                    if not previo.get("torrent_user"):
+                        previo["torrent_user"] = usuario
+                    if not previo.get("torrent_pass"):
+                        previo["torrent_pass"] = clave
             data.update(_clean(previo))
         except json.JSONDecodeError:
             previo = {}
-    # ajustes antiguos de un solo cliente: se pasan a la sección de qBittorrent
-    if (previo.get("torrent_client") == "qbittorrent" and previo.get("torrent_url")
-            and not data.get("qb_url")):
+    # ajustes antiguos de un solo cliente: se pasan a su sección
+    leg = previo.get("torrent_client") if isinstance(previo, dict) else ""
+    pre = {"qbittorrent": "qb", "transmission": "tr"}.get(str(leg or "").strip().lower())
+    if pre and previo.get("torrent_url") and not data.get(pre + "_url"):
         data.update(_clean({
-            "qb_url": previo.get("torrent_url"), "qb_user": previo.get("torrent_user"),
-            "qb_pass": previo.get("torrent_pass"), "qb_path": previo.get("torrent_path"),
+            pre + "_url": previo.get("torrent_url"), pre + "_user": previo.get("torrent_user"),
+            pre + "_pass": previo.get("torrent_pass"), pre + "_path": previo.get("torrent_path"),
         }))
     if data.get("auto_replace") and not data.get("ssim_auto"):
         data["auto_replace"] = False
@@ -369,7 +426,14 @@ def update(values, notes=None):
     """Fusiona y valida. Devuelve los ajustes completos resultantes. En `notes`
     (una lista) quedan los valores que se descartaron o se ajustaron."""
     data = get_all()
-    data.update(_clean(values, notes))
+    antes = {k: data.get(k) for k in ("qb_url", "tr_url")}
+    limpios = _clean(values, notes)
+    data.update(limpios)
+    # si cambia la URL de un cliente y no se escribe su contraseña, se borra:
+    # así no se puede mandar la contraseña guardada a otro host
+    for pre in ("qb", "tr"):
+        if data.get(pre + "_url") != antes[pre + "_url"] and (pre + "_pass") not in limpios:
+            data[pre + "_pass"] = ""
     # sin medir el SSIM no se puede decidir si sustituir: la autosustitución
     # depende de «Analizar SSIM tras cada conversión»
     if data.get("auto_replace") and not data.get("ssim_auto"):

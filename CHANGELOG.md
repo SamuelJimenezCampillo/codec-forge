@@ -1,5 +1,20 @@
 # Cambios
 
+## 1.6.3 — 2026-12-24
+
+- **Seguridad (revisión independiente)**: cambiar la URL de un cliente torrent
+  borra su contraseña guardada si no se vuelve a escribir, para que no se pueda
+  mandar a otro host; las URLs con usuario o contraseña dentro se rechazan y no
+  se enseñan en Ajustes; no se siguen redirecciones al consultar a los clientes
+  (evita reenviar credenciales); las rutas que llegan del cliente no pueden salir
+  de la biblioteca.
+- **Caché**: un solo hilo de refresco a la vez (antes, con dos clientes lentos,
+  cada petición lanzaba el suyo) y la foto en memoria se sustituye de una vez.
+- **Ordenar por Compartido sin clientes configurados** pagina en SQL en vez de
+  leer la tabla entera.
+- Límite de 2000 rutas por petición en `/api/seed/check`.
+- La migración de ajustes antiguos cubre también Transmission.
+
 ## 1.6.2 — 2026-12-24
 
 - **Tiempo compartido en torrents**: conecta Codec Forge con qBittorrent,
