@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, bot, db, jobs, scanner, settings, wizard
+from . import auth, bot, db, insights, jobs, scanner, settings, wizard
 from . import version
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
@@ -799,6 +799,10 @@ def presets_stats_clear(body: PresetStats):
     return {"deleted": deleted}
 
 
+class RelinkRequest(BaseModel):
+    path: str
+
+
 @app.get("/api/jobs")
 def job_list(filter: str = "", limit: int = 200, logs: str = "", q: str = ""):
     """Cola por páginas: la web pide más al deslizar. `counts` cuenta todos los
@@ -810,8 +814,35 @@ def job_list(filter: str = "", limit: int = 200, logs: str = "", q: str = ""):
     counts = jobs.job_counts()
     found = jobs.job_counts(q) if q.strip() else counts
     abiertos = {int(x) for x in logs.split(",") if x.strip().isdigit()}
-    return {"jobs": jobs.list_jobs(limit, filter, logs=abiertos, q=q), "system": jobs.status(),
+    lista = jobs.list_jobs(limit, filter, logs=abiertos, q=q)
+    # la cola entera, reaprovechando la lectura si ya viene completa y sin búsqueda
+    completa = lista if filter == "" and not q.strip() and found[""] <= limit else None
+    return {"jobs": lista, "system": jobs.status(),
+            "queue": insights.cola(completa)["queue"],
             "counts": counts, "found": found, "total": found[filter], "filter": filter, "limit": limit}
+
+
+@app.get("/api/summary")
+def api_summary():
+    """Lo ya conseguido (para la pestaña Inicio) y cómo va la cola."""
+    return insights.summary()
+
+
+@app.get("/api/missing")
+def api_missing():
+    """Trabajos en espera cuyo original ya no está, con posibles rutas nuevas."""
+    return {"missing": insights.faltan()}
+
+
+@app.post("/api/missing/{job_id}/relink")
+def api_relink(job_id: int, req: RelinkRequest):
+    """Repunta el trabajo a la ruta nueva que se le diga."""
+    try:
+        return insights.reanudar(job_id, req.path)
+    except KeyError:
+        raise HTTPException(404, jobs._T("trabajo no encontrado", "job not found"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/jobs")
