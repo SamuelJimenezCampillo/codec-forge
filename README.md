@@ -13,7 +13,6 @@ sustitución del original y cálculo de ahorro.
 
 ## Índice
 
-- [Capturas](#capturas)
 - [Puesta en marcha](#puesta-en-marcha)
   - [Lo rápido (sin editar ficheros)](#lo-rapido-sin-editar-ficheros)
   - [Sin clonar nada (imagen publicada)](#sin-clonar-nada-imagen-publicada)
@@ -53,42 +52,6 @@ sustitución del original y cálculo de ahorro.
 - [Pruebas](#pruebas)
 - [Licencia](#licencia)
 - [Notas](#notas)
-
-## Capturas <a id="capturas"></a>
-
-**Inicio**: lo ya conseguido (espacio liberado, conversiones, tiempo y luz), lo
-que está en marcha ahora mismo y lo que queda en la cola:
-
-![Inicio](docs/screenshots/inicio.png)
-
-Biblioteca, con el codec, la resolución y el tamaño de cada fichero:
-
-![Biblioteca](docs/screenshots/biblioteca.png)
-
-Carpetas en la Biblioteca: como mucho dos filas, con botón encima para verlas
-todas:
-
-![Carpetas](docs/screenshots/carpetas.png)
-
-Vista «Pendientes»: qué falta por convertir, cuánto tarda y cuánto se ahorra,
-antes de encolar nada:
-
-![Pendientes](docs/screenshots/pendientes.png)
-
-**Prueba**: filtros por resultado, buscador y selección múltiple para repetir,
-mover o convertir varias a la vez:
-
-![Prueba](docs/screenshots/pruebas.png)
-
-Cola con el progreso real de cada trabajo, el tiempo restante y la hora
-estimada de fin:
-
-![Cola](docs/screenshots/cola.png)
-
-**Ajustes → Estimaciones**: rendimiento medido de cada máquina, con la prueba
-usada y la resolución real de entrada y salida:
-
-![Estimaciones](docs/screenshots/estimaciones.png)
 
 ## Puesta en marcha <a id="puesta-en-marcha"></a>
 
@@ -484,6 +447,14 @@ cola conservan el comando con el que se crearon.
 
 ## Qué muestra <a id="que-muestra"></a>
 
+Biblioteca, con el codec, la resolución y el tamaño de cada fichero:
+
+![Biblioteca](docs/screenshots/biblioteca.png)
+
+Y sus carpetas, como mucho en dos filas con un botón encima para verlas todas:
+
+![Carpetas](docs/screenshots/carpetas.png)
+
 - Navegación por carpetas (clic en las tarjetas), breadcrumb para volver. La
   rejilla de carpetas muestra como mucho **dos filas**, con un botón encima para
   desplegarlas todas (y plegarlas); el enlace directo `?v=lib` abre Biblioteca.
@@ -525,6 +496,11 @@ La pestaña **Inicio** resume, con cifras medidas de las conversiones terminadas
   biblioteca) y permite repuntarlo; si el trabajo estaba en error o cancelado,
   lo reencola.
 
+Así se ve el Inicio, con lo conseguido, lo que está en marcha y lo que queda en
+la cola:
+
+![Inicio](docs/screenshots/inicio.png)
+
 ## Variables de entorno <a id="variables-de-entorno"></a>
 
 | Variable | Default | Descripción |
@@ -558,6 +534,11 @@ ETA y log. Arriba tiene filtros por estado, como los de códec de Biblioteca:
 convirtiendo, pausados, en cola, terminados, a revisar (terminados con la
 verificación en ⚠), con error y cancelados. El filtro se recuerda. Los números cuentan
 todos los trabajos; la lista se carga de 200 en 200 al ir bajando.
+
+Cola con el progreso real de cada trabajo, el tiempo restante y la hora
+estimada de fin:
+
+![Cola](docs/screenshots/cola.png)
 
 **Al parar o actualizar el contenedor** no hace falta pausar nada: con la
 orden de parar de Docker (`docker stop`, Watchtower, DCB…) el servidor y los
@@ -756,6 +737,11 @@ resultado se guarda en `Convertidos/pruebas/` con un nombre propio
 (`… - prueba · #id.mkv`) y aparece en la pestaña **Prueba**, al lado de Cola,
 con un reproductor para verlo y escucharlo.
 
+La pestaña **Prueba**, con filtros por resultado, buscador y selección múltiple
+para repetir, mover o convertir varias a la vez:
+
+![Prueba](docs/screenshots/pruebas.png)
+
 - Por defecto espera a que su máquina quede libre: pasa delante de lo que haya
   en cola, pero no corta la conversión que ya esté en marcha. No sale en la
   Cola, no cuenta en las estimaciones y no manda avisos de Telegram.
@@ -932,6 +918,11 @@ Lo que ya está en cola o convirtiendo, y lo ya convertido que espera a que lo
 sustituyas, **no cuenta como pendiente**: se dice aparte cuántos son. Las horas
 tienen en cuenta las conversiones a la vez de la máquina elegida.
 
+Vista «Pendientes»: qué falta por convertir, cuánto tarda y cuánto se ahorra,
+antes de encolar nada:
+
+![Pendientes](docs/screenshots/pendientes.png)
+
 Arriba hay tres selectores:
 
 - **Formato**: destino de la conversión, **AV1** o **H.265**. Al cambiarlo se
@@ -1002,6 +993,11 @@ pulsar **Probar ahora** aparece una barra por resolución (720p, 1080p, 4K) con 
 estado —en cola, esperando a que la máquina acabe otro trabajo, convirtiendo con
 su porcentaje, o hecha con los fps y el tamaño— para que se vea que está
 trabajando aunque tarde.
+
+**Ajustes → Estimaciones**: rendimiento medido de cada máquina, con la prueba
+usada y la resolución real de entrada y salida:
+
+![Estimaciones](docs/screenshots/estimaciones.png)
 
 ### Prueba de velocidad a 720p, 1080p y 4K <a id="prueba-de-velocidad"></a>
 
