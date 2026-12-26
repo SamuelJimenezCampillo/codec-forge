@@ -1,5 +1,7 @@
 # Codec Forge
 
+**Idioma:** Español · [English](README.en.md)
+
 Web local para auditar los codecs de la biblioteca de Jellyfin y convertirla a
 AV1/H.265 con HandBrake: cola de conversiones, verificación de cada salida,
 sustitución del original y cálculo de ahorro.
@@ -1390,7 +1392,7 @@ de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
 chat ajeno), el asistente de perfil desde la Biblioteca (resolución de los
 parecidos, selección de más de 500 ficheros, signo de VideoToolbox y API
-completa). Ahora mismo son **535 pruebas**. La CI las pasa sin root y sin
+completa). Ahora mismo son **607 pruebas**. La CI las pasa sin root y sin
 `/data`: todo lo que escriben va a una carpeta temporal.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación
