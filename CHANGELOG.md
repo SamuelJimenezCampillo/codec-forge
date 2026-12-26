@@ -1,5 +1,26 @@
 # Cambios
 
+## 1.6.4 — 2026-12-26
+
+- **Sistema de diseño**: tokens centralizados de color, tipografía, espaciado,
+  radios, sombras y capas en `static/style.css` (los once temas solo cambian
+  variables) y documento de referencia `DESIGN.md`. Los componentes pasan a usar
+  roles semánticos (`--on-accent`, `--border-soft`, `--violet`, `--shadow`,
+  `--scrim`) en lugar de colores sueltos.
+- **Móvil y tableta**: cero desbordamiento horizontal en las siete vistas a
+  390, 768 y 1440 px (antes la página medía hasta 662 px en móvil). La tabla de
+  Pendientes oculta columnas secundarias en pantallas estrechas, la cabecera se
+  reparte en dos filas en tableta y la barra de selección ya no tapa la lista.
+- **Accesibilidad**: foco visible, contraste medido en tema oscuro y claro
+  (≥4.5 en texto normal en todos los temas claros)
+  e iconos de control por máscara SVG en vez de emoji.
+- **Auditoría visual** reutilizable: `scripts/design_audit.py` recorre las siete
+  vistas en tres anchos por CDP, guarda capturas y `auditoria.json`, y avisa de
+  desbordes; `SKILL.md` resume el flujo para futuros cambios de interfaz.
+- **Documentación**: capturas nuevas de las siete vistas, sin datos reales, cada
+  una junto a su explicación, y README completo en inglés (`README.en.md`) con
+  enlace entre ambos idiomas.
+
 ## 1.6.3 — 2026-12-24
 
 - **Seguridad (revisión independiente)**: cambiar la URL de un cliente torrent

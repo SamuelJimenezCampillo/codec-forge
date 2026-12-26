@@ -101,15 +101,15 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
       <p class="dim small" id="pendingcompare"></p>
     </div>
     <div class="actions">
-      <label class="dim small" for="targetsel" data-i18n="pending.target">Formato:</label>
-      <select id="targetsel" data-i18n-title="pending.target.title" title="Codec de destino de la conversión">
-        <option value="av1">AV1</option>
-        <option value="hevc">H.265</option>
-      </select>
-      <label class="dim small" for="pendingpreset" data-i18n="pending.profile">Perfil:</label>
-      <select id="pendingpreset" data-i18n-title="pending.profile.title" title="Perfil de HandBrake que se usará"></select>
-      <label class="dim small" for="pendingworker" data-i18n="pending.machine">Máquina:</label>
-      <select id="pendingworker" data-i18n-title="pending.machine.title" title="Dónde se ejecutará la conversión: la velocidad estimada depende de la máquina"></select>
+      <span class="field"><label class="dim small" for="targetsel" data-i18n="pending.target">Formato:</label>
+        <select id="targetsel" data-i18n-title="pending.target.title" title="Codec de destino de la conversión">
+          <option value="av1">AV1</option>
+          <option value="hevc">H.265</option>
+        </select></span>
+      <span class="field"><label class="dim small" for="pendingpreset" data-i18n="pending.profile">Perfil:</label>
+        <select id="pendingpreset" data-i18n-title="pending.profile.title" title="Perfil de HandBrake que se usará"></select></span>
+      <span class="field"><label class="dim small" for="pendingworker" data-i18n="pending.machine">Máquina:</label>
+        <select id="pendingworker" data-i18n-title="pending.machine.title" title="Dónde se ejecutará la conversión: la velocidad estimada depende de la máquina"></select></span>
     </div>
   </div>
   <div class="pcrumbs" id="pendingcrumbs"></div>
@@ -125,7 +125,7 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
       <p class="dim" id="queueeta"></p>
     </div>
     <div class="actions">
-      <button class="btn ghost" id="holdbtn">⏸ Pausar cola</button>
+      <button class="btn ghost" id="holdbtn">Pausar cola</button>
     </div>
   </div>
   <div class="missingbar" id="missingbar" hidden></div>
@@ -283,7 +283,7 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
   <div class="modalbox videobox">
     <div class="modalhead">
       <b id="videotitle"></b>
-      <span class="videoaudio" id="videoaudiobox" hidden>🔊 <select id="videoaudio"></select></span>
+      <span class="videoaudio" id="videoaudiobox" hidden> <select id="videoaudio"></select></span>
       <button class="btn tiny ghost" id="videoclose">✕</button>
     </div>
     <video id="jobvideo" class="jobvideo" controls playsinline preload="metadata"></video>

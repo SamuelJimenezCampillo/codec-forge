@@ -988,8 +988,8 @@ function renderWizard() {
         <div class="wrow"><label for="wizname">${L("Nombre", "Name")}</label><input id="wizname" type="text" maxlength="80" value="${esc(f.name || "")}"></div>
         <label class="wtune"><input type="checkbox" id="wiztune"${f.tune ? " checked" : ""}${sel.sample ? "" : " disabled"}>
           <span>${L(`Afinar el ${d.quality_name || "RF"} antes de convertir`, `Tune the ${d.quality_name || "RF"} before converting`)}
-            <span class="dim small wtunehelp">${L(`Prueba varios ${d.quality_name || "RF"} con 3 trozos de «${(sel.sample || "").split("/").pop()}» y guarda en el perfil el que da la calidad elegida. Tarda unos minutos.`,
-                                              `Tries several ${d.quality_name || "RF"} values on 3 clips of “${(sel.sample || "").split("/").pop()}” and saves into the profile the one that gives the chosen quality. Takes a few minutes.`)}</span></span></label>
+            <span class="dim small wtunehelp">${L(`Prueba varios ${d.quality_name || "RF"} con 3 trozos de «${esc((sel.sample || "").split("/").pop())}» y guarda en el perfil el que da la calidad elegida. Tarda unos minutos.`,
+                                              `Tries several ${d.quality_name || "RF"} values on 3 clips of “${esc((sel.sample || "").split("/").pop())}” and saves into the profile the one that gives the chosen quality. Takes a few minutes.`)}</span></span></label>
       </div>
     </details>`;
   const ok = $("#wizok");
@@ -3290,7 +3290,8 @@ function removeConfirmText(jobs, pv) {
 function renderHold(sys) {
   const btn = $("#holdbtn");
   const on = !!(sys && sys.hold);
-  btn.textContent = on ? L("▶ Reanudar cola", "▶ Resume queue") : L("⏸ Pausar cola", "⏸ Pause queue");
+  btn.textContent = on ? L("Reanudar cola", "Resume queue") : L("Pausar cola", "Pause queue");
+  btn.dataset.paused = on ? "1" : "0";
   btn.classList.toggle("ghost", !on);   // en pausa resalta: lo siguiente es reanudar
   if (on) $("#holdbox").hidden = true;
 }
@@ -4445,8 +4446,11 @@ function setView(v, push = false) {
   $("#tab-tests").classList.toggle("on", v === "tests");
   $("#tab-settings").classList.toggle("on", v === "settings");
   moveTabIndicator();
+  const tabRail = $(".top .tabs"), tabOn = $(".top .tabs .tab.on");
+  if (tabRail && tabOn) tabRail.scrollLeft = Math.max(0, tabOn.offsetLeft - (tabRail.clientWidth - tabOn.offsetWidth) / 2);
   animateView(prevView, v);
   $("#search").style.display = v === "lib" ? "" : "none";
+  $("#search").hidden = v !== "lib"; // permite que el CSS coloque la cabecera según haya búsqueda
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
   if (v === "home") {
     const crumbs = $("#crumbs");
