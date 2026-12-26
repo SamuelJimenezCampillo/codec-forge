@@ -78,7 +78,7 @@ If you don't want the code on your computer, a file is enough:
     cp -r ~/.config/ghb ./presets
     docker compose up -d
 
-The image (`ghcr.io/samueljimenezcampillo/codec-forge`) is published in each version for `amd64` and `arm64`. By default it pulls `latest`; to set a version, `TAG=1.6.3 docker compose up -d`.
+The image (`ghcr.io/samueljimenezcampillo/codec-forge`) is published in each version for `amd64` and `arm64`. By default it pulls `latest`; to set a version, `TAG=1.6.4 docker compose up -d`.
 
 ### Image tags <a id="etiquetas-de-la-imagen"></a>
 
@@ -86,7 +86,7 @@ The two images (the app and the agent, `ghcr.io/samueljimenezcampillo/codec-forg
 
     docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' codec-forge
 
-The version is set by the workflow from the tag (`v1.6.3` → `1.6.3`) and **the build fails if it does not match `app/version.py`**, so the tag cannot say one thing and the code another. When building by hand, `VERSION=1.6.3 docker compose build` (or `docker build --build-arg VERSION=1.6.3.`); without anything, the image is identified as `dev`.
+The version is set by the workflow from the tag (`v1.6.4` → `1.6.4`) and **the build fails if it does not match `app/version.py`**, so the tag cannot say one thing and the code another. When building by hand, `VERSION=1.6.4 docker compose build` (or `docker build --build-arg VERSION=1.6.4.`); without anything, the image is identified as `dev`.
 
 **Agent is versioned separately.** The app uses `vX.Y.Z` tags (only builds `codec-forge`) and the agent uses `worker-vX.Y.Z` tags (only builds `codec-forge-worker`); each workflow checks its own source, `app/version.py` or `WORKER_VERSION` in `worker.py`. Thus, a version of the app does not require the agents to update if `worker.py` has not changed, and the agent can release its own version when it changes. The current version of the agent is `worker-v1.5.5`, regardless of the app version. `VERSION` in `worker.py` is still the protocol level with the server, not the commercial version. To set the agent image: `WORKER_TAG=1.5.5 docker compose -f docker-compose.worker.image.yml up -d`.
 
@@ -187,7 +187,7 @@ If you do not put `WORKER_TOKEN`, the agents API is open to the local network (a
 
 `.env`:
 
-    TAG=1.6.3
+    TAG=1.6.4
     PORT=8099
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos

@@ -1,6 +1,6 @@
 # Cambios
 
-## Sin publicar
+## 1.6.4 — 2026-12-26
 
 - **Sistema de diseño**: tokens centralizados de color, tipografía, espaciado,
   radios, sombras y capas en `static/style.css` (los once temas solo cambian
@@ -17,6 +17,9 @@
 - **Auditoría visual** reutilizable: `scripts/design_audit.py` recorre las siete
   vistas en tres anchos por CDP, guarda capturas y `auditoria.json`, y avisa de
   desbordes; `SKILL.md` resume el flujo para futuros cambios de interfaz.
+- **Documentación**: capturas nuevas de las siete vistas, sin datos reales, cada
+  una junto a su explicación, y README completo en inglés (`README.en.md`) con
+  enlace entre ambos idiomas.
 
 ## 1.6.3 — 2026-12-24
 
