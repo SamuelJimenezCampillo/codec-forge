@@ -12,7 +12,7 @@
   Pendientes oculta columnas secundarias en pantallas estrechas, la cabecera se
   reparte en dos filas en tableta y la barra de selección ya no tapa la lista.
 - **Accesibilidad**: foco visible, contraste medido en tema oscuro y claro
-  (≥4.5 en texto; el acento claro queda en 4.89 solo para texto grande/negrita)
+  (≥4.5 en texto normal en todos los temas claros)
   e iconos de control por máscara SVG en vez de emoji.
 - **Auditoría visual** reutilizable: `scripts/design_audit.py` recorre las siete
   vistas en tres anchos por CDP, guarda capturas y `auditoria.json`, y avisa de

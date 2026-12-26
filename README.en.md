@@ -675,7 +675,7 @@ Agent variables (`docker-compose.worker.yml`):
 
 | Variable | Description |
 |---|---|
-| `WORKER_SERVER` | Server URL, e.g. e.g. `http://192.168.1.10:8099` |
+| `WORKER_SERVER` | Server URL, e.g. `http://192.168.1.10:8099` |
 | `WORKER_NAME` | Name visible on the web (by default, the hostname) |
 | `WORKER_POLL` | Seconds between polls |
 | `LOGS_DIR` | Logs folder inside the container (`/data/logs`) |

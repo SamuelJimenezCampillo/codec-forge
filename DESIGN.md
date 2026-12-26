@@ -59,8 +59,8 @@ llevan `[data-tone="light"]`, que ajusta los semánticos y las sombras.
 | `--panel2` | `#1a232d` (`#eef2f7`) | superficies interactivas, transiciones |
 | `--line` | `#243040` (`#d3dbe5`) | bordes |
 | `--txt` | `#e6edf3` (`#111a24`) | texto principal |
-| `--dim` | `#8b9bb0` (`#5b6b7f`) | texto secundario |
-| `--accent` | `#4f9cf9` (`#1d6fd6`) | acción principal, foco |
+| `--dim` | `#8b9bb0` (`#526175`) | texto secundario |
+| `--accent` | `#4f9cf9` (`#1762c4`) | acción principal, foco |
 | `--av1` / `--h265` / `--h264` / `--other` | cian, verde, ámbar, rojo | código de códec y estado |
 | `--bar-bg` / `--log-bg` / `--log-txt` | superficies de barra y log | paneles de detalle |
 | `--panel3` / `--jobline` | fondos de chip y separador de trabajo | lista de trabajos |
