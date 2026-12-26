@@ -3290,7 +3290,8 @@ function removeConfirmText(jobs, pv) {
 function renderHold(sys) {
   const btn = $("#holdbtn");
   const on = !!(sys && sys.hold);
-  btn.textContent = on ? L("▶ Reanudar cola", "▶ Resume queue") : L("⏸ Pausar cola", "⏸ Pause queue");
+  btn.textContent = on ? L("Reanudar cola", "Resume queue") : L("Pausar cola", "Pause queue");
+  btn.dataset.paused = on ? "1" : "0";
   btn.classList.toggle("ghost", !on);   // en pausa resalta: lo siguiente es reanudar
   if (on) $("#holdbox").hidden = true;
 }
@@ -4447,6 +4448,7 @@ function setView(v, push = false) {
   moveTabIndicator();
   animateView(prevView, v);
   $("#search").style.display = v === "lib" ? "" : "none";
+  $("#search").hidden = v !== "lib"; // permite que el CSS coloque la cabecera según haya búsqueda
   // «Ficheros de subcarpetas» solo tiene sentido en la biblioteca
   if (v === "home") {
     const crumbs = $("#crumbs");
