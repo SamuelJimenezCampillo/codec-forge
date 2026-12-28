@@ -534,7 +534,8 @@ class TestCalidad(Base):
         self.conn.execute("UPDATE jobs SET ssim_requested = 1 WHERE id = ?", (jid,))
         self.conn.commit()
         with mock.patch.object(jobs, "compute_ssim_detail",
-                               return_value=(0.9812, [])) as cs:
+                               return_value=(0.9812, [])) as cs, \
+                mock.patch.object(jobs, "_fill_ssim_frags"):
             self.assertTrue(jobs._ssim_tick(bloqueante=True))
         cs.assert_called_once()
         self.assertAlmostEqual(self.job(jid)["ssim"], 0.9812)
@@ -678,6 +679,18 @@ class TestSustitucion(Base):
 
     def test_renombrar_hereda_los_permisos_sin_copia(self):
         self._hereda_permisos(mismo_montaje=True)
+
+    def test_renombrar_con_original_ilegible_deja_la_salida_en_644(self):
+        # ACL en la biblioteca: ni el original ni la salida enseñan modo útil;
+        # el rename no crea fichero nuevo y antes se quedaba el 000 de la salida
+        os.chmod(self.orig, 0o600)
+        os.chmod(self.out, 0o600)
+        real = jobs._file_mode
+        with mock.patch.object(jobs, "_file_mode", side_effect=lambda p: (
+                None if p.startswith(LIB) or p.startswith(OUT) else real(p))):
+            self.run_replace(self.jid)
+        self.assertTrue(self.job(self.jid)["replaced"], self.job(self.jid)["message"])
+        self.assertEqual(self._modo(self.orig), 0o644)
 
     def test_nunca_se_copia_un_modo_ilegible(self):
         src = self.write(os.path.join(OUT, "a.bin"), b"x")

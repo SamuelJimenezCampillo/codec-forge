@@ -9563,6 +9563,22 @@ def _file_mode(path):
     return modo if modo & stat.S_IRUSR else None
 
 
+def _apply_mode(dst, mode):
+    """Deja dst legible con el modo pedido; si ni el original ni el destino se
+    veían legibles (ACL), usa 0644 como haría la copia con el umask normal.
+
+    No tumba la sustitución si el chmod falla: se avisa en el log.
+    """
+    if mode is None:
+        if _file_mode(dst) is not None:
+            return
+        mode = 0o644
+    try:
+        os.chmod(dst, mode)
+    except OSError as e:
+        print("[replace] no pude aplicar permisos a %s: %s" % (dst, e), flush=True)
+
+
 def _copy_meta(src, dst, mode=None):
     """Fecha y permisos de una copia: los de mode, si no los de src, y si no
     son legibles se dejan los que el sistema puso al crear dst."""
@@ -9605,11 +9621,7 @@ def _move_with_progress(src, dst, prog, mode=None):
     size = os.path.getsize(src)
     try:
         os.replace(src, dst)
-        if mode:
-            try:
-                os.chmod(dst, mode)       # el rename conserva el modo de src, no el pedido
-            except OSError:
-                pass
+        _apply_mode(dst, mode)            # el rename conserva el modo de src
         prog.add(size)
         prog.finish_file()
         return
@@ -10105,11 +10117,7 @@ def _replace_one(item, notify_item=True):
             # al final, así el original solo desaparece en ese paso.
             try:
                 os.replace(out, dest)
-                if modo:
-                    try:
-                        os.chmod(dest, modo)   # el rename conserva el modo de out
-                    except OSError:
-                        pass
+                _apply_mode(dest, modo)     # el rename conserva el modo de out
                 prog.add(total)
                 prog.finish_file()
                 if dest != src_rw and not alias:

@@ -433,6 +433,14 @@ class TestPruebasApi(Base):
         self.assertFalse(defaults["tests_while_encoding"])
         self.assertFalse(defaults["pause_encode_on_test"])
 
+    def test_guardar_ajustes_trae_originals_problem(self):
+        # la web repinta Ajustes con lo que devuelve el PUT: si faltara el
+        # campo, el aviso de _Originales se quedaría como estaba hasta recargar
+        with mock.patch.object(jobs, "originals_problem", return_value="falta _Originales"):
+            r = self.client.put("/api/settings", json={"values": {"keep_originals": True}})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["settings"]["originals_problem"], "falta _Originales")
+
     def test_ajustes_no_filtran_ningun_secreto_en_defaults(self):
         """Cualquier default con pinta de secreto (clave, token, contraseña o
         secreto) que venga del entorno debe salir vacío al navegador."""
