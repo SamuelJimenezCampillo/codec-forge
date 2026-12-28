@@ -942,7 +942,16 @@ class TestSustitucion(Base):
         avisos = []
         with mock.patch.object(jobs, "_media_refresh_async", lambda rels: avisos.append(rels)):
             self.run_replace(self.jid)
+            self._espera_avisos(avisos)
         self.assertEqual(avisos, [["Peliculas/Peli.mkv"]])
+
+    def _espera_avisos(self, avisos, n=1, segundos=5):
+        # run_replace espera a que se suelte _state["replacing"], que pasa antes
+        # de scanner.scan + _media_refresh_async: el aviso llega un poco después
+        fin = time.time() + segundos
+        while len(avisos) < n and time.time() < fin:
+            time.sleep(0.02)
+        return avisos
 
     def test_una_sustitucion_fallida_no_avisa(self):
         os.remove(self.out)                        # desaparece justo antes
@@ -951,6 +960,7 @@ class TestSustitucion(Base):
         with mock.patch.object(jobs, "_media_refresh_async", lambda rels: avisos.append(rels)), \
              mock.patch.object(jobs, "_fix_owner", side_effect=OSError("disco lleno")):
             self.run_replace(self.jid)
+            self._espera_avisos(avisos)
         self.assertEqual(avisos, [[]])             # se llama, pero sin rutas
 
     def test_al_deshacer_tambien_avisa(self):
