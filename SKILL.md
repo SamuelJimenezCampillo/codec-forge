@@ -42,7 +42,7 @@ el flujo operativo; `DESIGN.md` manda en valores y reglas.
    controles tapados. El JSON avisa de desbordes horizontales y celdas de
    tabla.
 7. **Corregir** y repetir captura/auditoría de la vista afectada.
-8. **Validar**: `sh tests/run.sh` (607 pruebas, ~2:30) y auditoría con 21/21
+8. **Validar**: `sh tests/run.sh` (625 pruebas, ~4 min) y auditoría con 21/21
    sin desbordes. `--theme` solo en instancia de pruebas: el selector guarda
    al instante; el script restaura el tema original, verifica que sigue igual
    tras terminar.

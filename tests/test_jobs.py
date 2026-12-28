@@ -534,7 +534,8 @@ class TestCalidad(Base):
         self.conn.execute("UPDATE jobs SET ssim_requested = 1 WHERE id = ?", (jid,))
         self.conn.commit()
         with mock.patch.object(jobs, "compute_ssim_detail",
-                               return_value=(0.9812, [])) as cs:
+                               return_value=(0.9812, [])) as cs, \
+                mock.patch.object(jobs, "_fill_ssim_frags"):
             self.assertTrue(jobs._ssim_tick(bloqueante=True))
         cs.assert_called_once()
         self.assertAlmostEqual(self.job(jid)["ssim"], 0.9812)
@@ -648,23 +649,48 @@ class TestSustitucion(Base):
     def _modo(ruta):
         return os.stat(ruta).st_mode & 0o777
 
+    def _hereda_permisos(self, mismo_montaje=False):
+        """Carpeta de salida con ACL (modo visible 000, aquí 600): el fichero
+        resultante tiene que quedar con el modo legible del original."""
+        os.chmod(self.orig, 0o664)
+        os.chmod(self.out, 0o600)
+        if not mismo_montaje:
+            self._otros_montajes()
+        real = jobs._file_mode
+        with mock.patch.object(jobs, "_file_mode", side_effect=lambda p: (
+                None if p.startswith(OUT) else real(p))):
+            self.run_replace(self.jid)
+        self.assertTrue(self.job(self.jid)["replaced"], self.job(self.jid)["message"])
+        self.assertEqual(self.digest(self.orig), b"B" * 1024)
+        self.assertEqual(self._modo(self.orig), 0o664)
+
     def test_salida_sin_permisos_hereda_los_del_original(self):
+        settings.update({"keep_originals": True})
         self.addCleanup(shutil.rmtree, os.path.join(LIB, jobs.ORIGINALS_NAME), True)
-        for copia in (True, False):
-            with self.subTest(copia=copia):
-                self.setUp()
-                settings.update({"keep_originals": copia})
-                os.chmod(self.orig, 0o664)
-                self._otros_montajes()
-                real = jobs._file_mode
-                # carpeta de salida con ACL: el modo que se ve es 000
-                with mock.patch.object(jobs, "_file_mode", side_effect=lambda p: (
-                        None if p.startswith(OUT) else real(p))):
-                    self.run_replace(self.jid)
-                self.assertTrue(self.job(self.jid)["replaced"], self.job(self.jid)["message"])
-                self.assertEqual(self.digest(self.orig), b"B" * 1024)
-                self.assertEqual(self._modo(self.orig), 0o664)
-                self.doCleanups()
+        self._hereda_permisos()
+
+    def test_sin_copia_hereda_los_permisos_del_original(self):
+        self._hereda_permisos()
+
+    def test_renombrar_hereda_los_permisos_con_copia(self):
+        settings.update({"keep_originals": True})
+        self.addCleanup(shutil.rmtree, os.path.join(LIB, jobs.ORIGINALS_NAME), True)
+        self._hereda_permisos(mismo_montaje=True)
+
+    def test_renombrar_hereda_los_permisos_sin_copia(self):
+        self._hereda_permisos(mismo_montaje=True)
+
+    def test_renombrar_con_original_ilegible_deja_la_salida_en_644(self):
+        # ACL en la biblioteca: ni el original ni la salida enseñan modo útil;
+        # el rename no crea fichero nuevo y antes se quedaba el 000 de la salida
+        os.chmod(self.orig, 0o600)
+        os.chmod(self.out, 0o600)
+        real = jobs._file_mode
+        with mock.patch.object(jobs, "_file_mode", side_effect=lambda p: (
+                None if p.startswith(LIB) or p.startswith(OUT) else real(p))):
+            self.run_replace(self.jid)
+        self.assertTrue(self.job(self.jid)["replaced"], self.job(self.jid)["message"])
+        self.assertEqual(self._modo(self.orig), 0o644)
 
     def test_nunca_se_copia_un_modo_ilegible(self):
         src = self.write(os.path.join(OUT, "a.bin"), b"x")
@@ -916,7 +942,16 @@ class TestSustitucion(Base):
         avisos = []
         with mock.patch.object(jobs, "_media_refresh_async", lambda rels: avisos.append(rels)):
             self.run_replace(self.jid)
+            self._espera_avisos(avisos)
         self.assertEqual(avisos, [["Peliculas/Peli.mkv"]])
+
+    def _espera_avisos(self, avisos, n=1, segundos=5):
+        # run_replace espera a que se suelte _state["replacing"], que pasa antes
+        # de scanner.scan + _media_refresh_async: el aviso llega un poco después
+        fin = time.time() + segundos
+        while len(avisos) < n and time.time() < fin:
+            time.sleep(0.02)
+        return avisos
 
     def test_una_sustitucion_fallida_no_avisa(self):
         os.remove(self.out)                        # desaparece justo antes
@@ -925,6 +960,7 @@ class TestSustitucion(Base):
         with mock.patch.object(jobs, "_media_refresh_async", lambda rels: avisos.append(rels)), \
              mock.patch.object(jobs, "_fix_owner", side_effect=OSError("disco lleno")):
             self.run_replace(self.jid)
+            self._espera_avisos(avisos)
         self.assertEqual(avisos, [[]])             # se llama, pero sin rutas
 
     def test_al_deshacer_tambien_avisa(self):

@@ -645,6 +645,7 @@ def settings_put(body: SettingsIn):
     data["tr_pass_set"] = bool(settings.get("tr_pass"))
     bot.start()                     # por si se acaba de poner el token del bot
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
+    data["originals_problem"] = jobs.originals_problem()   # la web repinta con esto
     # lo que se descartó o se ajustó, en el idioma de la web
     return {"settings": data,
             "notes": [{"key": n["key"], "text": jobs._T(n["es"], n["en"])} for n in notas]}

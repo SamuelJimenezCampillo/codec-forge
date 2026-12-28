@@ -230,9 +230,12 @@ def _vista_sustituir(candidatos=None, pagina=None, marcados=None):
     lineas.append(_T("Terminadas y verificadas sin sustituir: <b>%d</b>.",
                      "Finished and verified, not yet replaced: <b>%d</b>.")
                   % len(cands))
-    lineas.append(_T("Marca las que quieras y pulsa «Sustituir».",
-                     "Tick the ones you want and press “Replace”."))
     problema = jobs.originals_problem()
+    lineas.append(
+        _T("Marca las que quieras y pulsa «Sustituir»." if not problema else
+           "Marca las que quieras: «Sustituir» no está disponible hasta resolver el aviso.",
+           "Tick the ones you want and press “Replace”." if not problema else
+           "Tick the ones you want: “Replace” is unavailable until the warning is fixed."))
     if problema:
         lineas.append("")
         lineas.append("⚠️ %s" % _esc(problema))
