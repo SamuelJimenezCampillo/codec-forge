@@ -648,23 +648,36 @@ class TestSustitucion(Base):
     def _modo(ruta):
         return os.stat(ruta).st_mode & 0o777
 
+    def _hereda_permisos(self, mismo_montaje=False):
+        """Carpeta de salida con ACL (modo visible 000, aquí 600): el fichero
+        resultante tiene que quedar con el modo legible del original."""
+        os.chmod(self.orig, 0o664)
+        os.chmod(self.out, 0o600)
+        if not mismo_montaje:
+            self._otros_montajes()
+        real = jobs._file_mode
+        with mock.patch.object(jobs, "_file_mode", side_effect=lambda p: (
+                None if p.startswith(OUT) else real(p))):
+            self.run_replace(self.jid)
+        self.assertTrue(self.job(self.jid)["replaced"], self.job(self.jid)["message"])
+        self.assertEqual(self.digest(self.orig), b"B" * 1024)
+        self.assertEqual(self._modo(self.orig), 0o664)
+
     def test_salida_sin_permisos_hereda_los_del_original(self):
+        settings.update({"keep_originals": True})
         self.addCleanup(shutil.rmtree, os.path.join(LIB, jobs.ORIGINALS_NAME), True)
-        for copia in (True, False):
-            with self.subTest(copia=copia):
-                self.setUp()
-                settings.update({"keep_originals": copia})
-                os.chmod(self.orig, 0o664)
-                self._otros_montajes()
-                real = jobs._file_mode
-                # carpeta de salida con ACL: el modo que se ve es 000
-                with mock.patch.object(jobs, "_file_mode", side_effect=lambda p: (
-                        None if p.startswith(OUT) else real(p))):
-                    self.run_replace(self.jid)
-                self.assertTrue(self.job(self.jid)["replaced"], self.job(self.jid)["message"])
-                self.assertEqual(self.digest(self.orig), b"B" * 1024)
-                self.assertEqual(self._modo(self.orig), 0o664)
-                self.doCleanups()
+        self._hereda_permisos()
+
+    def test_sin_copia_hereda_los_permisos_del_original(self):
+        self._hereda_permisos()
+
+    def test_renombrar_hereda_los_permisos_con_copia(self):
+        settings.update({"keep_originals": True})
+        self.addCleanup(shutil.rmtree, os.path.join(LIB, jobs.ORIGINALS_NAME), True)
+        self._hereda_permisos(mismo_montaje=True)
+
+    def test_renombrar_hereda_los_permisos_sin_copia(self):
+        self._hereda_permisos(mismo_montaje=True)
 
     def test_nunca_se_copia_un_modo_ilegible(self):
         src = self.write(os.path.join(OUT, "a.bin"), b"x")

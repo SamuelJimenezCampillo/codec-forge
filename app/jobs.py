@@ -9605,6 +9605,11 @@ def _move_with_progress(src, dst, prog, mode=None):
     size = os.path.getsize(src)
     try:
         os.replace(src, dst)
+        if mode:
+            try:
+                os.chmod(dst, mode)       # el rename conserva el modo de src, no el pedido
+            except OSError:
+                pass
         prog.add(size)
         prog.finish_file()
         return
@@ -10100,6 +10105,11 @@ def _replace_one(item, notify_item=True):
             # al final, así el original solo desaparece en ese paso.
             try:
                 os.replace(out, dest)
+                if modo:
+                    try:
+                        os.chmod(dest, modo)   # el rename conserva el modo de out
+                    except OSError:
+                        pass
                 prog.add(total)
                 prog.finish_file()
                 if dest != src_rw and not alias:
