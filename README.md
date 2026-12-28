@@ -88,7 +88,7 @@ Si no quieres el código en tu equipo, basta con un fichero:
 
 La imagen (`ghcr.io/samueljimenezcampillo/codec-forge`) se publica en cada
 versión para `amd64` y `arm64`. Por defecto baja `latest`; para fijar una
-versión, `TAG=1.6.4 docker compose up -d`.
+versión, `TAG=2.0.0 docker compose up -d`.
 
 ### Etiquetas de la imagen <a id="etiquetas-de-la-imagen"></a>
 
@@ -100,10 +100,10 @@ nueva. Se ven sin arrancar el contenedor:
 
     docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' codec-forge
 
-La versión la pone el workflow desde el tag (`v1.6.4` → `1.6.4`) y **falla el
+La versión la pone el workflow desde el tag (`v2.0.0` → `2.0.0`) y **falla el
 build si no coincide con `app/version.py`**, así que la etiqueta no puede decir
-una cosa y el código otra. Al construir a mano, `VERSION=1.6.4 docker compose
-build` (o `docker build --build-arg VERSION=1.6.4 .`); sin nada, la imagen se
+una cosa y el código otra. Al construir a mano, `VERSION=2.0.0 docker compose
+build` (o `docker build --build-arg VERSION=2.0.0 .`); sin nada, la imagen se
 identifica como `dev`.
 
 **El agente se versiona por separado.** La app usa tags `vX.Y.Z` (solo construye
@@ -231,7 +231,7 @@ Si no pones `WORKER_TOKEN`, la API de los agentes queda abierta a la red local
 
 `.env`:
 
-    TAG=1.6.4
+    TAG=2.0.0
     PORT=8099
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
@@ -1400,7 +1400,7 @@ de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
 chat ajeno), el asistente de perfil desde la Biblioteca (resolución de los
 parecidos, selección de más de 500 ficheros, signo de VideoToolbox y API
-completa). Ahora mismo son **607 pruebas**. La CI las pasa sin root y sin
+completa). Ahora mismo son **625 pruebas**. La CI las pasa sin root y sin
 `/data`: todo lo que escriben va a una carpeta temporal.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación

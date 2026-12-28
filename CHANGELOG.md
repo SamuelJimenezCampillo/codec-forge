@@ -1,6 +1,6 @@
 # Cambios
 
-## Sin publicar
+## 2.0.0 — 2026-12-28
 
 - **Sustituir sin `_Originales` montada**: si «Guardar copia del original» está
   activado y `/library/_Originales` no está en ningún volumen (pasa al montar
@@ -12,6 +12,16 @@
   Si esa carpeta usa ACL (Synology), el fichero podía acabar en la biblioteca
   con permisos `000` y Plex o Jellyfin no lo veían. Ahora hereda los del original
   y nunca se copia un modo ilegible, tampoco al deshacer.
+- **Permisos también al renombrar**: la herencia de permisos del original se
+  aplica igual cuando la salida y la biblioteca están en el mismo sistema de
+  ficheros y la conversión se mueve en vez de copiarse. Si ni el original ni la
+  salida enseñan permisos útiles (ACL), queda en `0644` en vez de `000`; un
+  `chmod` fallido se anota en el log sin tumbar la sustitución.
+- **Ajustes y Telegram**: guardar los ajustes devuelve ya el aviso de
+  `_Originales`, así el recuadro de Ajustes se refresca sin recargar; en
+  Telegram el texto no manda pulsar «Sustituir» cuando ese botón está oculto.
+- **Pruebas**: la del SSIM que quedaba entre trabajos ya no lanza el hilo de
+  tramos en segundo plano (hacía la suite intermitente con carga).
 
 ## 1.6.4 — 2026-12-26
 

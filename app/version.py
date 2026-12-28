@@ -1,3 +1,3 @@
 """Versión de Codec Forge (una sola fuente de verdad)."""
 
-__version__ = "1.6.4"
+__version__ = "2.0.0"
