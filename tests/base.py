@@ -2,6 +2,7 @@
 import os
 import time
 import unittest
+from unittest import mock
 
 from app import db, jobs, settings
 
@@ -40,6 +41,11 @@ class Base(unittest.TestCase):
                          "notify_done": True, "notify_error": True,
                          "notify_replace": True, "notify_workers": True,
                          "notify_pause": True, "notify_queue": True})
+        # la biblioteca de prueba es temporal: dentro de un contenedor no está en
+        # ningún volumen y la sustitución con copia se negaría
+        p = mock.patch.object(jobs, "_lost_with_container", return_value=False)
+        self.lost_mock = p.start()
+        self.addCleanup(p.stop)
         jobs._notify_reset()             # ni ráfagas ni resúmenes de otra prueba
         self.conn = db.connect()
         db.set_meta(self.conn, jobs.RUN_KEY, "")

@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -9274,6 +9275,7 @@ def status():
             "library_root": LIBRARY_ROOT,      # ejemplo en Ajustes → rutas de Jellyfin/Plex
             "pause_nodes": pause_nodes(),
             "keep_originals": keep_originals(),
+            "originals_problem": originals_problem(),   # la web lo explica en vez de sustituir
             # cuántas a la vez por máquina: el resumen de tiempo que queda lo calcula la web
             "worker_slots": str(cfg.get("worker_slots") or ""),
             # solo si hay bot Y chat: nunca el token, que no salga al navegador
@@ -9547,7 +9549,38 @@ class _CopyProgress:
                     cur["eta"] = int(rest / speed) if speed > 1024 else None
 
 
-def _copy_file_progress(src, dst, prog, size):
+def _file_mode(path):
+    """Permisos de un fichero, o None si no dicen nada útil.
+
+    En una carpeta con ACL (Synology…) el modo puede salir 000 aunque el fichero
+    se lea bien: quien manda es la ACL. Copiar ese 000 fuera de ahí deja un
+    fichero que nadie puede abrir.
+    """
+    try:
+        modo = stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        return None
+    return modo if modo & stat.S_IRUSR else None
+
+
+def _copy_meta(src, dst, mode=None):
+    """Fecha y permisos de una copia: los de mode, si no los de src, y si no
+    son legibles se dejan los que el sistema puso al crear dst."""
+    st = os.stat(src)
+    os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
+    mode = mode or _file_mode(src)
+    if mode:
+        os.chmod(dst, mode)
+
+
+def _copy_with_meta(src, dst):
+    """copy_function de shutil.move que no arrastra permisos ilegibles."""
+    shutil.copyfile(src, dst)
+    _copy_meta(src, dst)
+    return dst
+
+
+def _copy_file_progress(src, dst, prog, size, mode=None):
     """Copia src→dst por bloques informando del progreso."""
     try:
         with open(src, "rb") as fi, open(dst, "wb") as fo:
@@ -9557,7 +9590,7 @@ def _copy_file_progress(src, dst, prog, size):
                     break
                 fo.write(buf)
                 prog.add(len(buf))
-        shutil.copystat(src, dst)
+        _copy_meta(src, dst, mode)
         prog.finish_file()
     except BaseException:
         try:
@@ -9567,7 +9600,7 @@ def _copy_file_progress(src, dst, prog, size):
         raise
 
 
-def _move_with_progress(src, dst, prog):
+def _move_with_progress(src, dst, prog, mode=None):
     """rename si es posible (instantáneo); si cruza sistemas de ficheros, copia con progreso."""
     size = os.path.getsize(src)
     try:
@@ -9578,7 +9611,7 @@ def _move_with_progress(src, dst, prog):
     except OSError as e:
         if e.errno != errno.EXDEV:
             raise
-    _copy_file_progress(src, dst, prog, size)
+    _copy_file_progress(src, dst, prog, size, mode)
     os.unlink(src)
 
 
@@ -9683,6 +9716,68 @@ def rename_output(job_id, raw_name):
     return get_job(job_id), None
 
 
+def _mounts():
+    """[(punto de montaje, tipo)] de este proceso; vacío si no hay /proc."""
+    out = []
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as fh:
+            for ln in fh:
+                izq, _sep, der = ln.partition(" - ")
+                campos, tipo = izq.split(), der.split()
+                if len(campos) < 5 or not tipo:
+                    continue
+                # el kernel escapa espacios y tabuladores en octal (\040)
+                punto = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), campos[4])
+                out.append((punto, tipo[0]))
+    except OSError:
+        pass
+    return out
+
+
+def _in_container(mounts):
+    return (os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+            or any(p == "/" and t == "overlay" for p, t in mounts))
+
+
+def _lost_with_container(path):
+    """¿Lo que se escriba en path vive solo dentro del contenedor?
+
+    Pasa si ningún volumen lo cubre (cuelga de la raíz del contenedor) o si es
+    un tmpfs: al recrearlo o actualizarlo, desaparece.
+    """
+    mounts = _mounts()
+    if not _in_container(mounts):
+        return False
+    real = os.path.realpath(path)
+    mejor = None
+    for punto, tipo in mounts:
+        if punto == "/" or real == punto or real.startswith(punto + "/"):
+            # a igual punto manda el último montado, que tapa a los anteriores
+            if mejor is None or len(punto) >= len(mejor[0]):
+                mejor = (punto, tipo)
+    return mejor is not None and (mejor[0] == "/" or mejor[1] in ("tmpfs", "ramfs"))
+
+
+def originals_problem():
+    """Por qué no se puede guardar la copia del original, o None si se puede.
+
+    Si solo se montan las subcarpetas (/library/Pelis, /library/Series…),
+    /library/_Originales queda dentro del contenedor: el original salía de la
+    biblioteca a un sitio que nadie ve y que se pierde al recrearlo.
+    """
+    if not keep_originals():
+        return None
+    ruta = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
+    if not _lost_with_container(ruta):
+        return None
+    return _T(f"{ruta} no está montada: la copia del original se "
+              f"perdería al recrear el contenedor. Monta una carpeta del servidor en {ruta}, "
+              "o la biblioteca entera en " + LIBRARY_RW,
+              f"{ruta} is not mounted: the copy of the original would be "
+              f"lost when the container is recreated. Mount a server folder at {ruta}, "
+              "or the whole library at " + LIBRARY_RW)
+
+
 def _prepare_replace(job_id):
     """Comprueba que el trabajo se puede sustituir y calcula rutas. (item, error)."""
     conn = db.connect()
@@ -9701,6 +9796,9 @@ def _prepare_replace(job_id):
                         "verification did not pass: check it before replacing")
     if job.get("replaced"):
         return None, _T("ese original ya está sustituido", "that original is already replaced")
+    problema = originals_problem()
+    if problema:
+        return None, problema
     out = job.get("out_path")
     if not out or not os.path.exists(out):
         return None, _T("la conversión ya no está en disco", "the conversion is no longer on disk")
@@ -9974,6 +10072,9 @@ def _replace_one(item, notify_item=True):
     total = (os.path.getsize(src_rw) + os.path.getsize(out)) if backup else os.path.getsize(out)
     print(f"[replace] job {job['id']} inicio: {job['name'][:70]} ({total / 1e9:.2f} GB)", flush=True)
     prog = _CopyProgress(total)
+    # la conversión se queda con los permisos del original al que sustituye: los
+    # de la carpeta de salida no tienen por qué valer en la biblioteca
+    modo = _file_mode(src_rw)
     moved_backup = False
     tmp = dest + ".sustituyendo"
     # la ruta de la copia se calculó al preparar el lote: si entretanto ya hay
@@ -9991,7 +10092,7 @@ def _replace_one(item, notify_item=True):
             _fix_owner(os.path.dirname(backup))     # _Originales también, no solo el fichero
             _move_with_progress(src_rw, backup, prog)   # original → _Originales
             moved_backup = True
-            _move_with_progress(out, dest, prog)        # conversión → su sitio
+            _move_with_progress(out, dest, prog, modo)  # conversión → su sitio
         else:
             # si la conversión y la biblioteca están en el mismo sistema de
             # ficheros, un rename atómico basta: instantáneo y sin gastar
@@ -10006,7 +10107,7 @@ def _replace_one(item, notify_item=True):
             except OSError as e:
                 if e.errno != errno.EXDEV:
                     raise
-                _copy_file_progress(out, tmp, prog, total)
+                _copy_file_progress(out, tmp, prog, total, modo)
                 os.replace(tmp, dest)                   # sustituye el original de golpe
                 if dest != src_rw and not alias:
                     os.unlink(src_rw)
@@ -10113,8 +10214,8 @@ def undo_replace(job_id):
                               os.path.splitext(rel)[0] + os.path.splitext(job.get("out_path") or "")[1])
     try:
         os.makedirs(os.path.dirname(salida) or OUTPUT_ROOT, exist_ok=True)
-        shutil.move(cur, salida)
-        shutil.move(backup, src_rw)
+        shutil.move(cur, salida, copy_function=_copy_with_meta)
+        shutil.move(backup, src_rw, copy_function=_copy_with_meta)
         _fix_owner(src_rw)
         # /library y /output son dos montajes del mismo NFS: el movimiento de
         # vuelta es copia + borrado y el fichero sale con el dueño del proceso

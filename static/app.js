@@ -2192,6 +2192,7 @@ function askConfirm(arg) {
   const yes = $("#confirmyes"), no = $("#confirmno");
   yes.textContent = o.ok || L("Aceptar", "OK");
   no.textContent = o.cancel || L("Cancelar", "Cancel");
+  no.hidden = !!o.info;               // solo informa: no hay nada que cancelar
   yes.classList.toggle("danger", !!danger);
   const modal = $("#confirmmodal");
   modal.hidden = false;
@@ -2215,6 +2216,20 @@ function askConfirm(arg) {
 function finalLibraryName(job) {
   const ext = jobOutExt(job);
   return job.out_name ? job.out_name + ext : jobStem(job.name) + ext;
+}
+
+// si la copia del original no tiene dónde guardarse, se explica y no se sustituye
+// (el servidor también se niega). Devuelve true si está bloqueado.
+async function replaceBlocked() {
+  const motivo = state.system && state.system.originals_problem;
+  if (!motivo) return false;
+  await askConfirm({
+    title: L("No se puede sustituir todavía", "Cannot replace yet"),
+    html: `<div class="cwarn">⚠ ${esc(motivo)}</div>
+      <div class="cnote">${L("No se ha tocado ningún fichero.", "No file has been touched.")}</div>`,
+    danger: false, info: true, ok: L("Entendido", "Got it"),
+  });
+  return true;
 }
 
 function replaceConfirmHtml(job, keep) {
@@ -3836,6 +3851,7 @@ function renderJobs() {
         return;
       }
       if (act === "replace") {
+        if (await replaceBlocked()) return;
         const job = state.jobs.find((x) => String(x.id) === String(id));
         const keep = !!(state.system && state.system.keep_originals);
         const aviso = keep
@@ -4151,6 +4167,7 @@ $("#bulkclear").addEventListener("click", () => {
 });
 
 $("#bulkreplace").addEventListener("click", async () => {
+  if (await replaceBlocked()) return;
   try { await refreshSelection(); } catch (e) { /* lo comprueba el servidor */ }
   const ids = selectedBriefs().filter(JOB_CAN.replace).map((j) => j.id);
   if (!ids.length) return;
@@ -5148,6 +5165,7 @@ function renderSettings() {
         <select id="setpreset">${opts}</select>
       </div>
       ${check("setkeep", st.keep_originals, L("Guardar copia del original al sustituir", "Keep a backup of the original when replacing"))}
+      ${st.originals_problem ? `<div class="cwarn">⚠ ${esc(st.originals_problem)}</div>` : ""}
       <div class="setrow">
         <label>${L("Conversiones a la vez", "Jobs at once")}</label>
         <div id="setslots">

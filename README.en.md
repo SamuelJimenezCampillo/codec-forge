@@ -129,6 +129,7 @@ The official file is already done (`docker-compose.image.yml`), but this is the 
 Two things that trip you up if you don't know them:
 
 - **The library is mounted twice.** `/media` read-only (scan and convert) and `/library` writable, which is only touched when you approve replacing an original. Without the second mount the app still works, but it cannot replace.
+- **If you mount the folders separately** (`/library/Movies`, `/library/Series`…), also mount one for the copies: `/path/to/originals:/library/_Originales`. Without it the copies would stay inside the container and be lost when it is recreated, so the app refuses to replace and explains why.
 - **`FILE_UID`/`FILE_GID`**: if you don't put them, the generated files come out as `root` and Jellyfin may not be able to write next to them. Get them with `id -u` and `id -g` on the computer.
 
 Telegram, Jellyfin, Emby, Plex, scanning and the rest of the options are configured later on the web (**Settings**): you do not need to touch the compose for that.
@@ -758,6 +759,8 @@ Still, to expose it outside your LAN it is better to use a proxy with authentica
 **Jellyfin does not see the changes or cannot write.** The library has to be mounted in the **same path** on the server and in the agents (`/media`), and the generated files come out with the owner of `FILE_UID`/`FILE_GID`: if your user is not 1000, define them with `id -u` and `id -g`.
 
 **Permissions error replacing original.** Library folder is mounted to `/library` writable; checks that the mount is not `:ro` and that the container user can write there.
+
+**It refuses to replace: “/library/_Originales is not mounted”.** You have mounted only subfolders of the library and the copy of the original would be lost when the container is recreated. Add `/path/to/originals:/library/_Originales` to the volumes.
 
 **The app does not start and `docker logs` does not say anything.** When it starts, it prints a line with the Python version; if it doesn't appear, the container is dropping early (look at `docker logs` without filters and that `./data` exists and is writable).
 

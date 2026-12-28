@@ -591,6 +591,7 @@ def settings_get():
     data["tr_pass_set"] = bool(settings.get("tr_pass"))
     # sin usuario/contraseña guardados no se puede pedir acceso
     data["auth_ready"] = bool(settings.get("auth_user") and settings.get("auth_pass"))
+    data["originals_problem"] = jobs.originals_problem()
     # los defaults también salen al navegador: nada de secretos de entorno ahí
     defaults = dict(settings.DEFAULTS)
     for secreto in ("jellyfin_key", "emby_key", "plex_token", "telegram_token",
