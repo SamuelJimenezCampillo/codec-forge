@@ -7,6 +7,11 @@
   solo subcarpetas de la biblioteca), la copia quedaba dentro del contenedor y
   se perdía al recrearlo. Ahora no se sustituye (web, lote, Telegram ni
   automático) y se explica qué montar.
+- **Permisos al sustituir**: cuando la salida y la biblioteca están en montajes
+  distintos, la conversión se quedaba con los permisos de la carpeta de salida.
+  Si esa carpeta usa ACL (Synology), el fichero podía acabar en la biblioteca
+  con permisos `000` y Plex o Jellyfin no lo veían. Ahora hereda los del original
+  y nunca se copia un modo ilegible, tampoco al deshacer.
 
 ## 1.6.4 — 2026-12-26
 

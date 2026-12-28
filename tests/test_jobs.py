@@ -1,5 +1,6 @@
 """Cola, cierre de trabajos y sustitución del original (con ficheros de verdad,
 pero en directorios temporales: nunca toca la biblioteca)."""
+import errno
 import json
 import os
 import shutil
@@ -627,6 +628,69 @@ class TestSustitucion(Base):
     def _limpia(self, *rutas):
         for r in rutas:
             self.addCleanup(lambda r=r: os.path.exists(r) and os.unlink(r))
+
+    def _otros_montajes(self):
+        """Los renombrados entre salida, biblioteca y _Originales dan EXDEV."""
+        zonas = (OUT, os.path.join(LIB, jobs.ORIGINALS_NAME), LIB)
+        zona = lambda p: next(z for z in zonas if str(p).startswith(z + os.sep))
+        def cruza(real):
+            def f(a, b, *r, **k):
+                if zona(a) != zona(b):
+                    raise OSError(errno.EXDEV, "otro montaje")
+                return real(a, b, *r, **k)
+            return f
+        for n in ("replace", "rename"):
+            p = mock.patch.object(os, n, side_effect=cruza(getattr(os, n)))
+            p.start()
+            self.addCleanup(p.stop)
+
+    @staticmethod
+    def _modo(ruta):
+        return os.stat(ruta).st_mode & 0o777
+
+    def test_salida_sin_permisos_hereda_los_del_original(self):
+        self.addCleanup(shutil.rmtree, os.path.join(LIB, jobs.ORIGINALS_NAME), True)
+        for copia in (True, False):
+            with self.subTest(copia=copia):
+                self.setUp()
+                settings.update({"keep_originals": copia})
+                os.chmod(self.orig, 0o664)
+                self._otros_montajes()
+                real = jobs._file_mode
+                # carpeta de salida con ACL: el modo que se ve es 000
+                with mock.patch.object(jobs, "_file_mode", side_effect=lambda p: (
+                        None if p.startswith(OUT) else real(p))):
+                    self.run_replace(self.jid)
+                self.assertTrue(self.job(self.jid)["replaced"], self.job(self.jid)["message"])
+                self.assertEqual(self.digest(self.orig), b"B" * 1024)
+                self.assertEqual(self._modo(self.orig), 0o664)
+                self.doCleanups()
+
+    def test_nunca_se_copia_un_modo_ilegible(self):
+        src = self.write(os.path.join(OUT, "a.bin"), b"x")
+        dst = self.write(os.path.join(OUT, "b.bin"), b"x")
+        self._limpia(src, dst)
+        os.chmod(dst, 0o644)
+        os.utime(src, (1000, 1000))
+        os.chmod(src, 0)
+        self.assertIsNone(jobs._file_mode(src))
+        jobs._copy_meta(src, dst)
+        self.assertEqual(self._modo(dst), 0o644)
+        self.assertEqual(int(os.stat(dst).st_mtime), 1000)
+        jobs._copy_meta(src, dst, 0o600)
+        self.assertEqual(self._modo(dst), 0o600)
+
+    def test_deshacer_entre_montajes_conserva_los_permisos(self):
+        settings.update({"keep_originals": True})
+        self.addCleanup(shutil.rmtree, os.path.join(LIB, jobs.ORIGINALS_NAME), True)
+        os.chmod(self.orig, 0o664)
+        self._otros_montajes()
+        self.run_replace(self.jid)
+        ok, err = jobs.undo_replace(self.jid)
+        self.assertTrue(ok, err)
+        self.assertEqual(self.digest(self.orig), b"A" * 2048)
+        self.assertEqual(self._modo(self.orig), 0o664)
+        self.assertTrue(self._modo(self.out) & 0o400)
 
     def test_renombrar_mueve_la_salida_y_lo_apunta(self):
         nuevo = os.path.join(OUT, "Peliculas", "Peli (2024).mkv")

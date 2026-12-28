@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -9548,7 +9549,38 @@ class _CopyProgress:
                     cur["eta"] = int(rest / speed) if speed > 1024 else None
 
 
-def _copy_file_progress(src, dst, prog, size):
+def _file_mode(path):
+    """Permisos de un fichero, o None si no dicen nada útil.
+
+    En una carpeta con ACL (Synology…) el modo puede salir 000 aunque el fichero
+    se lea bien: quien manda es la ACL. Copiar ese 000 fuera de ahí deja un
+    fichero que nadie puede abrir.
+    """
+    try:
+        modo = stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        return None
+    return modo if modo & stat.S_IRUSR else None
+
+
+def _copy_meta(src, dst, mode=None):
+    """Fecha y permisos de una copia: los de mode, si no los de src, y si no
+    son legibles se dejan los que el sistema puso al crear dst."""
+    st = os.stat(src)
+    os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
+    mode = mode or _file_mode(src)
+    if mode:
+        os.chmod(dst, mode)
+
+
+def _copy_with_meta(src, dst):
+    """copy_function de shutil.move que no arrastra permisos ilegibles."""
+    shutil.copyfile(src, dst)
+    _copy_meta(src, dst)
+    return dst
+
+
+def _copy_file_progress(src, dst, prog, size, mode=None):
     """Copia src→dst por bloques informando del progreso."""
     try:
         with open(src, "rb") as fi, open(dst, "wb") as fo:
@@ -9558,7 +9590,7 @@ def _copy_file_progress(src, dst, prog, size):
                     break
                 fo.write(buf)
                 prog.add(len(buf))
-        shutil.copystat(src, dst)
+        _copy_meta(src, dst, mode)
         prog.finish_file()
     except BaseException:
         try:
@@ -9568,7 +9600,7 @@ def _copy_file_progress(src, dst, prog, size):
         raise
 
 
-def _move_with_progress(src, dst, prog):
+def _move_with_progress(src, dst, prog, mode=None):
     """rename si es posible (instantáneo); si cruza sistemas de ficheros, copia con progreso."""
     size = os.path.getsize(src)
     try:
@@ -9579,7 +9611,7 @@ def _move_with_progress(src, dst, prog):
     except OSError as e:
         if e.errno != errno.EXDEV:
             raise
-    _copy_file_progress(src, dst, prog, size)
+    _copy_file_progress(src, dst, prog, size, mode)
     os.unlink(src)
 
 
@@ -10040,6 +10072,9 @@ def _replace_one(item, notify_item=True):
     total = (os.path.getsize(src_rw) + os.path.getsize(out)) if backup else os.path.getsize(out)
     print(f"[replace] job {job['id']} inicio: {job['name'][:70]} ({total / 1e9:.2f} GB)", flush=True)
     prog = _CopyProgress(total)
+    # la conversión se queda con los permisos del original al que sustituye: los
+    # de la carpeta de salida no tienen por qué valer en la biblioteca
+    modo = _file_mode(src_rw)
     moved_backup = False
     tmp = dest + ".sustituyendo"
     # la ruta de la copia se calculó al preparar el lote: si entretanto ya hay
@@ -10057,7 +10092,7 @@ def _replace_one(item, notify_item=True):
             _fix_owner(os.path.dirname(backup))     # _Originales también, no solo el fichero
             _move_with_progress(src_rw, backup, prog)   # original → _Originales
             moved_backup = True
-            _move_with_progress(out, dest, prog)        # conversión → su sitio
+            _move_with_progress(out, dest, prog, modo)  # conversión → su sitio
         else:
             # si la conversión y la biblioteca están en el mismo sistema de
             # ficheros, un rename atómico basta: instantáneo y sin gastar
@@ -10072,7 +10107,7 @@ def _replace_one(item, notify_item=True):
             except OSError as e:
                 if e.errno != errno.EXDEV:
                     raise
-                _copy_file_progress(out, tmp, prog, total)
+                _copy_file_progress(out, tmp, prog, total, modo)
                 os.replace(tmp, dest)                   # sustituye el original de golpe
                 if dest != src_rw and not alias:
                     os.unlink(src_rw)
@@ -10179,8 +10214,8 @@ def undo_replace(job_id):
                               os.path.splitext(rel)[0] + os.path.splitext(job.get("out_path") or "")[1])
     try:
         os.makedirs(os.path.dirname(salida) or OUTPUT_ROOT, exist_ok=True)
-        shutil.move(cur, salida)
-        shutil.move(backup, src_rw)
+        shutil.move(cur, salida, copy_function=_copy_with_meta)
+        shutil.move(backup, src_rw, copy_function=_copy_with_meta)
         _fix_owner(src_rw)
         # /library y /output son dos montajes del mismo NFS: el movimiento de
         # vuelta es copia + borrado y el fichero sale con el dueño del proceso
