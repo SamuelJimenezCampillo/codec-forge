@@ -1,6 +1,6 @@
 # Cambios
 
-## 2.0.0 — 2026-12-28
+## 1.7.0 — 2026-12-28
 
 - **Sustituir sin `_Originales` montada**: si «Guardar copia del original» está
   activado y `/library/_Originales` no está en ningún volumen (pasa al montar
