@@ -570,6 +570,43 @@ class TestCalidad(Base):
         self.assertIn(self.orig, cmd)
 
 
+class TestOriginalesMontada(unittest.TestCase):
+    """¿La carpeta de copias está en un volumen o dentro del contenedor?"""
+
+    RAIZ = [("/", "overlay"), ("/proc", "proc")]
+
+    def _perdida(self, montajes, ruta="/library/_Originales", contenedor=True):
+        with mock.patch.object(jobs, "_mounts", return_value=self.RAIZ + montajes), \
+             mock.patch.object(jobs, "_in_container", return_value=contenedor), \
+             mock.patch.object(jobs.os.path, "realpath", side_effect=lambda p: p):
+            return jobs._lost_with_container(ruta)
+
+    def test_solo_subcarpetas(self):
+        self.assertTrue(self._perdida([("/library/Pelis", "btrfs"), ("/library/Series 2", "btrfs")]))
+
+    def test_nombre_parecido_no_cuenta(self):
+        self.assertTrue(self._perdida([("/library/_Originales2", "btrfs")]))
+
+    def test_biblioteca_entera(self):
+        self.assertFalse(self._perdida([("/library", "ext4")]))
+
+    def test_originales_aparte(self):
+        self.assertFalse(self._perdida([("/library/Pelis", "btrfs"),
+                                        ("/library/_Originales", "btrfs")]))
+
+    def test_en_memoria(self):
+        self.assertTrue(self._perdida([("/library/_Originales", "tmpfs")]))
+
+    def test_fuera_de_un_contenedor(self):
+        self.assertFalse(self._perdida([], contenedor=False))
+
+    def test_lee_mountinfo_con_espacios(self):
+        texto = ("22 1 0:20 / / rw - overlay overlay rw\n"
+                 "30 22 0:41 /v /library/BIBLIO\\040SSD rw,relatime shared:1 - btrfs /dev/x rw\n")
+        with mock.patch("builtins.open", mock.mock_open(read_data=texto)):
+            self.assertEqual(jobs._mounts(), [("/", "overlay"), ("/library/BIBLIO SSD", "btrfs")])
+
+
 class TestSustitucion(Base):
     def setUp(self):
         super().setUp()
@@ -668,6 +705,23 @@ class TestSustitucion(Base):
         self.assertFalse(os.path.exists(final))
         self.assertEqual(self.digest(salida), b"B" * 1024)
         self.assertEqual(jobs.validate_replace([self.jid])[1], [])   # se puede repetir
+
+    def test_sin_originales_montada_no_se_toca_nada(self):
+        settings.update({"keep_originals": True})
+        self.lost_mock.return_value = True
+        ok, err = jobs.replace_original(self.jid)
+        self.assertFalse(ok)
+        self.assertIn("no está montada", err)
+        self.assertEqual(self.digest(self.orig), b"A" * 2048)
+        self.assertFalse(self.job(self.jid)["replaced"])
+        self.assertFalse(os.path.exists(os.path.join(LIB, jobs.ORIGINALS_NAME)))
+        self.assertIn("no está montada", jobs.status()["originals_problem"])
+
+    def test_sin_copia_no_hace_falta_originales(self):
+        settings.update({"keep_originals": False})
+        self.lost_mock.return_value = True
+        self.assertIsNone(jobs.originals_problem())
+        self.assertEqual(jobs.validate_replace([self.jid])[1], [])
 
     def test_ver_video_de_un_renombrado_ya_sustituido(self):
         settings.update({"keep_originals": False})

@@ -9274,6 +9274,7 @@ def status():
             "library_root": LIBRARY_ROOT,      # ejemplo en Ajustes → rutas de Jellyfin/Plex
             "pause_nodes": pause_nodes(),
             "keep_originals": keep_originals(),
+            "originals_problem": originals_problem(),   # la web lo explica en vez de sustituir
             # cuántas a la vez por máquina: el resumen de tiempo que queda lo calcula la web
             "worker_slots": str(cfg.get("worker_slots") or ""),
             # solo si hay bot Y chat: nunca el token, que no salga al navegador
@@ -9683,6 +9684,68 @@ def rename_output(job_id, raw_name):
     return get_job(job_id), None
 
 
+def _mounts():
+    """[(punto de montaje, tipo)] de este proceso; vacío si no hay /proc."""
+    out = []
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as fh:
+            for ln in fh:
+                izq, _sep, der = ln.partition(" - ")
+                campos, tipo = izq.split(), der.split()
+                if len(campos) < 5 or not tipo:
+                    continue
+                # el kernel escapa espacios y tabuladores en octal (\040)
+                punto = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), campos[4])
+                out.append((punto, tipo[0]))
+    except OSError:
+        pass
+    return out
+
+
+def _in_container(mounts):
+    return (os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+            or any(p == "/" and t == "overlay" for p, t in mounts))
+
+
+def _lost_with_container(path):
+    """¿Lo que se escriba en path vive solo dentro del contenedor?
+
+    Pasa si ningún volumen lo cubre (cuelga de la raíz del contenedor) o si es
+    un tmpfs: al recrearlo o actualizarlo, desaparece.
+    """
+    mounts = _mounts()
+    if not _in_container(mounts):
+        return False
+    real = os.path.realpath(path)
+    mejor = None
+    for punto, tipo in mounts:
+        if punto == "/" or real == punto or real.startswith(punto + "/"):
+            # a igual punto manda el último montado, que tapa a los anteriores
+            if mejor is None or len(punto) >= len(mejor[0]):
+                mejor = (punto, tipo)
+    return mejor is not None and (mejor[0] == "/" or mejor[1] in ("tmpfs", "ramfs"))
+
+
+def originals_problem():
+    """Por qué no se puede guardar la copia del original, o None si se puede.
+
+    Si solo se montan las subcarpetas (/library/Pelis, /library/Series…),
+    /library/_Originales queda dentro del contenedor: el original salía de la
+    biblioteca a un sitio que nadie ve y que se pierde al recrearlo.
+    """
+    if not keep_originals():
+        return None
+    ruta = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
+    if not _lost_with_container(ruta):
+        return None
+    return _T(f"{ruta} no está montada: la copia del original se "
+              f"perdería al recrear el contenedor. Monta una carpeta del servidor en {ruta}, "
+              "o la biblioteca entera en " + LIBRARY_RW,
+              f"{ruta} is not mounted: the copy of the original would be "
+              f"lost when the container is recreated. Mount a server folder at {ruta}, "
+              "or the whole library at " + LIBRARY_RW)
+
+
 def _prepare_replace(job_id):
     """Comprueba que el trabajo se puede sustituir y calcula rutas. (item, error)."""
     conn = db.connect()
@@ -9701,6 +9764,9 @@ def _prepare_replace(job_id):
                         "verification did not pass: check it before replacing")
     if job.get("replaced"):
         return None, _T("ese original ya está sustituido", "that original is already replaced")
+    problema = originals_problem()
+    if problema:
+        return None, problema
     out = job.get("out_path")
     if not out or not os.path.exists(out):
         return None, _T("la conversión ya no está en disco", "the conversion is no longer on disk")

@@ -1,5 +1,13 @@
 # Cambios
 
+## Sin publicar
+
+- **Sustituir sin `_Originales` montada**: si «Guardar copia del original» está
+  activado y `/library/_Originales` no está en ningún volumen (pasa al montar
+  solo subcarpetas de la biblioteca), la copia quedaba dentro del contenedor y
+  se perdía al recrearlo. Ahora no se sustituye (web, lote, Telegram ni
+  automático) y se explica qué montar.
+
 ## 1.6.4 — 2026-12-26
 
 - **Sistema de diseño**: tokens centralizados de color, tipografía, espaciado,

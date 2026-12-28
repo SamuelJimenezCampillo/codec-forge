@@ -77,6 +77,18 @@ class TestSustituir(Base):
         botones = [f for fila in teclado["inline_keyboard"] for f in fila]
         self.assertTrue(any(b["callback_data"] == "rs:ok" for b in botones))
 
+    def test_sin_originales_montada_se_explica_y_no_se_ofrece(self):
+        with mock.patch.object(bot.jobs, "originals_problem", return_value="falta montar <x>"), \
+             mock.patch.object(bot.jobs, "validate_replace",
+                               return_value=([], [{"id": 1, "error": "falta montar <x>"}])):
+            vistas = [bot._vista_sustituir([{"id": 1, "name": "a.mkv"}], 1, {1}),
+                      bot._vista_confirmar({1})]
+        for texto, teclado in vistas:
+            self.assertIn("falta montar &lt;x&gt;", texto)
+            datos = [b["callback_data"] for fila in teclado["inline_keyboard"] for b in fila]
+            self.assertNotIn("rs:go", datos)
+            self.assertNotIn("rs:ok", datos)
+
     def test_botones_marcan_y_confirman(self):
         pintados, sustituidos = [], []
 

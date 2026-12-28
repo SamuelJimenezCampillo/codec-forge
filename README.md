@@ -164,6 +164,10 @@ Dos cosas que se atragantan si no se saben:
   convertir) y `/library` con escritura, que solo se toca cuando apruebas
   sustituir un original. Sin el segundo montaje la app funciona, pero no puede
   sustituir.
+- **Si montas las carpetas por separado** (`/library/Pelis`, `/library/Series`…),
+  monta también una para las copias: `/ruta/a/originales:/library/_Originales`.
+  Sin ella las copias quedarían dentro del contenedor y se perderían al
+  recrearlo, así que la app se niega a sustituir y lo explica.
 - **`FILE_UID`/`FILE_GID`**: si no los pones, los ficheros generados salen como
   `root` y Jellyfin puede no poder escribir al lado. Se sacan con `id -u` y
   `id -g` en el equipo.
@@ -1356,6 +1360,10 @@ usuario no es el 1000, defínelos con `id -u` y `id -g`.
 **Error de permisos al sustituir el original.** La carpeta de la biblioteca se
 monta en `/library` con escritura; comprueba que el montaje no es `:ro` y que
 el usuario del contenedor puede escribir ahí.
+
+**No deja sustituir: «/library/_Originales no está montada».** Has montado
+solo subcarpetas de la biblioteca y la copia del original se perdería al recrear
+el contenedor. Añade `/ruta/a/originales:/library/_Originales` a los volúmenes.
 
 **La app no arranca y `docker logs` no dice nada.** Al arrancar imprime una
 línea con la versión de Python; si no aparece, el contenedor se está cayendo

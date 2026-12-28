@@ -232,6 +232,10 @@ def _vista_sustituir(candidatos=None, pagina=None, marcados=None):
                   % len(cands))
     lineas.append(_T("Marca las que quieras y pulsa «Sustituir».",
                      "Tick the ones you want and press “Replace”."))
+    problema = jobs.originals_problem()
+    if problema:
+        lineas.append("")
+        lineas.append("⚠️ %s" % _esc(problema))
     if marcados:
         lineas.append(_T("<b>%d marcada(s)</b>", "<b>%d ticked</b>") % len(marcados))
     teclado = []
@@ -252,7 +256,7 @@ def _vista_sustituir(candidatos=None, pagina=None, marcados=None):
     if pag < paginas:
         nav.append({"text": "▶", "callback_data": "rs:p:%d" % (pag + 1)})
     teclado.append(nav)
-    if marcados:
+    if marcados and not problema:
         teclado.append([{
             "text": _T("✅ Sustituir %d", "✅ Replace %d") % len(marcados),
             "callback_data": "rs:go",
@@ -281,7 +285,12 @@ def _vista_confirmar(marcados=None):
                       if copia else
                       _T("⚠️ <b>Sin copia</b>: el original se borra al sustituir.",
                          "⚠️ <b>No backup</b>: the original is deleted when replaced."))
-    if errores:
+    problema = jobs.originals_problem()
+    if problema:
+        # el mismo motivo para todos: una vez y entero, no cortado por fichero
+        lineas.append("")
+        lineas.append("⚠️ %s" % _esc(problema))
+    elif errores:
         lineas.append("")
         lineas.append(_T("No se tocarán %d:", "Skipping %d:") % len(errores))
         for e in errores[:5]:
