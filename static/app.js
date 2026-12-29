@@ -2235,6 +2235,13 @@ async function replaceBlocked() {
   return true;
 }
 
+// hasta cuándo se puede deshacer, para las preguntas de sustituir
+function undoLimitTxt() {
+  const n = Number((state.system || {}).originals_keep_days) || 0;
+  return n ? L(`se puede deshacer durante ${n} día${n === 1 ? "" : "s"}`, `it can be undone for ${n} day${n === 1 ? "" : "s"}`)
+    : L("se puede deshacer", "it can be undone");
+}
+
 function replaceConfirmHtml(job, keep) {
   const ahorro = job.size && job.out_size ? Math.round((1 - job.out_size / job.size) * 100) : null;
   const cambiaNombre = finalLibraryName(job) !== job.name;
@@ -2246,7 +2253,7 @@ function replaceConfirmHtml(job, keep) {
     </div>
     ${cambiaNombre && job.out_name ? `<div class="cnote">✎ ${L("Con el nombre nuevo que le diste.", "With the new name you gave it.")}</div>` : ""}
     ${keep
-      ? `<div class="cnote">${L("El original se mueve a <code>_Originales</code>: se puede deshacer.", "The original is moved to <code>_Originales</code>: it can be undone.")}</div>`
+      ? `<div class="cnote">${L("El original se mueve a <code>_Originales</code>", "The original is moved to <code>_Originales</code>")}: ${undoLimitTxt()}.</div>`
       : `<div class="cwarn">⚠ ${L("El original se <b>borra para siempre</b>. No se puede deshacer.", "The original is <b>deleted forever</b>. It cannot be undone.")}</div>`}`;
 }
 
@@ -4218,7 +4225,7 @@ $("#bulkreplace").addEventListener("click", async () => {
       return;
     }
     const aviso = p.keep_originals
-      ? L("Se moverán los originales a _Originales (se puede deshacer):", "Originals will be moved to _Originales (can be undone):")
+      ? L(`Se moverán los originales a _Originales (${undoLimitTxt()}).`, `Originals will be moved to _Originales (${undoLimitTxt()}).`)
       : L("Se BORRARÁN estos originales definitivamente (no se puede deshacer):", "These originals will be PERMANENTLY DELETED (cannot be undone):");
     // con cientos, 100 nombres dejaban la pregunta fuera de la pantalla
     const lineas = okList.slice(0, 12).map((o) => "· " + o.name);
@@ -5197,6 +5204,18 @@ function renderSettings() {
       ${check("setkeep", st.keep_originals, L("Guardar copia del original al sustituir", "Keep a backup of the original when replacing"))}
       ${st.originals_problem ? `<div class="cwarn">⚠ ${esc(st.originals_problem)}</div>` : ""}
       <div class="setrow">
+        <label for="setkeepdays">${L("Borrar esas copias a los (días)", "Delete those copies after (days)")}</label>
+        <div>
+          <div class="jobactions">
+            <input id="setkeepdays" type="number" min="0" max="3650" value="${Number(st.originals_keep_days ?? 3)}">
+            <button class="btn tiny danger" id="setpurge" type="button" disabled>${L("Borrar copias ahora", "Delete copies now")}</button>
+          </div>
+          <div class="dim small" id="setpurgeinfo"></div>
+          <div class="dim small">${L("Cuentan desde que se sustituyó cada vídeo. Una vez borrada la copia, ya no se puede deshacer la sustitución. 0 = guardarlas siempre.",
+                                     "Counted from when each video was replaced. Once the copy is deleted, the replacement can no longer be undone. 0 = keep them forever.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
         <label>${L("Conversiones a la vez", "Jobs at once")}</label>
         <div id="setslots">
           ${(() => {
@@ -5580,6 +5599,7 @@ function renderSettings() {
   if ($("#setssimretry")) $("#setssimretry").addEventListener("change", syncSsimOpts);
   syncSsimOpts();
   loadPerformance();
+  loadOriginals();
   syncBench();
   settingsNav();
 }
@@ -5819,6 +5839,51 @@ document.addEventListener("click", (e) => {
   }
 });
 
+// copias de originales: cuántas hay y botón para borrarlas ya
+async function loadOriginals() {
+  const btn = $("#setpurge"), info = $("#setpurgeinfo");
+  if (!btn) return null;
+  let d;
+  try {
+    const r = await fetch("/api/originals");
+    if (!r.ok) return null;
+    d = await r.json();
+  } catch (e) { return null; }
+  btn.disabled = !d.count;
+  info.textContent = (d.count
+    ? L(`Ahora hay ${d.count} copia${d.count === 1 ? "" : "s"}: ${fmtSize(d.size)}.`, `There ${d.count === 1 ? "is 1 copy" : `are ${d.count} copies`} now: ${fmtSize(d.size)}.`)
+    : L("Ahora no hay copias que borrar.", "There are no copies to delete now."))
+    + (d.orphan ? " " + L(`${d.orphan} no se borran porque su conversión ya no está en la biblioteca.`,
+                          `${d.orphan} are kept because their conversion is no longer in the library.`) : "");
+  return d;
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("#setpurge");
+  if (!b || b.disabled) return;
+  const d = await loadOriginals();
+  if (!d || !d.count) return;
+  if (!await askConfirm({
+    title: L("¿Borrar las copias de los originales?", "Delete the copies of the originals?"),
+    text: L(`Se BORRARÁN ${d.count} (${fmtSize(d.size)}) de _Originales, también las recientes. No se puede deshacer, y esas sustituciones tampoco se podrán deshacer.`,
+            `${d.count} (${fmtSize(d.size)}) will be DELETED from _Originales, recent ones included. This cannot be undone, and those replacements can no longer be undone either.`),
+    ok: L(`Borrar ${d.count}`, `Delete ${d.count}`), danger: true,
+  })) return;
+  b.disabled = true;
+  const r = await fetch("/api/originals/purge", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true }),
+  }).catch(() => null);
+  const res = r ? await r.json().catch(() => ({})) : {};
+  if (!r || !r.ok) toast(res.detail || L("No se pudieron borrar", "Could not delete them"), "bad");
+  else {
+    const errs = res.errors || [];
+    toast(L(`${res.deleted} borrada(s) · ${fmtSize(res.freed)} liberados`, `${res.deleted} deleted · ${fmtSize(res.freed)} freed`)
+      + (errs.length ? ` · ${reasonsText(errs)}` : ""), errs.length ? "bad" : "ok", errs.length ? 9000 : 5000);
+  }
+  loadOriginals();
+  pollJobs();
+});
+
 $("#settingssave").addEventListener("click", async () => {
   const values = {
     lang: $("#setlang").value,
@@ -5831,6 +5896,7 @@ $("#settingssave").addEventListener("click", async () => {
     audio_prefer_lightest: $("#setlightest").checked,
     default_preset: $("#setpreset").value,
     keep_originals: $("#setkeep").checked,
+    originals_keep_days: Number($("#setkeepdays").value || 0),
     price_kwh: Number(String($("#setprice").value).replace(",", ".") || 0),
     ssim_auto: $("#setssimauto").checked,
     ssim_midcheck: $("#setssimmid").checked,
@@ -5934,6 +6000,7 @@ $("#settingssave").addEventListener("click", async () => {
       auto_replace_ssim: L("SSIM mínimo para sustituir", "Minimum SSIM to replace"),
       price_kwh: L("Precio de la luz", "Electricity price"),
       retention_days: L("Días de retención", "Retention days"),
+      originals_keep_days: L("Borrar esas copias a los (días)", "Delete those copies after (days)"),
       notify_group_minutes: L("Agrupar avisos", "Group notices"),
       worker_slots: L("Conversiones a la vez", "Jobs at once"),
       worker_watts: L("Consumo de cada máquina", "Consumption per machine"),

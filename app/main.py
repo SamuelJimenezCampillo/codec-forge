@@ -1355,6 +1355,21 @@ def job_undo_replace(job_id: int):
     return {"ok": True}
 
 
+@app.get("/api/originals")
+def originals_info():
+    """Copias de originales que se pueden restaurar: cuántas y cuánto ocupan."""
+    return jobs.saved_originals()
+
+
+@app.post("/api/originals/purge")
+def originals_purge(body: Confirm):
+    """Borra ya todas las copias de originales, sin esperar a que caduquen."""
+    if not body.confirm:
+        raise HTTPException(400, jobs._T("hace falta confirmación explícita",
+                                     "explicit confirmation required"))
+    return jobs.purge_originals()
+
+
 class BulkIds(BaseModel):
     ids: list[int] = []
     confirm: bool = False

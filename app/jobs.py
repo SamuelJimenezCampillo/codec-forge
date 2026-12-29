@@ -2577,9 +2577,16 @@ def _watchdog_loop(interval=120, limit=600):
 
 
 def _maintenance_loop(interval=6 * 3600):
-    """Tareas de mantenimiento: purga por retención y muestras que falten."""
-    while True:
-        time.sleep(interval)
+    """Tareas de mantenimiento: copias caducadas de originales, purga por
+    retención y muestras que falten."""
+    espera = 60                  # la primera, nada más arrancar: con reinicios
+    while True:                  # frecuentes no se llegaría nunca al intervalo
+        time.sleep(espera)
+        espera = interval
+        try:
+            purge_expired_originals()
+        except Exception as e:  # noqa: BLE001
+            print(f"[originales] {type(e).__name__}: {e}", flush=True)
         try:
             backfill_stats()
             prune_finished()
@@ -9226,11 +9233,15 @@ def prune_finished():
     try:
         # solo los que sustituyeron el original: el resto (errores, cancelados y
         # conversiones sin sustituir) se conservan siempre
-        cur = conn.execute(
-            "DELETE FROM jobs WHERE COALESCE(replaced, 0) = 1"
+        ids = [r["id"] for r in conn.execute(
+            "SELECT * FROM jobs WHERE COALESCE(replaced, 0) = 1"
             " AND COALESCE(replaced_at, finished, created, 0) < ?", (cut,))
+            # con la copia aún en disco y borrado automático, primero se va la
+            # copia: sin la fila nadie sabría de quién es y no se borraría nunca
+            if not (originals_keep_days() and _saved_original(dict(r)))]
+        conn.executemany("DELETE FROM jobs WHERE id = ?", [(i,) for i in ids])
         conn.commit()
-        return cur.rowcount
+        return len(ids)
     finally:
         conn.close()
 
@@ -9396,6 +9407,7 @@ def status():
             "library_root": LIBRARY_ROOT,      # ejemplo en Ajustes → rutas de Jellyfin/Plex
             "pause_nodes": pause_nodes(),
             "keep_originals": keep_originals(),
+            "originals_keep_days": originals_keep_days(),
             "originals_problem": originals_problem(),   # la web lo explica en vez de sustituir
             # cuántas a la vez por máquina: el resumen de tiempo que queda lo calcula la web
             "worker_slots": str(cfg.get("worker_slots") or ""),
@@ -10347,7 +10359,131 @@ def job_has_backup(job):
     return None
 
 
+# deshacer y borrar copias no pueden coincidir sobre el mismo fichero
+_originals_lock = threading.Lock()
+
+
+def _prune_originals_dirs(carpeta):
+    """Quita las carpetas vacías que queden en _Originales, hacia arriba."""
+    raiz = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
+    while carpeta.startswith(raiz + os.sep):
+        try:
+            os.rmdir(carpeta)
+        except OSError:
+            break
+        carpeta = os.path.dirname(carpeta)
+
+
+def originals_keep_days():
+    """Días que se guarda la copia del original tras sustituir (0 = siempre)."""
+    try:
+        return max(0, int(cfg.get("originals_keep_days") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _saved_original(job):
+    """(copia, conversión en su sitio) de un trabajo sustituido, o None si no
+    tiene copia en disco. Solo mira dentro de _Originales."""
+    if job_has_backup(job) is not True:
+        return None
+    try:
+        rel, src_rw = _swap_paths(job)
+    except ValueError:
+        return None
+    raiz = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
+    copia = job.get("backup_path") or os.path.join(raiz, rel)
+    if not _inside(raiz, copia) or not os.path.isfile(copia):
+        return None
+    return copia, os.path.isfile(_replace_dest(job, src_rw))
+
+
+def saved_originals():
+    """Copias de originales que aún se pueden restaurar: {count, size, orphan}.
+
+    `orphan` son las que no se borran porque la conversión ya no está en la
+    biblioteca: esa copia puede ser lo único que queda del vídeo.
+    """
+    conn = db.connect()
+    try:
+        filas = [dict(r) for r in conn.execute("SELECT * FROM jobs WHERE replaced = 1")]
+    finally:
+        conn.close()
+    res = {"count": 0, "size": 0, "orphan": 0}
+    vistas = set()
+    for job in filas:
+        copia = _saved_original(job)
+        if not copia or copia[0] in vistas:
+            continue
+        vistas.add(copia[0])
+        if not copia[1]:
+            res["orphan"] += 1
+            continue
+        try:
+            res["size"] += os.path.getsize(copia[0])
+        except OSError:
+            continue
+        res["count"] += 1
+    return res
+
+
+def purge_originals(older_than_days=None):
+    """Borra para siempre las copias de originales ya sustituidos.
+
+    Con `older_than_days`, solo las sustituidas hace más de esos días. Nunca se
+    borra la copia si la conversión ya no está en la biblioteca, ni nada de
+    _Originales que no sea la copia de un trabajo.
+    Devuelve {deleted, freed, errors: [{id, name, error}]}.
+    """
+    res = {"deleted": 0, "freed": 0, "errors": []}
+    corte = None if older_than_days is None else time.time() - older_than_days * 86400
+    conn = db.connect()
+    try:
+        ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM jobs WHERE replaced = 1"
+            " AND (? IS NULL OR COALESCE(replaced_at, finished, created) < ?)", (corte, corte))]
+        for jid in ids:
+            with _originals_lock:
+                # se relee: se pudo deshacer mientras se borraban las anteriores
+                fila = conn.execute("SELECT * FROM jobs WHERE id = ? AND replaced = 1",
+                                    (jid,)).fetchone()
+                copia = _saved_original(dict(fila)) if fila else None
+                if not copia or not copia[1]:
+                    continue
+                try:
+                    tam = os.path.getsize(copia[0])
+                    os.unlink(copia[0])
+                except OSError as e:
+                    res["errors"].append({"id": jid, "name": fila["name"],
+                                          "error": e.strerror or str(e)})
+                    continue
+                _update(conn, jid, backup_path=None,
+                        message="original sustituido (original borrado)")
+                conn.commit()
+                _prune_originals_dirs(os.path.dirname(copia[0]))
+                res["deleted"] += 1
+                res["freed"] += tam
+    finally:
+        conn.close()
+    if res["deleted"] or res["errors"]:
+        print(f"[originales] {res['deleted']} copias borradas ({_fmt_bytes(res['freed'])}),"
+              f" {len(res['errors'])} con error", flush=True)
+    return res
+
+
+def purge_expired_originals():
+    """Lo que hace sola la app: borrar las copias que pasan de los días de Ajustes."""
+    dias = originals_keep_days()
+    return purge_originals(dias) if dias else None
+
+
 def undo_replace(job_id):
+    """Devuelve el original a su sitio y la conversión a la carpeta de salida."""
+    with _originals_lock:
+        return _undo_replace(job_id)
+
+
+def _undo_replace(job_id):
     conn = db.connect()
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row or not row["replaced"]:
@@ -10390,15 +10526,7 @@ def undo_replace(job_id):
         # vuelta es copia + borrado y el fichero sale con el dueño del proceso
         # (root). Se deja como el resto de conversiones.
         _fix_owner(salida)
-        # deja limpias las carpetas vacías que hubiera en _Originales
-        carpeta = os.path.dirname(backup)
-        raiz_orig = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
-        while carpeta.startswith(raiz_orig) and carpeta != raiz_orig:
-            try:
-                os.rmdir(carpeta)
-            except OSError:
-                break
-            carpeta = os.path.dirname(carpeta)
+        _prune_originals_dirs(os.path.dirname(backup))
     except Exception as e:  # noqa: BLE001
         conn.close()
         return False, f"{type(e).__name__}: {e}"

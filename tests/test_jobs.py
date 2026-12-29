@@ -3666,6 +3666,71 @@ class TestColaCoherente(Base):
         with open(src, "rb") as fh:
             self.assertEqual(fh.read(), b"ORIGINAL")
 
+    def sustituido(self, nombre, dias, conversion=True):
+        """Trabajo sustituido hace `dias` días, con su copia en _Originales."""
+        copia = self.write(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas", nombre), b"ORIGINAL")
+        nuevo = os.path.join(LIB, "Peliculas", os.path.splitext(nombre)[0] + ".mkv")
+        if conversion:
+            self.write(nuevo, b"CONV")
+            self.addCleanup(lambda: os.path.exists(nuevo) and os.remove(nuevo))
+        jid = self.add_job(nombre, status="done", verify_ok=1, replaced=1, backup_path=copia,
+                           replaced_at=time.time() - dias * 86400,
+                           out_path=os.path.join(OUT, "Peliculas", os.path.basename(nuevo)),
+                           message=f"original sustituido (copia en {jobs.ORIGINALS_NAME})")
+        return jid, copia, nuevo
+
+    def test_las_copias_caducan_a_los_dias_de_ajustes(self):
+        vieja, c_vieja, conv = self.sustituido("Vieja.mpg", 4)
+        nueva, c_nueva, _ = self.sustituido("Nueva.mpg", 2)
+        ajena = self.write(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas", "ajena.mkv"), b"X")
+        settings.update({"originals_keep_days": 0})
+        self.assertIsNone(jobs.purge_expired_originals())          # 0 = para siempre
+        self.assertTrue(os.path.exists(c_vieja))
+        settings.update({"originals_keep_days": 3})
+        r = jobs.purge_expired_originals()
+        self.assertEqual((r["deleted"], r["freed"], r["errors"]), (1, 8, []))
+        self.assertFalse(os.path.exists(c_vieja))
+        self.assertTrue(os.path.exists(conv))                      # la conversión no se toca
+        self.assertTrue(os.path.exists(c_nueva) and os.path.exists(ajena))
+        self.assertIs(jobs.job_has_backup(self.job(vieja)), False)
+        self.assertIs(jobs.job_has_backup(self.job(nueva)), True)
+        self.assertIn("se borró el original", jobs.undo_replace(vieja)[1])
+
+    def test_no_se_borra_la_copia_si_falta_la_conversion(self):
+        jid, copia, _ = self.sustituido("Unica.mpg", 30, conversion=False)
+        self.assertEqual(jobs.purge_originals()["deleted"], 0)
+        self.assertTrue(os.path.exists(copia))
+        self.assertIs(jobs.job_has_backup(self.job(jid)), True)
+        self.assertEqual(jobs.saved_originals(), {"count": 0, "size": 0, "orphan": 1})
+
+    def test_no_se_borra_nada_fuera_de_originales(self):
+        jid, _copia, nuevo = self.sustituido("Fuera.mpg", 30)
+        self.conn.execute("UPDATE jobs SET backup_path = ? WHERE id = ?", (nuevo, jid))
+        self.conn.commit()
+        self.assertEqual(jobs.purge_originals()["deleted"], 0)
+        self.assertTrue(os.path.exists(nuevo))
+
+    def test_la_retencion_no_deja_copias_sin_dueno(self):
+        jid, copia, _ = self.sustituido("Ret.mpg", 5)
+        settings.update({"retention_days": 1, "originals_keep_days": 10})
+        self.assertEqual(jobs.prune_finished(), 0)
+        settings.update({"originals_keep_days": 3})
+        jobs.purge_expired_originals()
+        self.assertEqual(jobs.prune_finished(), 1)
+        self.assertIsNone(self.job(jid))
+        self.assertFalse(os.path.exists(copia))
+
+    def test_borrar_copias_ahora_pide_confirmacion(self):
+        from app.main import app
+        from fastapi.testclient import TestClient
+        c = TestClient(app)
+        _jid, copia, _ = self.sustituido("Ya.mpg", 0)
+        self.assertEqual(c.get("/api/originals").json(), {"count": 1, "size": 8, "orphan": 0})
+        self.assertEqual(c.post("/api/originals/purge", json={}).status_code, 400)
+        self.assertTrue(os.path.exists(copia))
+        self.assertEqual(c.post("/api/originals/purge", json={"confirm": True}).json()["deleted"], 1)
+        self.assertFalse(os.path.exists(copia))
+
     def test_sin_copia_lo_dice(self):
         jid = self.add_job("S.mkv", status="done", verify_ok=1, replaced=1,
                            out_path=os.path.join(OUT, "Peliculas", "S.mkv"),
