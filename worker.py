@@ -870,7 +870,7 @@ def _ssim_info(path):
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=width,height,pix_fmt,start_time:format=duration",
+             "stream=width,height,pix_fmt,start_time:format=duration,start_time",
              "-of", "json", path],
             capture_output=True, text=True, timeout=180)
         d = json.loads(r.stdout or "{}")
@@ -879,8 +879,11 @@ def _ssim_info(path):
         h = int(v.get("height") or 0) or None
         dur = float((d.get("format") or {}).get("duration") or 0)
         diez = "10" in str(v.get("pix_fmt") or "")
+        # al buscar con -ss, ffmpeg ya cuenta desde el inicio del fichero: solo
+        # se suma lo que el vídeo empiece después (un .mpg o .ts arranca en
+        # 0,5 o 1,4 s; sumarlo entero comparaba fotogramas distintos)
         try:
-            off = float(v.get("start_time") or 0)
+            off = float(v.get("start_time") or 0) - float((d.get("format") or {}).get("start_time") or 0)
         except (TypeError, ValueError):
             off = 0.0
         return {"w": w, "h": h, "dur": dur, "diez": diez, "off": off}
@@ -898,14 +901,18 @@ def _ssim_ventana(src, out, w, h, fmt, ini, dur, out_w=None, out_h=None,
     """
     out_w = int(out_w or w)
     out_h = int(out_h or h)
-    busca_s = ["-ss", f"{0.0 if ini <= 0 else ini + src_off:.3f}",
+    busca_s = ["-ss", f"{max(0.0, ini + src_off):.3f}",
                "-t", f"{dur:.3f}"]
-    busca_o = ["-ss", f"{0.0 if ini <= 0 else ini + out_off:.3f}",
+    busca_o = ["-ss", f"{max(0.0, ini + out_off):.3f}",
                "-t", f"{dur:.3f}"]
+    # la salida va 5 ms por delante: MKV redondea los tiempos a milisegundos y,
+    # si su fotograma cae una pizca después que el del original, ffmpeg cogía el
+    # anterior (un 99,8 % real salía como un 92 %)
+    antes = "[1:v]setpts=PTS-0.005/TB,"
     if (out_w, out_h) == (w, h):
-        cadena_o = f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b]"
+        cadena_o = f"{antes}scale={w}:{h}:flags=bicubic,format={fmt}[b]"
     else:
-        cadena_o = (f"[1:v]scale={w}:{h}:force_original_aspect_ratio=decrease:"
+        cadena_o = (f"{antes}scale={w}:{h}:force_original_aspect_ratio=decrease:"
                     f"flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,"
                     f"format={fmt}[b]")
     lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"

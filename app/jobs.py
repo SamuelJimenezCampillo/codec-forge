@@ -3975,14 +3975,18 @@ def _ssim_ventana(src, out, w, h, fmt, inicio, duracion,
     """
     out_w = int(out_w or w)
     out_h = int(out_h or h)
-    busca_s = ["-ss", f"{0.0 if inicio <= 0 else inicio + src_off:.3f}",
+    busca_s = ["-ss", f"{max(0.0, inicio + src_off):.3f}",
                "-t", f"{duracion:.3f}"]
-    busca_o = ["-ss", f"{0.0 if inicio <= 0 else inicio + out_off:.3f}",
+    busca_o = ["-ss", f"{max(0.0, inicio + out_off):.3f}",
                "-t", f"{duracion:.3f}"]
+    # la salida va 5 ms por delante: MKV redondea los tiempos a milisegundos y,
+    # si su fotograma cae una pizca después que el del original, ffmpeg cogía el
+    # anterior (un 99,8 % real salía como un 92 %)
+    antes = "[1:v]setpts=PTS-0.005/TB,"
     if (out_w, out_h) == (w, h):
-        cadena_o = f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b]"
+        cadena_o = f"{antes}scale={w}:{h}:flags=bicubic,format={fmt}[b]"
     else:
-        cadena_o = (f"[1:v]scale={w}:{h}:force_original_aspect_ratio=decrease:"
+        cadena_o = (f"{antes}scale={w}:{h}:force_original_aspect_ratio=decrease:"
                     f"flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,"
                     f"format={fmt}[b]")
     lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
@@ -4003,7 +4007,7 @@ def _ssim_info(path):
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=width,height,pix_fmt,start_time:format=duration",
+             "stream=width,height,pix_fmt,start_time:format=duration,start_time",
              "-of", "json", path],
             capture_output=True, text=True, timeout=180)
         d = json.loads(r.stdout or "{}")
@@ -4012,8 +4016,11 @@ def _ssim_info(path):
         h = int(v.get("height") or 0) or None
         dur = float((d.get("format") or {}).get("duration") or 0)
         diez = "10" in str(v.get("pix_fmt") or "")
+        # al buscar con -ss, ffmpeg ya cuenta desde el inicio del fichero: solo
+        # se suma lo que el vídeo empiece después (un .mpg o .ts arranca en
+        # 0,5 o 1,4 s; sumarlo entero comparaba fotogramas distintos)
         try:
-            off = float(v.get("start_time") or 0)
+            off = float(v.get("start_time") or 0) - float((d.get("format") or {}).get("start_time") or 0)
         except (TypeError, ValueError):
             off = 0.0
         return {"w": w, "h": h, "dur": dur, "diez": diez, "off": off}
@@ -4109,6 +4116,15 @@ def _remux_mkv(tmp, salida):
     return False
 
 
+def _video_offset(data, v):
+    """Cuánto empieza el vídeo después que su fichero (mismo criterio que
+    _ssim_info): el inicio del fichero ya lo cuenta ffmpeg al buscar con -ss."""
+    try:
+        return float(v.get("start_time") or 0) - float((data.get("format") or {}).get("start_time") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def compute_ssim_detail(src, out, seconds=60, ventanas=5, partes=None,
                         skip_start=0.0, skip_end=0.0):
     """SSIM entre el original y la salida, con el detalle de cada tramo.
@@ -4126,16 +4142,10 @@ def compute_ssim_detail(src, out, seconds=60, ventanas=5, partes=None,
         raise RuntimeError("el original no tiene pista de vídeo")
     w, h = v["width"], v["height"]
     fmt = "yuv420p10le" if "10" in str(v.get("pix_fmt") or "") else "yuv420p"
-    ov = _vstream(_probe(out)) or {}
+    od = _probe(out)
+    ov = _vstream(od) or {}
     out_w, out_h = int(ov.get("width") or w), int(ov.get("height") or h)
-    try:
-        src_off = float(v.get("start_time") or 0)
-    except (TypeError, ValueError):
-        src_off = 0.0
-    try:
-        out_off = float(ov.get("start_time") or 0)
-    except (TypeError, ValueError):
-        out_off = 0.0
+    src_off, out_off = _video_offset(d, v), _video_offset(od, ov)
     try:
         total = float((d.get("format") or {}).get("duration") or 0)
     except (TypeError, ValueError):

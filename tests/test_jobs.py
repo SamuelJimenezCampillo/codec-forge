@@ -2518,6 +2518,19 @@ class TestSsimMuestreo(unittest.TestCase):
         ss = [float(cmd[i + 1]) for i, a in enumerate(cmd) if a == "-ss"]
         self.assertAlmostEqual(ss[0], ss[1] + 0.083, places=3)
 
+    def test_el_inicio_del_fichero_no_se_cuenta_dos_veces(self):
+        """-ss ya cuenta desde el inicio del fichero (.mpg, .ts): solo se suma lo
+        que el vídeo empiece después. Igual en el servidor y en el agente."""
+        import worker
+        d = {"format": {"duration": "3600", "start_time": "1.400000"},
+             "streams": [{"codec_type": "video", "width": 720, "height": 576,
+                          "pix_fmt": "yuv420p", "start_time": "1.480000"}]}
+        self.assertAlmostEqual(jobs._video_offset(d, d["streams"][0]), 0.08)
+        for mod in (jobs, worker):
+            with mock.patch.object(mod.subprocess, "run",
+                                   return_value=mock.Mock(stdout=json.dumps(d))):
+                self.assertAlmostEqual(mod._ssim_info("x.ts")["off"], 0.08)
+
     def test_sin_ventana_util_avisa(self):
         with mock.patch.object(jobs, "_probe", return_value={
                 "format": {"duration": "3600"},

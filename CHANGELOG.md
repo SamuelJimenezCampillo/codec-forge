@@ -1,5 +1,13 @@
 # Cambios
 
+## Sin publicar
+
+- **SSIM desalineado**: en originales `.mpg` y `.ts` (su reloj no empieza en cero)
+  se comparaban fotogramas distintos, y en cualquier otro el redondeo de tiempos
+  del MKV podía coger el fotograma anterior: la calidad salía más baja de lo real
+  (en las pruebas, 91,9 % en vez de 99,9 %). Lo ya medido no se recalcula solo:
+  vuelve a analizar su calidad, y repite los perfiles afinados con esa medida.
+
 ## 1.7.0 — 2026-12-28
 
 - **Sustituir sin `_Originales` montada**: si «Guardar copia del original» está
