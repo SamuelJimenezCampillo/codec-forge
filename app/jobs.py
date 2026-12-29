@@ -6241,6 +6241,13 @@ def _add_motion_test(parent_id, src, rel, name, preset, preset_full, worker,
         return None
 
 
+# Se pueden lanzar pruebas mientras otras se preparan: los fragmentos se cortan
+# de uno en uno (varios ffmpeg a la vez ahogarían el disco) y lo que aún no
+# está en la cola se apunta aquí para no duplicarlo.
+_test_cut_lock = threading.Lock()
+_test_cutting = set()            # {(ruta, perfil)}
+
+
 def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=None):
     """Encola pruebas de conversión: 3 fragmentos de 20 s repartidos por el vídeo.
 
@@ -6249,6 +6256,29 @@ def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=Non
     mismas comprobaciones que una conversión de verdad. No entra en la cola
     visible.
     """
+    if verify_tune:                      # la del afinado no compite con las manuales
+        return _prepare_tests(paths, preset, worker, verify_tune, quality)
+    libres, ocupadas, claves = [], [], set()
+    with _lock:
+        for raw in paths:
+            clave = (library_path(raw), preset)
+            if clave[0] and clave in _test_cutting:
+                ocupadas.append({"path": clave[0], "name": os.path.basename(clave[0]),
+                                 "reason": "queued"})
+                continue
+            libres.append(raw)
+            claves.add(clave)
+        _test_cutting.update(claves)
+    try:
+        created, skipped = _prepare_tests(libres, preset, worker, None, quality)
+    finally:
+        with _lock:
+            _test_cutting.difference_update(claves)
+    return created, ocupadas + skipped
+
+
+def _prepare_tests(paths, preset, worker, verify_tune, quality):
+    """Corta los fragmentos de cada vídeo y encola su prueba (ver start_test)."""
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
         raise ValueError(_T("perfil desconocido", "unknown profile"))
@@ -6298,7 +6328,8 @@ def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=Non
         if src_ext not in (".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".webm"):
             src_ext = ".mkv"
         try:
-            clip = _cut_test_montage(p, inicios, trozo, src_ext)
+            with _test_cut_lock:
+                clip = _cut_test_montage(p, inicios, trozo, src_ext)
         except ValueError as e:
             skipped.append({"path": p, "name": os.path.basename(p), "reason": "cut",
                             "detail": str(e)})

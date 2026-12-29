@@ -4151,6 +4151,43 @@ class TestPruebaConversion(Base):
         self.assertEqual(jobs.job_counts()[""], 1)
         self.assertEqual(len(jobs.list_tests()), 1)
 
+    def test_lanzar_otra_prueba_mientras_una_se_prepara(self):
+        a = self.write(os.path.join(LIB, "Peliculas", "par-a.mkv"), b"O" * 100)
+        b = self.write(os.path.join(LIB, "Peliculas", "par-b.mkv"), b"O" * 100)
+        cortando, soltar = threading.Event(), threading.Event()
+        a_la_vez, activos, res = [], [], {}
+
+        def monta(path, inicios, seconds, ext):
+            activos.append(path)
+            a_la_vez.append(len(activos))
+            cortando.set()
+            soltar.wait(5)
+            activos.remove(path)
+            return self.write(os.path.join(OUT, "pruebas", f".fuente-{os.path.basename(path)}"),
+                              b"S" * 60)
+
+        def lanza(clave, ruta):
+            res[clave] = jobs.start_test([ruta], "AV1 Prueba", "local")
+
+        with mock.patch.object(jobs, "_probe_duration", return_value=3600.0), \
+                mock.patch.object(jobs, "_cut_test_montage", side_effect=monta), \
+                mock.patch.object(jobs, "_add_motion_test", return_value=None), \
+                mock.patch.object(jobs, "start_worker", lambda: None):
+            t1 = threading.Thread(target=lanza, args=("a", a))
+            t1.start()
+            self.assertTrue(cortando.wait(5))
+            t2 = threading.Thread(target=lanza, args=("b", b))
+            t2.start()
+            # la misma que aún se está cortando no se duplica
+            ids, skipped = jobs.start_test([a], "AV1 Prueba", "local")
+            self.assertEqual((ids, [s["reason"] for s in skipped]), ([], ["queued"]))
+            soltar.set()
+            t1.join(5)
+            t2.join(5)
+        self.assertEqual([len(res[k][0]) for k in ("a", "b")], [1, 1])
+        self.assertEqual(max(a_la_vez), 1, "los fragmentos se cortan de uno en uno")
+        self.assertEqual(jobs._test_cutting, set())
+
     def test_movimiento_se_prepara_sin_bloquear_la_prueba(self):
         src = self.write(os.path.join(LIB, "Peliculas", "peli-movil2.mkv"), b"O" * 100)
         iniciado, soltar = threading.Event(), threading.Event()

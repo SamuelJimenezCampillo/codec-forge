@@ -25,6 +25,9 @@
   junto al nombre (el doble toque sigue valiendo) y ya no hay que esperar a que
   termine: en cola o convirtiéndose se apunta el nombre y se le pone al fichero
   al acabar.
+- **Varias pruebas seguidas**: se puede lanzar otra prueba de conversión mientras
+  la anterior prepara sus fragmentos. El botón ya no se bloquea y lo que se marque
+  entretanto no se pierde; los fragmentos se cortan de uno en uno.
 
 ## 1.7.0 — 2026-12-28
 

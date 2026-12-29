@@ -737,7 +737,7 @@ function renderSelbar() {
   document.body.style.paddingBottom = inLib ? "70px" : "";
   $("#convert").disabled = n === 0 || !!state.convertBusy;
   const tb = $("#testconv");
-  if (tb) tb.disabled = n === 0 || !!state.testBusy;
+  if (tb) tb.disabled = n === 0;
   if ($("#newpreset")) $("#newpreset").disabled = n === 0;
   $("#clearsel").disabled = n === 0;
   if (n === 0) {
@@ -2475,8 +2475,8 @@ function testCardHtml(t) {
 function renderTests(list) {
   const box = $("#tests");
   if (!box) return;
-  const pendientes = (state.testStarting || []).map((p, i) => ({
-    ...p, id: `pend${i}`, pending: true, status: "preparing", progress: 0,
+  const pendientes = (state.testStarting || []).map((p) => ({
+    ...p, pending: true, status: "preparing", progress: 0,
   }));
   if (state.testFilter || state.testQ) {     // al filtrar, al momento con lo cargado
     const ids = new Set(filteredTests().map((t) => t.id));
@@ -2829,84 +2829,89 @@ $("#testsclear").addEventListener("click", async () => {
   pollTests();
 });
 
+// Se puede lanzar otra mientras una se prepara: cada tanda lleva sus tarjetas
+// provisionales, y la selección se suelta ya para poder marcar los siguientes.
+let testLaunchSeq = 0;
 $("#testconv").addEventListener("click", async () => {
-  if (state.testBusy) return;
   const paths = [...state.selected];
   if (!paths.length) return;
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
-  state.testBusy = true;
-  const btn = $("#testconv");
-  btn.disabled = true;
+  const preset = state.preset, worker = state.worker;
+  const sizes = new Map(paths.map((p) => [p, state.selSizes.get(p)]));
+  const launch = ++testLaunchSeq;
   // La tarjeta aparece ya en Prueba; se rellena cuando el servidor corta los
   // fragmentos y encola el trabajo (igual que la ventana del afinado).
-  const presetName = ((state.presets || []).find((p) => p.full === state.preset) || {}).name
-    || state.preset;
+  const presetName = ((state.presets || []).find((p) => p.full === preset) || {}).name || preset;
   // que la nueva no quede escondida por un filtro o una búsqueda
   state.testFilter = state.testQ = $("#testsearch").value = "";
   state.testSel.clear();
-  state.testStarting = paths.map((path) => ({
+  state.testStarting = [...paths.map((path, i) => ({
+    id: `pend${launch}-${i}`,
+    launch,
     name: String(path).split("/").pop(),
     path,
-    preset_full: state.preset,
+    preset_full: preset,
     preset: presetName,
-    worker: state.worker || "local",
+    worker: worker || "local",
     duration: 60,
-  }));
+  })), ...(state.testStarting || [])];
+  state.selected.clear();
+  state.selSizes.clear();
+  state.allSelView = "";
+  markRows(false);
+  syncSelectAll();
+  renderSelbar();
   setView("tests");
   renderTests(state.tests || []);
+
+  let r = null, d = {};
   try {
-    let r, d;
-    try {
-      r = await fetch("/api/tests", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
-      });
-      d = await r.json().catch(() => ({}));
-    } catch (e) {
-      state.testStarting = [];
-      renderTests(state.tests || []);
-      setView("lib");
-      toast(L("No se pudo lanzar la prueba", "Could not start the test"), "bad");
-      return;
+    r = await fetch("/api/tests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths, preset, worker }),
+    });
+    d = await r.json().catch(() => ({}));
+  } catch (e) { r = null; }
+  state.testStarting = state.testStarting.filter((p) => p.launch !== launch);
+  if (!r || !r.ok || !d.created) {
+    // no salió ninguna: vuelven a quedar marcados, sin pisar lo que se haya
+    // marcado entretanto ni sacar a nadie de la pestaña en la que esté
+    if (!state.selected.size) {
+      paths.forEach((p) => { state.selected.add(p); if (sizes.get(p) != null) state.selSizes.set(p, sizes.get(p)); });
     }
-    if (!r.ok) {
-      state.testStarting = [];
-      renderTests(state.tests || []);
-      setView("lib");
-      toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad");
-      return;
-    }
-    state.testStarting = [];
-    const sk = d.skipped || [];
-    let msg = L(`${d.created} prueba(s) en marcha: tres fragmentos de 20 s del vídeo`,
-               `${d.created} test(s) running: three 20 s clips from the video`);
-    const por = {};
-    sk.forEach((s) => { por[s.reason] = (por[s.reason] || 0) + 1; });
-    if (por.outside) msg += L(` · ${por.outside} fuera de la biblioteca`, ` · ${por.outside} outside the library`);
-    if (por.queued) msg += L(` · ${por.queued} ya tienen una prueba en marcha`, ` · ${por.queued} already have a test running`);
-    if (por.missing) msg += L(` · ${por.missing} no existen`, ` · ${por.missing} do not exist`);
-    if (por.probe) msg += L(` · ${por.probe} sin duración legible`, ` · ${por.probe} with unreadable duration`);
-    if (por.cut) {
-      msg += L(` · ${por.cut} no se pudieron cortar`, ` · ${por.cut} could not be cut`);
-      if (!d.created && sk.length === 1 && sk[0].detail) msg += `: ${sk[0].detail}`;
-    }
-    toast(msg, d.created ? "ok" : "bad", sk.length ? 9000 : 5000);
-    if (d.created) {
-      state.selected.clear();
-      state.selSizes.clear();
-      state.allSelView = "";
-      markRows(false);
-      syncSelectAll();
-      setView("tests");
-    } else {
-      renderTests(state.tests || []);
-      setView("lib");
-    }
-  } finally {
-    state.testBusy = false;
+    if (state.view === "tests" && !state.testStarting.length) setView("lib");
+    $$("input.pick").forEach((cb) => {
+      cb.checked = state.selected.has(cb.dataset.path);
+      cb.closest("tr").classList.toggle("sel", cb.checked);
+    });
+    syncSelectAll();
     renderSelbar();
   }
+  renderTests(state.tests || []);
+  if (!r || !r.ok) {
+    toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad");
+    return;
+  }
+  const sk = d.skipped || [];
+  const avisos = d.warnings || [];
+  let msg = L(`${d.created} prueba(s) en marcha: tres fragmentos de 20 s del vídeo`,
+             `${d.created} test(s) running: three 20 s clips from the video`);
+  const por = {};
+  sk.forEach((s) => { por[s.reason] = (por[s.reason] || 0) + 1; });
+  if (por.outside) msg += L(` · ${por.outside} fuera de la biblioteca`, ` · ${por.outside} outside the library`);
+  if (por.queued) msg += L(` · ${por.queued} ya tienen una prueba en marcha`, ` · ${por.queued} already have a test running`);
+  if (por.missing) msg += L(` · ${por.missing} no existen`, ` · ${por.missing} do not exist`);
+  if (por.probe) msg += L(` · ${por.probe} sin duración legible`, ` · ${por.probe} with unreadable duration`);
+  if (por.cut) {
+    msg += L(` · ${por.cut} no se pudieron cortar`, ` · ${por.cut} could not be cut`);
+    if (!d.created && sk.length === 1 && sk[0].detail) msg += `: ${sk[0].detail}`;
+  }
+  avisos.forEach((a) => { msg += ` · ⚠ ${a}`; });
+  (d.notes || []).forEach((n) => { msg += ` · ${n}`; });
+  toast(msg, d.created && !avisos.length ? "ok" : "bad",
+        avisos.length ? 12000 : (sk.length || (d.notes || []).length ? 9000 : 5000));
+  if (state.view === "tests") pollTests();
 });
 
 $("#tests").addEventListener("click", async (e) => {
