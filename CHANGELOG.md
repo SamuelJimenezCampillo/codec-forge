@@ -16,6 +16,8 @@
   desentrelazado y vale el mayor. Antes, una conversión bien desentrelazada
   perdía varios puntos y podía no pasar los umbrales. Hay que **actualizar también
   los agentes** (`worker.py`) para que lo midan igual.
+- **Filtros en la Cola**: **Sin sustituir** (terminados cuyo original sigue en su
+  sitio) y **Sustituidos**.
 - **Extensión en la Cola**: cuando la conversión sale con otra extensión
   («Peli.mpg» → «Peli.mkv»), la tarjeta, el reproductor y el aviso de Telegram
   enseñan el nombre del fichero nuevo; antes seguían con el del original.

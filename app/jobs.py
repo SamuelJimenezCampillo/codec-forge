@@ -8085,6 +8085,8 @@ JOB_FILTERS = {
               " OR COALESCE(pause_test, 0) = 1)",
     "queued": "status = 'queued'",
     "done": "status = 'done'",
+    "unreplaced": "status = 'done' AND COALESCE(replaced, 0) = 0",
+    "replaced": "status = 'done' AND COALESCE(replaced, 0) = 1",
     "review": "status = 'done' AND COALESCE(verify_ok, 0) != 1",
     "error": "status = 'error'",
     "canceled": "status = 'canceled'",

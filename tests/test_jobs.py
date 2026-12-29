@@ -2842,12 +2842,25 @@ class TestColaPorPaginas(Base):
         self.add_job("e.mkv", status="error")
         self.add_job("b.mkv", kind="bench", status="done")      # las pruebas de velocidad no cuentan
 
+    def test_filtros_sustituidos_y_sin_sustituir(self):
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        si = self.add_job("si.mkv", status="done", replaced=1)
+        no = self.add_job("no.mkv", status="done")
+        self.add_job("cola.mkv")
+        self.add_job("error.mkv", status="error")
+        c = jobs.job_counts()
+        self.assertEqual((c["replaced"], c["unreplaced"], c["done"]), (1, 1, 2))
+        self.assertEqual([j["id"] for j in jobs.list_jobs(50, "replaced")], [si])
+        self.assertEqual([j["id"] for j in jobs.list_jobs(50, "unreplaced")], [no])
+
     def test_cuenta_todos_aunque_devuelva_una_pagina(self):
         from fastapi.testclient import TestClient
         from app.main import app
         d = TestClient(app).get("/api/jobs").json()
         self.assertEqual(len(d["jobs"]), 200)
         self.assertEqual(d["counts"], {"": 482, "running": 1, "queued": 450, "done": 30,
+                                       "unreplaced": 30, "replaced": 0,
                                        "review": 5, "error": 1, "canceled": 0, "paused": 0})
         self.assertEqual(d["total"], 482)
         self.assertEqual(d["jobs"][0]["status"], "running")      # el orden de siempre

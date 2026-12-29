@@ -3370,6 +3370,9 @@ const JOB_FILTERS = [
     test: (j) => j.status === "running" && ("paused" in j ? j.paused : !!(j.pause_requested || j.pause_manual || j.pause_auto)) },
   { key: "queued", dot: "#8a94a6", es: "En cola", en: "Queued", test: (j) => j.status === "queued" },
   { key: "done", dot: "#3fb950", es: "Terminados", en: "Done", test: (j) => j.status === "done" },
+  // de los terminados: los que esperan a «Sustituir original» y los ya sustituidos
+  { key: "unreplaced", dot: "#a371f7", es: "Sin sustituir", en: "Not replaced", test: (j) => j.status === "done" && !j.replaced },
+  { key: "replaced", dot: "#39c5cf", es: "Sustituidos", en: "Replaced", test: (j) => j.status === "done" && !!j.replaced },
   // terminados cuya verificación no salió bien del todo (el «⚠ revisar»)
   { key: "review", dot: "#d29922", es: "A revisar", en: "To check", test: (j) => j.status === "done" && j.verify_ok !== 1 },
   { key: "error", dot: "#f85149", es: "Con error", en: "Failed", test: (j) => j.status === "error" },
