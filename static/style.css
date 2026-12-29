@@ -771,6 +771,7 @@ input.invalid{border-color:var(--h264) !important;box-shadow:0 0 0 1px var(--h26
 .tadd{background:none;border:0;color:var(--accent);cursor:pointer;font-size:12px;padding:0;align-self:flex-start}
 .twarn{color:var(--h264);font-size:12px;margin-top:6px}
 .hdrwarn{margin:10px 0;padding:8px 10px;border:1px solid var(--h264);border-radius:8px;color:var(--h264);background:color-mix(in srgb,var(--h264) 10%,transparent);display:grid;gap:6px}
+.hdrwarn.info{border-color:var(--line);color:var(--text);background:transparent}
 .hdrwarn .small{color:var(--muted,inherit);opacity:.85;margin-top:2px}
 .tagsel{color:var(--accent);border:1px solid var(--accent);border-radius:6px;padding:0 6px;font-size:11px;margin-left:6px}
 .rulesbar{border:1px solid var(--accent);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:7px;

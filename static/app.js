@@ -1743,20 +1743,21 @@ function tracksAction(el) {
 // Abre el panel. `groups`: [{names, sample, plan, sel, items}]. `onOk(groups)`
 // devuelve un error (texto) para seguir en el panel, o null para cerrarlo.
 // Avisos de HDR / Dolby Vision de la previsualización, agrupados por mensaje
-function hdrWarningsHtml(items) {
+// (`clave` = «hdr») o lo que la app hará por su cuenta (`clave` = «info»)
+function hdrWarningsHtml(items, clave = "hdr") {
   const porAviso = new Map();
-  (items || []).forEach((it) => (it.hdr || []).forEach((w) => {
+  (items || []).forEach((it) => (it[clave] || []).forEach((w) => {
     if (!porAviso.has(w)) porAviso.set(w, []);
     porAviso.get(w).push(it.name);
   }));
   return [...porAviso.entries()].map(([w, nombres]) => {
     const lista = nombres.slice(0, 5).map(esc).join(", ")
       + (nombres.length > 5 ? L(` y ${nombres.length - 5} más`, ` and ${nombres.length - 5} more`) : "");
-    return `<div>⚠ <b>${esc(w)}</b><div class="small">${lista}</div></div>`;
+    return `<div>${clave === "hdr" ? "⚠" : "ℹ"} <b>${esc(w)}</b><div class="small">${lista}</div></div>`;
   }).join("");
 }
 
-function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk, hdr }) {
+function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk, hdr, info }) {
   tracksUI.groups = groups;
   tracksUI.opts = opts || {};
   tracksUI.onOk = onOk;
@@ -1766,6 +1767,8 @@ function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk, hdr }
   $("#trackshelp").textContent = help || "";
   const hdrBox = $("#trackshdr");
   if (hdrBox) { hdrBox.innerHTML = hdr || ""; hdrBox.hidden = !hdr; }
+  const infoBox = $("#tracksinfo");
+  if (infoBox) { infoBox.innerHTML = info || ""; infoBox.hidden = !info; }
   $("#tracksnote").textContent = note || "";
   $("#tracksok").textContent = okLabel;
   $("#trackscancel").textContent = L("Cancelar", "Cancel");
@@ -1900,7 +1903,7 @@ $("#convert").addEventListener("click", async () => {
                 "What is ticked is what the profile would do (minus director's commentary). Open a group to pick tracks and how each audio comes out: it only applies to these conversions."),
         note: pv.unchecked ? L(`${pv.unchecked} sin comprobar: irán con el perfil`, `${pv.unchecked} not checked: they use the profile`) : "",
         okLabel: L(`Encolar ${total}`, `Queue ${total}`),
-        groups: grupos, opts, hdr: hdrWarningsHtml(pv.items),
+        groups: grupos, opts, hdr: hdrWarningsHtml(pv.items), info: hdrWarningsHtml(pv.items, "info"),
         onOk: (gs) => {
           const tracks = {};
           gs.forEach((g) => {

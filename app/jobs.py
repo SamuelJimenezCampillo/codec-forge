@@ -3419,6 +3419,53 @@ def hdr_warnings(path, preset_full):
     return avisos
 
 
+def _field_order(path):
+    """Orden de los campos del original (ver scanner.field_order).
+
+    Las filas escaneadas antes de guardar el dato se miran ahora y se completan,
+    sin obligar a reescanear la biblioteca entera.
+    """
+    conn = db.connect()
+    try:
+        fila = conn.execute("SELECT field_order FROM files WHERE path = ?", (path,)).fetchone()
+        if fila is not None and fila["field_order"] is not None:
+            return fila["field_order"]
+        try:
+            orden = scanner.field_order(_vstream(_probe(path)) or {})
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+            return ""
+        if fila is not None:
+            conn.execute("UPDATE files SET field_order = ? WHERE path = ?", (orden, path))
+            conn.commit()
+        return orden
+    finally:
+        conn.close()
+
+
+INTERLACED = ("tt", "bb", "tb", "bt")
+# con --comb-detect, Decomb solo toca los fotogramas en los que ve rayas
+DEINTERLACE_ARGS = ["--comb-detect", "--decomb"]
+
+
+def adds_deinterlace(path, preset_full):
+    """¿Hay que añadir el filtro? Original marcado como entrelazado y perfil que
+    no desentrelaza. Si el perfil ya lleva su filtro, manda el perfil."""
+    nodo = _preset_node(preset_full) or {}
+    if str(nodo.get("PictureDeinterlaceFilter") or "off").lower() != "off":
+        return False
+    return _field_order(path) in INTERLACED
+
+
+def video_notes(path, preset_full):
+    """Lo que la app hará con la imagen por su cuenta (no son problemas)."""
+    if not adds_deinterlace(path, preset_full):
+        return []
+    return [_T("original entrelazado: se desentrelaza al convertir (Decomb), "
+               "porque el perfil no lo hace",
+               "interlaced source: it will be deinterlaced while converting (Decomb), "
+               "because the profile does not do it")]
+
+
 def preview_tracks(path, preset_full, sel=None):
     """Pistas de audio y subtítulos previstas para la salida. No toca nada.
 
@@ -3439,10 +3486,11 @@ def preview_tracks(path, preset_full, sel=None):
         res["warnings"].append(_T("ffprobe no pudo leer el fichero", "ffprobe could not read the file"))
         return res
     # aparte de `warnings`: no depende de las pistas y la web lo enseña arriba
-    try:
-        res["hdr"] = hdr_warnings(path, preset_full)
-    except Exception:  # noqa: BLE001
-        res["hdr"] = []
+    for clave, mirar in (("hdr", hdr_warnings), ("info", video_notes)):
+        try:
+            res[clave] = mirar(path, preset_full)
+        except Exception:  # noqa: BLE001
+            res[clave] = []
     if sel:
         return _preview_sel(res, sel, a_src, s_src or [], pcfg)
 
@@ -3962,7 +4010,7 @@ def verify_output(src, out, preset_full, size_src=None, tracks_ref=None, sel=Non
 
 
 def _ssim_ventana(src, out, w, h, fmt, inicio, duracion,
-                  out_w=None, out_h=None, src_off=0.0, out_off=0.0):
+                  out_w=None, out_h=None, src_off=0.0, out_off=0.0, ent=False):
     """SSIM de un tramo concreto, con los dos ficheros buscados igual.
 
     `out_w`/`out_h` son las medidas reales de la salida. Si HandBrake recortó
@@ -3991,15 +4039,24 @@ def _ssim_ventana(src, out, w, h, fmt, inicio, duracion,
                     f"format={fmt}[b]")
     lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
              f"{cadena_o};[a][b]ssim")
+    if ent:
+        # original entrelazado: una salida desentrelazada no se parece a las
+        # rayas del original y el SSIM se hunde aunque la imagen esté bien. Se
+        # mide también contra el original desentrelazado y vale el mayor (si
+        # solo estaba marcado y es progresivo, gana la medida normal).
+        lavfi = (f"[0:v]split[s0][s1];[s0]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
+                 f"[s1]yadif=deint=all,scale={w}:{h}:flags=bicubic,format={fmt}[c];"
+                 f"{cadena_o};[b]split[b0][b1];[a][b0]ssim[x];[c][b1]ssim[y]")
     r = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostats", *busca_s, "-i", src,
-         *busca_o, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
+         *busca_o, "-i", out, "-lavfi", lavfi,
+         *(["-map", "[x]", "-map", "[y]"] if ent else []), "-f", "null", "-"],
         capture_output=True, text=True, timeout=3600,
     )
     m = re.findall(r"All:([\d.]+)", r.stderr or "")
     if not m:
         raise RuntimeError("SSIM no disponible: " + (r.stderr or "")[-160:])
-    return float(m[-1])
+    return max(float(x) for x in m) if ent else float(m[-1])
 
 
 def _ssim_info(path):
@@ -4007,7 +4064,7 @@ def _ssim_info(path):
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=width,height,pix_fmt,start_time:format=duration,start_time",
+             "stream=width,height,pix_fmt,start_time,field_order:format=duration,start_time",
              "-of", "json", path],
             capture_output=True, text=True, timeout=180)
         d = json.loads(r.stdout or "{}")
@@ -4023,7 +4080,8 @@ def _ssim_info(path):
             off = float(v.get("start_time") or 0) - float((d.get("format") or {}).get("start_time") or 0)
         except (TypeError, ValueError):
             off = 0.0
-        return {"w": w, "h": h, "dur": dur, "diez": diez, "off": off}
+        return {"w": w, "h": h, "dur": dur, "diez": diez, "off": off,
+                "ent": v.get("field_order") in ("tt", "bb", "tb", "bt")}
     except Exception:  # noqa: BLE001
         return {"w": None, "h": None, "dur": 0.0, "diez": False, "off": 0.0}
 
@@ -4050,7 +4108,8 @@ def _midcheck_ssim(src, tmp, si, total, pct, skip_start=0.0, skip_end=0.0):
         centro = ini_rango + (fin_rango - ini_rango) * (i + 0.5) / n
         try:
             valores.append(_ssim_ventana(src, tmp, w, h, fmt, centro - 2.0, 4.0,
-                                         out_w, out_h, si["off"], oi["off"]))
+                                         out_w, out_h, si["off"], oi["off"],
+                                         ent=bool(si.get("ent"))))
         except Exception as e:  # noqa: BLE001
             errores.append(str(e))
             continue
@@ -4171,7 +4230,8 @@ def compute_ssim_detail(src, out, seconds=60, ventanas=5, partes=None,
                 ini = min(max(ini_util, centro - trozo / 2), fin_util - trozo)
                 tramos.append((ini, trozo))
     valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur,
-                             out_w, out_h, src_off, out_off)
+                             out_w, out_h, src_off, out_off,
+                             ent=scanner.field_order(v) in INTERLACED)
                for ini, dur in tramos]
     frags = [{"i": i + 1, "t": round(float(ini), 2), "dur": round(float(dur), 2),
               "ssim": round(float(val), 6)}
@@ -5005,6 +5065,9 @@ def _build_cmd(job):
             _T(" (pistas elegidas a mano)", " (tracks picked by hand)")
     else:
         audio_args, note = _audio_plan(origen, job["preset_full"] or "")
+    if (job.get("kind") or "") != "bench" and adds_deinterlace(job["path"], job["preset_full"] or ""):
+        cmd += DEINTERLACE_ARGS
+        note = (note or "") + _T(" (desentrelazado)", " (deinterlaced)")
     if job.get("tune_q") is not None:
         # afinado de perfil: el RF de esa iteración manda sobre el del perfil
         cmd += ["-q", f"{float(job['tune_q']):g}"]
@@ -10812,6 +10875,8 @@ def _finish_close(job_id, fin=None):
             for ln in logs:
                 if ln.startswith("RF/ICQ bajado de "):
                     nota = " · " + ln[:160]
+            if all(a in (job.get("cmd") or "") for a in DEINTERLACE_ARGS):
+                nota = _T(" (desentrelazado)", " (deinterlaced)") + nota
             canceled = bool(job.get("cancel_requested"))
             if not canceled and rc == 0:
                 _wait_for_output(job.get("out_path"))

@@ -4696,6 +4696,57 @@ class TestRevision150(Base):
         self.assertIn("HDR10", avisos(("DV", 8), "qsv_av1_10bit")[0])     # DV 8 → HDR10
         self.assertIn("perfil 5", avisos(("DV", 5), "nvenc_h265_10bit")[0])
 
+    def test_solo_desentrelaza_lo_entrelazado_si_el_perfil_no_lo_hace(self):
+        def anade(orden, filtro):
+            nodo = {"VideoEncoder": "x264"}
+            if filtro:
+                nodo["PictureDeinterlaceFilter"] = filtro
+            with mock.patch.object(jobs, "_field_order", return_value=orden), \
+                    mock.patch.object(jobs, "_preset_node", return_value=nodo):
+                self.assertEqual(bool(jobs.video_notes("/x.mpg", "P")),
+                                 jobs.adds_deinterlace("/x.mpg", "P"))
+                return jobs.adds_deinterlace("/x.mpg", "P")
+        for orden in ("tt", "bb", "tb", "bt"):
+            self.assertTrue(anade(orden, "off"))
+        self.assertTrue(anade("tt", None))                 # sin la clave, HandBrake no filtra
+        for filtro in ("decomb", "yadif", "bwdif"):
+            self.assertFalse(anade("tt", filtro))          # manda el perfil
+        self.assertFalse(anade("progressive", "off"))
+        self.assertFalse(anade("", "off"))                 # ffprobe no lo dice: no se inventa
+
+    def test_el_filtro_va_en_la_orden_de_handbrake(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "ent.mpg"), b"O")
+        self.addCleanup(os.remove, src)
+        jid = self.add_job("ent.mpg")
+        for orden, hay in (("tt", True), ("progressive", False)):
+            with mock.patch.object(jobs, "_field_order", return_value=orden), \
+                    mock.patch.object(jobs, "_audio_plan", return_value=([], "")):
+                cmd, _out, nota = jobs._build_cmd(self.job(jid))
+            self.assertEqual("--decomb" in cmd and "--comb-detect" in cmd, hay)
+            self.assertEqual("desentrelazado" in nota, hay)
+
+    def test_ssim_de_entrelazado_vale_la_mejor_referencia(self):
+        import worker
+        salida = mock.Mock(stderr="SSIM Y:0.9 All:0.95 (13)\nSSIM Y:0.9 All:0.986 (18)")
+        for mod in (jobs, worker):
+            with mock.patch.object(mod.subprocess, "run", return_value=salida) as run:
+                self.assertEqual(mod._ssim_ventana("a", "b", 8, 8, "yuv420p", 0, 1, ent=True), 0.986)
+            self.assertIn("yadif", " ".join(run.call_args.args[0]))
+            with mock.patch.object(mod.subprocess, "run", return_value=salida) as run:
+                mod._ssim_ventana("a", "b", 8, 8, "yuv420p", 0, 1)
+            self.assertNotIn("yadif", " ".join(run.call_args.args[0]))
+
+    def test_field_order_completa_las_filas_antiguas(self):
+        ruta = os.path.join(jobs.LIBRARY_ROOT, "antigua.mpg")
+        self.conn.execute("INSERT OR REPLACE INTO files (path, dir, name) VALUES (?, ?, ?)",
+                          (ruta, os.path.dirname(ruta), "antigua.mpg"))
+        self.conn.commit()
+        info = {"streams": [{"codec_type": "video", "field_order": "tt"}]}
+        with mock.patch.object(jobs, "_probe", return_value=info) as probe:
+            self.assertEqual(jobs._field_order(ruta), "tt")
+            self.assertEqual(jobs._field_order(ruta), "tt")
+        self.assertEqual(probe.call_count, 1)              # la segunda ya sale de la base
+
     def test_hdr_info_usa_el_escaneo_si_no_es_dolby_vision(self):
         ruta = os.path.join(jobs.LIBRARY_ROOT, "hdr.mkv")
         conn = jobs.db.connect()

@@ -163,6 +163,12 @@ def _hdr_label(stream):
     return None
 
 
+def field_order(stream):
+    """Orden de los campos según ffprobe; "" si no lo dice."""
+    orden = (stream.get("field_order") or "").strip().lower()
+    return "" if orden == "unknown" else orden
+
+
 def _probe(path):
     cmd = ["ffprobe", "-v", "error", "-of", "json",
            "-show_format", "-show_streams", path]
@@ -234,6 +240,7 @@ def _probe(path):
             "width": _int(v.get("width")),
             "height": _int(v.get("height")),
             "hdr": _hdr_label(v),
+            "field_order": field_order(v),
             "fps": _fps(v.get("avg_frame_rate") or v.get("r_frame_rate")),
         })
     else:
@@ -298,11 +305,11 @@ def _upsert(conn, row):
         """INSERT INTO files (path, dir, name, ext, size, mtime, ctime,
                duration, bitrate, container, vcodec, vcodec_raw, vprofile,
                pix_fmt, bit_depth, width, height, hdr, fps, acodecs, acount,
-               audios, subs, probe_ok, probe_error, scanned_at)
+               audios, subs, field_order, probe_ok, probe_error, scanned_at)
            VALUES (:path, :dir, :name, :ext, :size, :mtime, :ctime,
                :duration, :bitrate, :container, :vcodec, :vcodec_raw, :vprofile,
                :pix_fmt, :bit_depth, :width, :height, :hdr, :fps, :acodecs, :acount,
-               :audios, :subs, :probe_ok, :probe_error, :scanned_at)
+               :audios, :subs, :field_order, :probe_ok, :probe_error, :scanned_at)
            ON CONFLICT(path) DO UPDATE SET
                dir=excluded.dir, name=excluded.name, ext=excluded.ext,
                size=excluded.size, mtime=excluded.mtime, ctime=excluded.ctime,
@@ -313,13 +320,14 @@ def _upsert(conn, row):
                width=excluded.width, height=excluded.height, hdr=excluded.hdr,
                fps=excluded.fps, acodecs=excluded.acodecs, acount=excluded.acount,
                audios=excluded.audios, subs=excluded.subs,
+               field_order=excluded.field_order,
                probe_ok=excluded.probe_ok, probe_error=excluded.probe_error,
                scanned_at=excluded.scanned_at""",
         {k: row.get(k) for k in (
             "path", "dir", "name", "ext", "size", "mtime", "ctime",
             "duration", "bitrate", "container", "vcodec", "vcodec_raw",
             "vprofile", "pix_fmt", "bit_depth", "width", "height", "hdr",
-            "fps", "acodecs", "acount", "audios", "subs",
+            "fps", "acodecs", "acount", "audios", "subs", "field_order",
             "probe_ok", "probe_error", "scanned_at")},
     )
 

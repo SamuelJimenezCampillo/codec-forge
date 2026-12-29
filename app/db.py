@@ -183,6 +183,9 @@ MIGRATIONS = [
     # pistas completas de audio/subtítulos de la biblioteca (JSON)
     ("files", "audios", "TEXT"),
     ("files", "subs", "TEXT"),
+    # orden de los campos según ffprobe (progressive, tt, bb, tb, bt; vacío si
+    # no lo dice). NULL = fila anterior a la columna: se mira cuando hace falta
+    ("files", "field_order", "TEXT"),
 ]
 
 

@@ -7,6 +7,15 @@
   del MKV podía coger el fotograma anterior: la calidad salía más baja de lo real
   (en las pruebas, 91,9 % en vez de 99,9 %). Lo ya medido no se recalcula solo:
   vuelve a analizar su calidad, y repite los perfiles afinados con esa medida.
+- **Los vídeos entrelazados se desentrelazan solos** (1080i, DVD, `.mpg`…): si el
+  original está marcado como entrelazado y el perfil no lleva filtro, se añade
+  Decomb con detección solo a esa conversión, y se dice antes de encolar y en el
+  mensaje del trabajo. Si el perfil ya lleva Decomb, Yadif o Bwdif, manda el
+  perfil. Lo ya escaneado se completa solo, sin reescanear la biblioteca.
+- **SSIM de vídeos entrelazados**: se mide también contra el original
+  desentrelazado y vale el mayor. Antes, una conversión bien desentrelazada
+  perdía varios puntos y podía no pasar los umbrales. Hay que **actualizar también
+  los agentes** (`worker.py`) para que lo midan igual.
 
 ## 1.7.0 — 2026-12-28
 

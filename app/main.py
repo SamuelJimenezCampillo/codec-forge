@@ -993,7 +993,15 @@ def test_create(req: TestRequest):
         ids, skipped = jobs.start_test(req.paths, req.preset, req.worker)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    return {"created": len(ids), "ids": ids, "skipped": skipped}
+    # los mismos avisos de imagen que enseña el panel de «Convertir»
+    saltados = {s["path"] for s in skipped}
+    avisos, notas = [], []
+    for p in dict.fromkeys(jobs.library_path(x) for x in req.paths) if ids else ():
+        if p and p not in saltados:
+            avisos += [a for a in jobs.hdr_warnings(p, req.preset) if a not in avisos]
+            notas += [n for n in jobs.video_notes(p, req.preset) if n not in notas]
+    return {"created": len(ids), "ids": ids, "skipped": skipped,
+            "warnings": avisos, "notes": notas}
 
 
 @app.get("/api/tests")
