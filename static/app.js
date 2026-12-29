@@ -3477,12 +3477,16 @@ jobsMoreObs.observe($("#jobsmore"));
 // ¿Se puede renombrar la conversión? Terminada, verificada o no, sin sustituir
 // y con el fichero en disco (lo comprueba el servidor otra vez).
 function canRenameJob(j) {
-  return j.status === "done" && !j.replaced && !!j.out_path && !["bench", "test"].includes(j.kind || "");
+  if (j.replaced || ["bench", "test"].includes(j.kind || "")) return false;
+  return ["queued", "running"].includes(j.status) || (j.status === "done" && !!j.out_path);
 }
 
 function jobOutExt(j) {
   const m = /(\.[^./\\]+)$/.exec(j.out_path || "");
-  return m ? m[1] : "";
+  if (m) return m[1];
+  // aún no ha empezado: la del formato de su perfil
+  const p = (state.presets || []).find((x) => x.full === j.preset_full);
+  return p ? { av_mp4: ".mp4", av_webm: ".webm" }[p.format] || ".mkv" : "";
 }
 
 function jobStem(name) {
@@ -3528,8 +3532,11 @@ function startJobRename(id) {
         const d = await r.json().catch(() => ({}));
         j.out_path = d.out_path;
         j.out_name = d.out_name;
-        toast(L("Renombrado: al sustituir, el fichero final se llamará así",
-                "Renamed: on replace, the final file will be called this"), "ok");
+        toast(j.status === "done"
+          ? L("Renombrado: al sustituir, el fichero final se llamará así",
+              "Renamed: on replace, the final file will be called this")
+          : L("Apuntado: la conversión se llamará así al terminar",
+              "Saved: the conversion will get this name when it finishes"), "ok");
       }
     }
     state.jobRename = null;
@@ -3730,6 +3737,7 @@ function renderJobs() {
         <div class="jobname${canRenameJob(j) ? " renamable" : ""}${nuevo ? " renamed" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc((nuevo ? `${nuevo}\n${L("antes", "was")}: ${j.name}` : j.name) + (canRenameJob(j) ? "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : ""))}">${nuevo
           ? `<span class="jnew">${esc(nuevo)}</span><s class="jold">${esc(j.name)}</s>`
           : esc(j.name)}</div>
+        ${canRenameJob(j) ? `<button class="btn tiny ghost jrenamebtn" type="button" data-renamebtn="${j.id}" aria-label="${esc(L("Renombrar", "Rename"))}" title="${esc(L("Cambiar el nombre del fichero final", "Change the final file name"))}"><span class="ico-edit" aria-hidden="true"></span>${L("Renombrar", "Rename")}</button>` : ""}
         <span class="jbadges">${ahorroHtml}${calidad}${verifChip}</span>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
@@ -3764,6 +3772,8 @@ function renderJobs() {
     if (el) el.scrollTop = top;
   });
 
+  box.querySelectorAll("[data-renamebtn]").forEach((el) =>
+    el.addEventListener("click", () => startJobRename(el.dataset.renamebtn)));
   // doble toque propio: en el móvil el dblclick no siempre llega
   box.querySelectorAll(".jobname[data-rename]").forEach((el) => {
     let ultimo = 0;

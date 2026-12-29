@@ -5622,12 +5622,16 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         # autosustitución: queda pendiente hasta conocer el SSIM (y solo si los
         # checks pasaron; si alguno falla no se sustituye nunca)
         auto_pend = 1 if (ok and final and auto_replace_on()) else 0
-        _update(conn, job["id"], status="done", progress=100.0, finished=fin,
-                out_path=final or out_base, out_size=size, eta=0, paused_sec=pausado,
-                verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
-                auto_replace_pending=auto_pend,
-                message=("completado y verificado" if ok else "completado, revisar") + note,
-                log="\n".join(log_lines[-25:]))
+        with _lock:                      # con rename_output: o antes o después, no a la vez
+            fila = conn.execute("SELECT out_name FROM jobs WHERE id = ?", (job["id"],)).fetchone()
+            job = dict(job, out_name=fila["out_name"] if fila else None)
+            final = _apply_out_name(final, job["out_name"])
+            _update(conn, job["id"], status="done", progress=100.0, finished=fin,
+                    out_path=final or out_base, out_size=size, eta=0, paused_sec=pausado,
+                    verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
+                    auto_replace_pending=auto_pend,
+                    message=("completado y verificado" if ok else "completado, revisar") + note,
+                    log="\n".join(log_lines[-25:]))
         # muestra para las estimaciones (no depende de que el historial se borre)
         try:
             _record_stat(conn, dict(job, out_size=size, finished=fin))
@@ -9756,10 +9760,30 @@ def _clean_out_name(raw, ext):
     return nombre, None
 
 
-def rename_output(job_id, raw_name):
-    """Renombra el fichero convertido de un trabajo terminado y sin sustituir.
+def _apply_out_name(out, nombre):
+    """Pone a la conversión recién hecha el nombre elegido mientras estaba en
+    cola o convirtiéndose. Si no se puede (ya hay otro fichero así), se queda
+    con el que tiene: al sustituir se usará el elegido igualmente."""
+    if not out or not nombre:
+        return out
+    nuevo = os.path.join(os.path.dirname(out), nombre + os.path.splitext(out)[1])
+    if nuevo == out or os.path.exists(nuevo) or not _inside(OUTPUT_ROOT, nuevo):
+        return out
+    try:
+        os.rename(out, nuevo)
+    except OSError as e:
+        print(f"[renombrar] {os.path.basename(out)}: {e.strerror or e}", flush=True)
+        return out
+    return nuevo
 
-    Se renombra en la carpeta de salida y se apunta el nombre: al sustituir, el
+
+def rename_output(job_id, raw_name):
+    """Renombra la conversión de un trabajo sin sustituir.
+
+    En cola o convirtiéndose solo se apunta el nombre: HandBrake está
+    escribiendo el fichero, y se le pone al terminar (_apply_out_name).
+
+    Terminado, se renombra en la carpeta de salida y se apunta el nombre: al sustituir, el
     definitivo de la biblioteca se llama así (y el original se borra o va a
     _Originales como siempre). Poner el nombre del original lo deja como antes.
     Devuelve (trabajo, None) o (None, error).
@@ -9769,16 +9793,17 @@ def rename_output(job_id, raw_name):
         return None, _T("no existe ese trabajo", "no such job")
     if (job.get("kind") or "") in ("bench", "test"):
         return None, _T("las pruebas no se renombran", "tests cannot be renamed")
-    if job.get("status") != "done":
-        return None, _T("solo se renombran conversiones terminadas",
-                        "only finished conversions can be renamed")
+    activo = job.get("status") in ("queued", "running")
+    if not activo and job.get("status") != "done":
+        return None, _T("solo se renombra lo que está en cola, convirtiéndose o terminado",
+                        "only queued, running or finished conversions can be renamed")
     if job.get("replaced"):
         return None, _T("ya está sustituido: renómbralo en la biblioteca",
                         "already replaced: rename it in the library")
     out = job.get("out_path") or ""
-    if not out or not os.path.exists(out):
+    if not activo and (not out or not os.path.exists(out)):
         return None, _T("la conversión ya no está en disco", "the conversion is no longer on disk")
-    ext = os.path.splitext(out)[1]
+    ext = _preset_ext(job.get("preset_full") or "") if activo else os.path.splitext(out)[1]
     nombre, err = _clean_out_name(raw_name, ext)
     if err:
         return None, err
@@ -9788,16 +9813,25 @@ def rename_output(job_id, raw_name):
         return None, str(e)
     stem_orig = os.path.splitext(os.path.basename(job["path"]))[0]
     guardar = None if nombre == stem_orig else nombre
-    nuevo = os.path.join(os.path.dirname(out), nombre + ext)
+    nuevo = os.path.join(os.path.dirname(out) or OUTPUT_ROOT, nombre + ext)
     if not _inside(OUTPUT_ROOT, nuevo):
         return None, _T("ruta de salida fuera de la carpeta de convertidos",
                         "output path outside the output folder")
     # en la biblioteca no se pisa nunca otro fichero: se avisa ya, no al sustituir
-    destino = _replace_dest(dict(job, out_name=guardar), src_rw)
+    destino = _replace_dest(dict(job, out_name=guardar, out_path=nuevo), src_rw)
     if destino != src_rw and os.path.exists(destino) and not (
             os.path.exists(src_rw) and os.path.samefile(destino, src_rw)):
         return None, _T(f"en la biblioteca ya hay un «{os.path.basename(destino)}»",
                         f"the library already has a «{os.path.basename(destino)}»")
+    if activo:
+        with _lock:
+            conn = db.connect()
+            try:
+                hecho = _update_if(conn, job_id, job["status"], out_name=guardar)
+            finally:
+                conn.close()
+        # arrancó o terminó mientras tanto: otra vez, con el estado de ahora
+        return (get_job(job_id), None) if hecho else rename_output(job_id, raw_name)
     with _lock:
         cur = _state.get("replacing")
         if isinstance(cur, dict) and job_id in (cur.get("ids") or []):

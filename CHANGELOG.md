@@ -19,6 +19,10 @@
 - **Extensión en la Cola**: cuando la conversión sale con otra extensión
   («Peli.mpg» → «Peli.mkv»), la tarjeta, el reproductor y el aviso de Telegram
   enseñan el nombre del fichero nuevo; antes seguían con el del original.
+- **Renombrar más a mano**: cada trabajo de la Cola lleva un botón **Renombrar**
+  junto al nombre (el doble toque sigue valiendo) y ya no hay que esperar a que
+  termine: en cola o convirtiéndose se apunta el nombre y se le pone al fichero
+  al acabar.
 
 ## 1.7.0 — 2026-12-28
 

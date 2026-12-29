@@ -733,6 +733,36 @@ class TestSustitucion(Base):
         self.assertIsNone(job["out_name"])
         self.assertTrue(os.path.exists(self.out))
 
+    def test_renombrar_en_cola_o_convirtiendo_se_aplica_al_terminar(self):
+        for estado in ("queued", "running"):
+            out = self.write(os.path.join(OUT, "Peliculas", f"Act-{estado}.mkv"), b"NUEVO")
+            jid = self.add_job(f"Act-{estado}.mpg", status=estado,
+                               out_path=out if estado == "running" else None)
+            job, err = jobs.rename_output(jid, f"Elegido {estado}.mkv")
+            self.assertIsNone(err)
+            self.assertEqual(job["out_name"], f"Elegido {estado}")
+            self.assertTrue(os.path.exists(out))            # HandBrake lo está escribiendo
+            viejo = dict(self.job(jid), out_name=None)      # el que tenía el vigilante al empezar
+            with mock.patch.object(jobs, "verify_output", return_value=[{"ok": True}]), \
+                 mock.patch.object(jobs, "request_ssim"), \
+                 mock.patch.object(jobs, "_notify_done_msg", return_value=None), \
+                 mock.patch.object(jobs.scanner, "scan", lambda **k: None):
+                jobs._close_job(jobs.db.connect(), viejo, 0, out, "", [], False, False, 0)
+            j = self.job(jid)
+            nuevo = os.path.join(OUT, "Peliculas", f"Elegido {estado}.mkv")
+            self.addCleanup(os.remove, nuevo)
+            self.assertEqual((j["status"], j["out_path"]), ("done", nuevo))
+            self.assertTrue(os.path.exists(nuevo))
+            self.assertFalse(os.path.exists(out))
+
+    def test_nombre_elegido_ocupado_no_pisa_al_terminar(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "Libre.mkv"), b"A")
+        otro = self.write(os.path.join(OUT, "Peliculas", "Pillado.mkv"), b"B")
+        self.addCleanup(lambda: [os.remove(p) for p in (out, otro)])
+        self.assertEqual(jobs._apply_out_name(out, "Pillado"), out)
+        with open(otro, "rb") as fh:
+            self.assertEqual(fh.read(), b"B")
+
     def test_renombrar_quita_cualquier_extension_de_video(self):
         nuevo = os.path.join(OUT, "Peliculas", "Nueva.mkv")
         self._limpia(nuevo)
@@ -761,8 +791,8 @@ class TestSustitucion(Base):
         self.assertTrue(os.path.exists(self.out))
         self.assertEqual(self.digest(otro), b"Z")
 
-    def test_renombrar_solo_terminados_sin_sustituir(self):
-        jid = self.add_job("Cola.mkv", status="queued")
+    def test_renombrar_no_vale_con_error_ni_sustituido(self):
+        jid = self.add_job("Cola.mkv", status="error")
         self.assertIsNone(jobs.rename_output(jid, "Nada")[0])
         self.conn.execute("UPDATE jobs SET replaced = 1 WHERE id = ?", (self.jid,))
         self.conn.commit()
