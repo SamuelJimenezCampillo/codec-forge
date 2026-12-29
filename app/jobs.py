@@ -5635,8 +5635,9 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             pass
         # el aviso se guarda con su id: cuando llegue el SSIM se edita y se
         # añade la calidad al mismo mensaje, sin mandar otro
-        mid = _notify_done_msg(job, _done_message(job, size, ok, checks),
-                               {"name": job.get("name"), "ok": bool(ok),
+        aviso = dict(job, out_path=final)
+        mid = _notify_done_msg(job, _done_message(aviso, size, ok, checks),
+                               {"name": _final_name(aviso), "ok": bool(ok),
                                 "src": job.get("size") or 0, "out": size or 0})
         if mid:
             try:
@@ -5870,6 +5871,16 @@ def _notify_done_msg(job, texto, data=None):
     return mid
 
 
+def _final_name(job):
+    """Nombre del fichero convertido: el del original con la extensión de la
+    salida («Peli.mpg» → «Peli.mkv»), o el que se le dio desde la cola."""
+    nombre = job.get("name") or ""
+    ext = os.path.splitext(job.get("out_path") or "")[1]
+    if not ext:
+        return nombre
+    return (job.get("out_name") or os.path.splitext(nombre)[0]) + ext
+
+
 def _done_message(job, size, ok, checks):
     src_size = job.get("size") or 0
     saved = f" ({100 * (1 - size / src_size):.0f}%)" if src_size and size else ""
@@ -5883,7 +5894,7 @@ def _done_message(job, size, ok, checks):
         else:
             head += " " + (_T("· revisar (%d/%d)", "· check (%d/%d)")
                            % (pasan, len(checks)))
-    lines = [head, f"<i>{_tg(job['name'])[:90]}</i>"]
+    lines = [head, f"<i>{_tg(_final_name(job))[:90]}</i>"]
     if size and src_size:
         lines.append(f"{_fmt_bytes(src_size)} → {_fmt_bytes(size)}{saved}")
     elif size:

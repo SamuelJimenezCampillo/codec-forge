@@ -4747,6 +4747,13 @@ class TestRevision150(Base):
             self.assertEqual(jobs._field_order(ruta), "tt")
         self.assertEqual(probe.call_count, 1)              # la segunda ya sale de la base
 
+    def test_el_nombre_final_lleva_la_extension_de_la_salida(self):
+        job = {"name": "Peli.mpg", "out_path": "/output/Peli.mkv"}
+        self.assertEqual(jobs._final_name(job), "Peli.mkv")
+        self.assertIn("Peli.mkv", jobs._done_message(job, 10, True, []))
+        self.assertEqual(jobs._final_name(dict(job, out_name="Otra")), "Otra.mkv")
+        self.assertEqual(jobs._final_name({"name": "Peli.mpg", "out_path": None}), "Peli.mpg")
+
     def test_hdr_info_usa_el_escaneo_si_no_es_dolby_vision(self):
         ruta = os.path.join(jobs.LIBRARY_ROOT, "hdr.mkv")
         conn = jobs.db.connect()

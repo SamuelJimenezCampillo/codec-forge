@@ -2105,7 +2105,7 @@ async function openVideo(job) {
   player.external = false;
   player.compat = false;
   player.vcodec = "";
-  $("#videotitle").textContent = job.out_name ? job.out_name + jobOutExt(job) : (job.name || "");
+  $("#videotitle").textContent = jobNewName(job) || job.name || "";
   $("#videopath").textContent = job.out_path || "";
   $("#videonote").textContent = "";
   $("#videoaudiobox").hidden = true;
@@ -2244,7 +2244,7 @@ function replaceConfirmHtml(job, keep) {
       <div class="cfile new"><small>${L("Queda en la biblioteca", "Stays in the library")}</small><b>${esc(finalLibraryName(job))}</b>
         <span class="dim">${fmtSize(job.out_size)}${ahorro != null ? ` · <b class="${ahorro >= 0 ? "cgood" : "cbad"}">${ahorro >= 0 ? "−" : "+"}${Math.abs(ahorro)} %</b>` : ""}</span></div>
     </div>
-    ${cambiaNombre ? `<div class="cnote">✎ ${L("Con el nombre nuevo que le diste.", "With the new name you gave it.")}</div>` : ""}
+    ${cambiaNombre && job.out_name ? `<div class="cnote">✎ ${L("Con el nombre nuevo que le diste.", "With the new name you gave it.")}</div>` : ""}
     ${keep
       ? `<div class="cnote">${L("El original se mueve a <code>_Originales</code>: se puede deshacer.", "The original is moved to <code>_Originales</code>: it can be undone.")}</div>`
       : `<div class="cwarn">⚠ ${L("El original se <b>borra para siempre</b>. No se puede deshacer.", "The original is <b>deleted forever</b>. It cannot be undone.")}</div>`}`;
@@ -3489,6 +3489,14 @@ function jobStem(name) {
   return String(name || "").replace(/\.[^./\\]+$/, "");
 }
 
+// el fichero que sale: con otro nombre (renombrado) o con otra extensión que
+// el original («Peli.mpg» → «Peli.mkv»). null si se llama igual o aún no hay
+function jobNewName(j) {
+  if (!(j.out_name && j.status === "queued") && (!["running", "done"].includes(j.status) || !jobOutExt(j))) return null;
+  const fin = finalLibraryName(j);
+  return fin === j.name ? null : fin;
+}
+
 // doble toque (o doble clic) en el nombre: un campo para el nombre final
 function startJobRename(id) {
   const j = state.jobs.find((x) => String(x.id) === String(id));
@@ -3715,11 +3723,12 @@ function renderJobs() {
     // el motivo de un error o una cancelación no se esconde
     const msgFuera = (j.status === "error" || j.status === "canceled") ? msg : "";
     const enCurso = j.status === "running" || isReplacing;
+    const nuevo = jobNewName(j);
     return `<div class="job ${j.status}${isReplacing ? " replacing" : ""}">
       <div class="jobtop">
         <label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" class="jpickbox" data-id="${j.id}"${state.jobSel.has(j.id) ? " checked" : ""}></label>
-        <div class="jobname${canRenameJob(j) ? " renamable" : ""}${j.out_name ? " renamed" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc((j.out_name ? `${j.out_name}${jobOutExt(j)}\n${L("antes", "was")}: ${j.name}` : j.name) + (canRenameJob(j) ? "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : ""))}">${j.out_name
-          ? `<span class="jnew">${esc(j.out_name + jobOutExt(j))}</span><s class="jold">${esc(j.name)}</s>`
+        <div class="jobname${canRenameJob(j) ? " renamable" : ""}${nuevo ? " renamed" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc((nuevo ? `${nuevo}\n${L("antes", "was")}: ${j.name}` : j.name) + (canRenameJob(j) ? "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : ""))}">${nuevo
+          ? `<span class="jnew">${esc(nuevo)}</span><s class="jold">${esc(j.name)}</s>`
           : esc(j.name)}</div>
         <span class="jbadges">${ahorroHtml}${calidad}${verifChip}</span>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
