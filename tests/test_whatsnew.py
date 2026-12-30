@@ -149,6 +149,25 @@ class TestNovedades(Base):
         self.assertEqual(r.json()["seen"], [])
         self.assertEqual(self.client.get("/api/whats-new").json()["seen"], [])
 
+    def test_meta_vacia_o_corrupta_se_trata_como_primera_vez(self):
+        self.con_fecha("1.9.0")
+        conn = db.connect()
+        try:
+            for valor in ("[]", "null", "{roto", '"texto"'):
+                db.set_meta(conn, whatsnew.META_KEY, valor)
+                conn.commit()
+                versiones = [r["version"] for r in whatsnew.unseen()]
+                self.assertEqual(versiones, ["1.9.0"], valor)
+        finally:
+            conn.close()
+        r = self.client.post("/api/whats-new/seen", json={})
+        self.assertEqual(r.status_code, 200)
+        conn = db.connect()
+        try:
+            self.assertIn(db.get_meta(conn, whatsnew.META_KEY), ("[]", '"texto"', "{roto", "null"))
+        finally:
+            conn.close()
+
     def test_changelog_con_utf8_invalido_no_rompe(self):
         with open(self.ruta, "wb") as fh:
             fh.write(b"# Cambios\n\n## 1.9.0 \xff\xfe\n- **Algo**: x\n")

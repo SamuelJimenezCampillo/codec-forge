@@ -278,6 +278,12 @@
   filtros, índice lateral y buscador en Ajustes, animación al cambiar de
   pestaña y ajustes generales de texto y contraste.
 
+## Agente 1.5.6 — 2026-12-30
+
+- **SSIM**: en originales `.mpg` y `.ts` (su reloj no empieza en cero) y en
+  vídeos entrelazados se mide como en la web: usa el tiempo de inicio del stream
+  y compara también contra el original desentrelazado.
+
 ## Agente 1.5.5 — 2026-12-16
 
 - **Mensajes**: el SSIM se escribe en porcentaje (98,32 %) igual que en la web,

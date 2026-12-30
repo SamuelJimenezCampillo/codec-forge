@@ -115,11 +115,11 @@ def unseen():
         raw = db.get_meta(conn, META_KEY)
     finally:
         conn.close()
-    if raw is None:
-        # primera vez con este sistema: solo las novedades de la versión actual
+    seen = _parse_seen(raw)
+    if not seen:
+        # primera vez con este sistema (o sin historial válido): solo la versión actual
         out = [r for r in rels if r["version"] == version.__version__]
     else:
-        seen = _parse_seen(raw)
         max_seen = max((_key(v) for v in seen), default=None)
         out = []
         for r in rels:
@@ -157,8 +157,9 @@ def mark_seen(versions):
             union = sorted(set(seen) | set(limpias), key=_key)
             if len(union) > _MAX_SEEN:
                 union = union[-_MAX_SEEN:]
-            db.set_meta(conn, META_KEY, json.dumps(union))
-            conn.commit()
+            if limpias:
+                db.set_meta(conn, META_KEY, json.dumps(union))
+                conn.commit()
         finally:
             conn.close()
     return union

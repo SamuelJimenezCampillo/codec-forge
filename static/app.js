@@ -7324,15 +7324,15 @@ function newsMarkSeen() {
   if (!vers.length) return;
   fetch("/api/whats-new/seen", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ versions: vers }),
+    body: JSON.stringify({ versions: vers }), keepalive: true,
   }).catch(() => {});
 }
 
-function closeNews() {
+function closeNews(mark) {
   const modal = $("#newsmodal");
   if (modal.hidden) return;
   modal.hidden = true;
-  newsMarkSeen();
+  if (mark) newsMarkSeen(); else NEWS.mark = [];
 }
 
 async function checkWhatsNew() {
@@ -7352,20 +7352,20 @@ async function showAllNews() {
   } catch (e) { toast(L("No se pudieron cargar las novedades.", "Could not load the release notes."), "bad"); }
 }
 
-$("#newsclose").onclick = closeNews;
+$("#newsclose").onclick = () => closeNews(false);
 $("#newsnext").onclick = () => {
   if (NEWS.i < NEWS.list.length - 1) { NEWS.i += 1; newsRender(); }
-  else closeNews();
+  else closeNews(true);
 };
 $("#newsprev").onclick = () => { if (NEWS.i > 0) { NEWS.i -= 1; newsRender(); } };
 $("#newsvers").onclick = (ev) => {
   const b = ev.target.closest("[data-k]");
   if (b) { NEWS.i = Number(b.dataset.k); newsRender(); }
 };
-$("#newsmodal").onclick = (ev) => { if (ev.target === ev.currentTarget) closeNews(); };
+$("#newsmodal").onclick = (ev) => { if (ev.target === ev.currentTarget) closeNews(false); };
 $("#appversion").onclick = showAllNews;
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape" && !$("#newsmodal").hidden) closeNews();
+  if (ev.key === "Escape" && !$("#newsmodal").hidden) closeNews(false);
 });
 
 (async function init() {
