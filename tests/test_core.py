@@ -49,6 +49,7 @@ class TestSettings(Base):
     def test_defaults_y_validacion(self):
         self.assertFalse(settings.get("auth_enabled"))
         self.assertEqual(settings.get("retention_days"), 0)
+        self.assertEqual(settings.DEFAULTS["originals_keep_days"], 0)   # las copias no caducan solas
         settings.update({"retention_days": "9999"})       # se convierte a int
         self.assertEqual(settings.get("retention_days"), 9999)
         settings.update({"retention_days": -5})

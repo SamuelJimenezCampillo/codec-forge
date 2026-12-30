@@ -19,6 +19,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         settings.update({"auth_enabled": False, "auth_user": "", "auth_pass": "",
                          "auth_secret": "", "retention_days": 0,
+                         "originals_keep_days": 0,
                          "keep_originals": False, "lang": "es",
                          # coste eléctrico: sin configurar, cada prueba decide
                          "price_kwh": 0, "worker_watts": "", "worker_slots": "",
