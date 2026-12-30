@@ -33,6 +33,9 @@
   junto al nombre (el doble toque sigue valiendo) y ya no hay que esperar a que
   termine: en cola o convirtiéndose se apunta el nombre y se le pone al fichero
   al acabar.
+- **Botones que faltaban en el móvil**: al seleccionar trabajos en la Cola o en
+  Prueba, las acciones que no cabían quedaban fuera de la pantalla; ahora se ven
+  todas en dos columnas. El menú «⋯» de cada tarjeta ya no se sale por la izquierda.
 - **Varias pruebas seguidas**: se puede lanzar otra prueba de conversión mientras
   la anterior prepara sus fragmentos. El botón ya no se bloquea y lo que se marque
   entretanto no se pierde; los fragmentos se cortan de uno en uno.
