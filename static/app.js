@@ -7245,7 +7245,12 @@ function newsInline(s) {
     .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
 }
 
-function newsItems(md) {
+function newsSummary(md) {
+  // sin resumen escrito: solo el título en negrita de cada viñeta
+  return newsItems(md, true);
+}
+
+function newsItems(md, soloTitulos) {
   const items = [];
   for (const raw of String(md || "").split(/\r?\n/)) {
     const line = raw.replace(/\s+$/, "");
@@ -7262,6 +7267,12 @@ function newsItems(md) {
       items.push({ text: line.trim(), subs: [] });
     }
   }
+  if (soloTitulos) {
+    return items.map((it) => {
+      const m = /^\*\*([^*]+)\*\*/.exec(it.text);
+      return `<li>${m ? `<b>${esc(m[1])}</b>` : newsInline(it.text)}</li>`;
+    }).join("");
+  }
   return items.map((it) => `<li>${newsInline(it.text)}` + (it.subs.length
     ? `<ul>${it.subs.map((s) => `<li>${newsInline(s)}</li>`).join("")}</ul>` : "") + "</li>").join("");
 }
@@ -7276,8 +7287,9 @@ function newsRender() {
     `role="tab" aria-selected="${k === NEWS.i}">v${esc(x.version)}</button>`).join("");
   // con una sola versión no hay pestañas: la cabecera lleva la etiqueta
   const etiqueta = varias ? "" : `<span class="newsver on">v${esc(r.version)}</span>`;
+  const resumen = r.summary ? newsItems(r.summary) : newsSummary(r.body);
   $("#newsbody").innerHTML = `<div class="newsh">${etiqueta}` +
-    `<span class="dim small">${esc(newsDate(r.date))}</span></div><ul class="newslist">${newsItems(r.body)}</ul>`;
+    `<span class="dim small">${esc(newsDate(r.date))}</span></div><ul class="newslist">${resumen}</ul>`;
   $("#newsstep").textContent = L(`${NEWS.i + 1} de ${NEWS.list.length}`,
     `${NEWS.i + 1} of ${NEWS.list.length}`);
   $("#newsprev").hidden = NEWS.i === 0;

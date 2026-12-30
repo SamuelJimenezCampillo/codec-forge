@@ -49,17 +49,25 @@ def releases():
     for line in _read_changelog().splitlines():
         m = _HEAD.match(line)
         if m:
-            cur = {"version": m.group(1), "date": (m.group(2) or "").strip(), "body": []}
+            cur = {"version": m.group(1), "date": (m.group(2) or "").strip(),
+                   "summary": [], "body": []}
             out.append(cur)
         elif line.startswith("## "):
             cur = None
         elif cur is not None:
-            cur["body"].append(line)
+            # la cita (>) al principio es el resumen del cartel; el resto, el detalle
+            q = re.match(r"^>\s?(.*)$", line)
+            if q and not cur["body"]:
+                cur["summary"].append(q.group(1))
+            else:
+                cur["body"].append(line)
     rel = []
     for r in out:
         body = "\n".join(r["body"]).strip()
-        if body:
-            rel.append({"version": r["version"], "date": r["date"], "body": body})
+        summary = "\n".join(r["summary"]).strip()
+        if body or summary:
+            rel.append({"version": r["version"], "date": r["date"],
+                        "summary": summary, "body": body})
     rel.sort(key=lambda r: _key(r["version"]), reverse=True)
     return rel
 

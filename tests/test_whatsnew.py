@@ -15,6 +15,9 @@ CHANGELOG = """# Cambios
 - **No debe salir**: todavía no está publicado.
 
 ## 1.9.0 — 2026-12-30
+> - **Resumen**: lo importante en una línea.
+> - **Otra**: segunda línea del resumen.
+
 - **Novedad nueva**: algo importante que
   sigue en la línea de abajo.
   - detalle secundario
@@ -58,6 +61,8 @@ class TestNovedades(Base):
         rels = whatsnew.releases()
         self.assertEqual([r["version"] for r in rels], ["1.9.0", "1.8.2", "1.8.1", "1.8.0"])
         self.assertEqual(rels[0]["date"], "2026-12-30")
+        self.assertEqual(rels[0]["summary"], "- **Resumen**: lo importante en una línea.\n- **Otra**: segunda línea del resumen.")
+        self.assertNotIn("Resumen", rels[0]["body"])
         self.assertIn("sigue en la línea de abajo", rels[0]["body"])
         self.assertIn("- detalle secundario", rels[0]["body"])
         self.assertNotIn("No debe salir", "".join(r["body"] for r in rels))

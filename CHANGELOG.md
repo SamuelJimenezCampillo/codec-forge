@@ -1,6 +1,16 @@
 # Cambios
 
+<!-- En cada versión, la cita (>) de debajo del título es el resumen que sale
+     en el cartel al actualizar; las viñetas de después son el detalle completo
+     que se ve en este fichero. -->
+
 ## 1.7.1 — 2026-12-30
+
+> - **Copias de `_Originales`**: ahora pueden caducar por días, pero por defecto no (`0`).
+> - **SSIM**: arreglado en `.mpg`, `.ts` y vídeos entrelazados; actualiza también los agentes.
+> - **Entrelazados**: se desentrelazan solos si el perfil no trae filtro.
+> - **Cola**: filtros Sin sustituir / Sustituidos, extensión real, botón Renombrar y pruebas seguidas.
+> - **Novedades al actualizar**: este cartel con el resumen de cada versión.
 
 - **Novedades al actualizar**: al actualizar, un cartel enseña lo nuevo de
   cada versión y lo ya visto no vuelve a salir.
@@ -39,6 +49,10 @@
   entretanto no se pierde; los fragmentos se cortan de uno en uno.
 
 ## 1.7.0 — 2026-12-28
+
+> - **Sustituir sin `_Originales` montada**: ya no se sustituye y se explica qué montar.
+> - **Permisos al sustituir y renombrar**: hereda los del original; arreglado el `000` con ACL.
+> - **Ajustes, Telegram y pruebas**: arreglos menores.
 
 - **Sustituir sin `_Originales` montada**: si «Guardar copia del original» está
   activado y `/library/_Originales` no está en ningún volumen (pasa al montar
