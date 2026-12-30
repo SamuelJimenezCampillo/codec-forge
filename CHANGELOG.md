@@ -4,6 +4,47 @@
      en el cartel al actualizar; las viñetas de después son el detalle completo
      que se ve en este fichero. -->
 
+## Sin publicar
+
+> - **Vídeos en Safari**: ya no se quedan en negro, y se ve cómo va la copia o por qué falla.
+> - **Pruebas sin esperar**: de serie pausan la conversión en marcha; si ya tenías ajustes guardados, actívalo con «Ajustes de pruebas».
+> - **Cancelar pruebas**: también las que aún se están preparando.
+> - **Pausar cola**: para también las pruebas y se avisa en su pestaña.
+> - **Móvil**: se ven todos los botones al seleccionar trabajos.
+
+- **Vídeos en negro en Safari** (Cola y Prueba): el servidor solo guardaba 3 copias
+  MP4 y la pestaña Prueba las pedía todas a la vez, así que se borraban unas a otras
+  antes de verlas. Ahora se guardan hasta 2 GB, cada una se prepara al pulsar
+  **▶ Ver vídeo** y no se borra la que se está viendo. Encima del vídeo se dice
+  siempre qué pasa: el porcentaje y lo que queda mientras se prepara, si está
+  cargando, o por qué ha fallado, con **Reintentar**. Mientras se prepara, la
+  conversión de este servidor se congela y sigue sola al acabar.
+- **Cancelar pruebas antes de que empiecen**: al pedir muchas, las que aún se están
+  preparando no se podían marcar ni cancelar, y al recargar ni se veían. Ahora salen
+  en la lista desde el principio, «Seleccionar todo» las incluye y siguen marcadas
+  cuando pasan a la cola.
+- **Las pruebas van siempre antes que la cola**, también si has subido un trabajo al
+  principio, y se hacen aunque hayas pausado a mano la conversión en marcha (que
+  sigue en pausa al terminar). **Pausar cola** las para también: las que están en
+  cola dicen que esperan por eso, y la pestaña Prueba enseña el aviso de la pausa.
+- **«tarea 1/1» fuera del progreso**: la tarea de HandBrake solo se enseña cuando
+  hay más de una (conversiones en dos pasadas).
+- **Las pruebas no esperan a la conversión en marcha**: de serie, la pausan, se
+  hacen y la reanudan, y no empieza otra mientras tanto. Se cambia en Ajustes →
+  Conversión.
+  - ⚠️ **Al actualizar** se respetan los ajustes guardados: si alguna vez guardaste
+    Ajustes, marca «Poder ejecutar pruebas mientras codificas» y «Pausar la
+    conversión actual mientras se ejecuta una prueba».
+  - La pestaña Prueba lleva un botón **Ajustes de pruebas** que abre esas dos
+    casillas, y si una prueba está esperando por tenerlas desmarcadas, lo dice.
+- **«Se reanuda sola» en una pausa a mano**: el aviso de la Cola lo decía aunque la
+  pausa la hubieras puesto tú. Ahora solo sale si se va a reanudar sola (Jellyfin,
+  Emby, Plex o una prueba). `/status` del bot también dice que la cola está en
+  pausa a mano.
+- **Botones que faltaban en el móvil**: al seleccionar trabajos en la Cola o en
+  Prueba, las acciones que no cabían quedaban fuera de la pantalla; ahora se ven
+  todas en dos columnas. El menú «⋯» de cada tarjeta ya no se sale por la izquierda.
+
 ## 1.7.1 — 2026-12-30
 
 > - **Copias de `_Originales`**: ahora pueden caducar por días, pero por defecto no (`0`).

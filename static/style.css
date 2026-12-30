@@ -644,6 +644,11 @@ input.invalid{border-color:var(--h264) !important;box-shadow:0 0 0 1px var(--h26
 .tests{padding:8px 18px 80px;display:flex;flex-direction:column;gap:10px;max-width:1100px}
 .testcard .checks{margin-top:8px}
 .testvideo{display:block;width:100%;max-height:460px;margin-top:10px;background:#000;border-radius:8px}
+/* qué pasa mientras no hay imagen: tapa el vídeo (si no, solo se ve negro) */
+.vbox{position:relative;margin-top:10px}
+.vbox>video{margin-top:0}
+.vmsg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;text-align:center;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
+.vmsg .bar{width:min(320px,100%)}
 /* «Probar conversión» en amarillo, junto a Convertir */
 #testconv{background:var(--h264);border-color:var(--h264);color:var(--on-accent);font-weight:600}
 #testconv:hover{filter:brightness(.94)}
@@ -941,6 +946,10 @@ input[type=search]:focus{box-shadow:var(--ring)}
 .setrow{border-top-color:color-mix(in srgb,var(--line) 60%,transparent);padding:9px 0}
 .pausebar{background:color-mix(in srgb,var(--h264) 12%,transparent);border:1px solid color-mix(in srgb,var(--h264) 35%,transparent);
   color:color-mix(in srgb,var(--h264) 85%,var(--txt))}
+#testhold{margin:8px 18px 0;max-width:1064px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px}      /* 1100px menos los márgenes, como las tarjetas */
+/* la fila a la que lleva un acceso directo desde otra pestaña */
+.setrow.destacada{border-radius:8px;animation:destacada 3s ease-out}
+@keyframes destacada{0%,50%{background:color-mix(in srgb,var(--accent) 22%,transparent)}100%{background:transparent}}
 .netbar{background:color-mix(in srgb,var(--other) 16%,var(--panel));color:color-mix(in srgb,var(--other) 80%,var(--txt));
   border-bottom-color:color-mix(in srgb,var(--other) 40%,transparent)}
 
@@ -1072,6 +1081,17 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
   .jobtop .btn.jrenamebtn{font-size:0;gap:0;margin-right:0;padding:6px 8px}
   .jrenamebtn .ico-edit{width:14px;height:14px}
   .jbadges{order:3;width:100%}
+  /* barra de selección: todos los botones a la vista, en dos columnas. En una
+     sola fila que se desliza, los de la derecha parecían no existir */
+  .jobselbar{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:10px;max-height:45vh;overflow:hidden auto}
+  .jobselbar>*{min-width:0;white-space:normal}
+  .jobselbar>span,.jobselbar .bulkmove{grid-column:1/-1}
+  .jobselbar .bulkmove{display:flex}
+  .jobselbar .bulkmove>*{flex:1 1 0;min-width:0}
+  /* «⋯» puede caer a la izquierda: su menú se ancla a la fila, no al botón, o
+     se salía de la pantalla */
+  .jobactions{position:relative}
+  .jobactions .jmore{position:static;margin-left:auto}
   .top{padding:10px 16px;gap:8px 12px}
   /* marca y «Rescanear» arriba; pestañas en su carril; búsqueda a lo ancho */
   .top .brand{order:1}
@@ -1085,6 +1105,7 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
   .filterrow input[type=search]{margin:8px 16px 4px;flex:1 1 100%}
   .chipfilter.chiprec{margin-left:0}
   .jobs,.tests{padding-left:16px;padding-right:16px}
+  #testhold{margin-left:16px;margin-right:16px}
   .homegrid,.homesection{padding-left:16px;padding-right:16px}
   .empty{padding:28px 16px}
   /* Pendientes: la tabla de carpetas se desliza en su caja */
@@ -1194,6 +1215,8 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 /* Prueba: «Borrar todas las pruebas» a la derecha del título, como «Pausar cola» */
 #view-tests .queuehead{flex-wrap:nowrap;align-items:flex-start}
 #view-tests .queuehead > div{flex:1 1 auto;min-width:0}
+#view-tests .queuehead > .testhead{flex:none;display:flex;flex-wrap:wrap;gap:8px}
+.testhead .btn{margin-top:2px;padding:7px 14px;font-size:12.5px;font-weight:600}
 #testsclear{flex:none;margin-top:2px;padding:7px 14px;font-size:12.5px;font-weight:600;
   color:color-mix(in srgb,var(--other) 85%,var(--txt));background:color-mix(in srgb,var(--other) 12%,transparent);
   border:1px solid color-mix(in srgb,var(--other) 40%,transparent)}

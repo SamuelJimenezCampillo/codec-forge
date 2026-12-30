@@ -156,6 +156,8 @@ class TestStatus(Base):
 
     def test_pausa_manual_y_por_jellyfin(self):
         self.assertIn("a mano", bot.status_text([], {"pause_manual": True}))
+        self.assertIn("a mano", bot.status_text([], {"hold": {"mode": "drain"},
+                                                     "jellyfin_transcoding": True}))
         self.assertIn("Jellyfin", bot.status_text([], {"jellyfin_transcoding": True}))
 
     def test_lista_larga_se_corta(self):

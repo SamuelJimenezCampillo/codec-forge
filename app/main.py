@@ -455,7 +455,7 @@ def worker_heartbeat(req: WorkerReq):
     jobs.touch_worker(req.worker, req.host, req.version, req.job_id, reports_jobs=v >= 2,
                       encoders=req.encoders, job_ids=req.job_ids if v >= 4 else None)
     return {"ok": True, "local": jobs.LOCAL_WORKER, "slots": jobs.worker_slots(req.worker),
-            "test_slot": jobs.tests_while_encoding()}
+            "test_slot": jobs.test_slot(req.worker)}
 
 
 @app.post("/api/worker/claim")
@@ -465,7 +465,7 @@ def worker_claim(req: WorkerReq):
     # `test_slot`: puede pedir una prueba extra estando lleno (agentes 7+)
     return {"job": jobs.claim(req.worker, extra=req.extra),
             "slots": jobs.worker_slots(req.worker),
-            "test_slot": jobs.tests_while_encoding()}
+            "test_slot": jobs.test_slot(req.worker)}
 
 
 @app.post("/api/worker/{job_id}/progress")
@@ -959,6 +959,7 @@ class TestRequest(BaseModel):
     paths: list[str]
     preset: str
     worker: str = jobs.LOCAL_WORKER
+    launch: str = ""          # marca de la tanda: la web reconoce con ella las que se preparan
 
 
 class TuneRequest(BaseModel):
@@ -1007,7 +1008,8 @@ def test_create(req: TestRequest):
     if not req.paths:
         raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
     try:
-        ids, skipped = jobs.start_test(req.paths, req.preset, req.worker)
+        ids, skipped = jobs.start_test(req.paths, req.preset, req.worker,
+                                       launch=req.launch[:40] or "api")
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     # los mismos avisos de imagen que enseña el panel de «Convertir»
@@ -1030,6 +1032,7 @@ def test_list(limit: int = 50, filter: str = "", q: str = ""):
     ids = [t["id"] for t in todas
            if filter not in jobs.TEST_GROUPS or t["group"] == filter]
     return {"tests": jobs.list_tests(limit, ids), "all": todas, "total": len(ids),
+            "blocked": jobs.tests_blocked(),
             **jobs.tests_counts(None if q.strip() else todas)}
 
 
@@ -1126,6 +1129,7 @@ def test_compat_file(test_id: int):
     if not dst or not os.path.exists(dst):
         raise HTTPException(404, jobs._T("la copia para este navegador aún no está",
                                         "the copy for this browser is not ready yet"))
+    jobs.compat_touch(dst)
     return FileResponse(dst, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
 
@@ -1182,6 +1186,7 @@ def job_compat_file(job_id: int):
     if not dst or not os.path.exists(dst):
         raise HTTPException(404, jobs._T("la copia para este navegador aún no está",
                                         "the copy for this browser is not ready yet"))
+    jobs.compat_touch(dst)
     return FileResponse(dst, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
 

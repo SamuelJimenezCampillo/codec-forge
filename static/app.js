@@ -112,6 +112,7 @@ const I18N = {
     "lib.test.title": "Convierte tres fragmentos de 20 s de distintas partes del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
     "tests.title": "Prueba de conversión",
     "tests.clear": "Borrar todas las pruebas",
+    "tests.settings": "Ajustes de pruebas",
     "tests.selectall.title": "Marcar o desmarcar todas las pruebas de la lista",
     "tests.subtitle": "Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
     "tests.empty": "No hay pruebas.",
@@ -176,6 +177,7 @@ const I18N = {
     "lib.test.title": "Converts three 20 s clips from different parts of the video and checks them like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
     "tests.title": "Conversion test",
     "tests.clear": "Delete all tests",
+    "tests.settings": "Test settings",
     "tests.selectall.title": "Check or uncheck every test in the list",
     "tests.subtitle": "Converts three 20 s clips from different parts of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
     "tests.empty": "No tests yet.",
@@ -1949,7 +1951,7 @@ $("#convert").addEventListener("click", async () => {
 // Si se elige otra, el vídeo va mudo y el audio llega aparte, pasado al vuelo
 // a AAC estéreo por el servidor desde el segundo en que está la imagen; al
 // avanzar o si se desfasa, se vuelve a pedir desde ahí.
-const player = { job: null, tracks: [], n: 0, external: false, offset: 0, restarting: false };
+const player = { job: null, turno: null, tracks: [], n: 0, external: false, offset: 0, restarting: false };
 
 function playerTrackLabel(t) {
   const codec = String(t.codec || "?").toUpperCase().replace("EAC3", "E-AC3");
@@ -2000,52 +2002,135 @@ function av1NoTxt() {
            "This browser cannot play AV1 (Safari only does on Macs with M3 or later and iPhone 15 Pro or later). Open it in Chrome or Firefox.");
 }
 
-// Copia MP4 para los navegadores que no abren MKV (Safari), igual para los
-// trabajos y para las pruebas: se pide, se espera con porcentaje y se deja `v`
-// apuntando a la copia. `base` es la URL del recurso («/api/jobs/12»,
-// «/api/tests/7»), `nota` donde se cuenta el progreso, `vivo()` dice si aún
-// tiene sentido seguir y `vcodec` es el del vídeo si ya se sabe. Devuelve el
-// estado final (con su `vcodec`) o null si no se llegó a poner.
-async function compatPoner(v, base, nota, vivo, vcodec) {
-  const av1Mal = (st) => (vcodec || st.vcodec) === "av1"
-    && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"');
-  let st;
+// Aviso encima del vídeo: qué está pasando mientras no hay imagen. Sin él solo
+// se ve un rectángulo negro. `tipo` es "cargando" (se quita al llegar la
+// imagen), "preparando", "listo" o "error"; `boton` y `alPulsar`, si hay algo
+// que pueda hacer el usuario. vMsg(v) lo quita.
+function vMsg(v, tipo, { txt = "", sub = "", pct = null, boton = "", alPulsar = null } = {}) {
+  const el = v.parentElement && v.parentElement.querySelector(".vmsg");
+  if (!el) return;
+  el.hidden = !tipo;
+  el.dataset.tipo = tipo || "";
+  if (!tipo) { el.innerHTML = ""; return; }
+  el.innerHTML = (boton ? `<button class="btn" type="button">${esc(boton)}</button>` : "")
+    + (txt ? `<div class="vmsgtxt">${esc(txt)}</div>` : "")
+    + (pct != null ? `<div class="bar"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>` : "")
+    + (sub ? `<div class="dim small">${esc(sub)}</div>` : "");
+  if (boton && alPulsar) el.querySelector("button").addEventListener("click", alPulsar);
+}
+
+const vCargando = (v) => vMsg(v, "cargando", { txt: L("Cargando el vídeo…", "Loading the video…") });
+
+// Reproduce y, si el navegador no deja arrancar solo (Safari, con sonido y
+// tras una espera), ofrece el botón en vez de quedarse en negro.
+function vPlay(v) {
+  v.play().catch((e) => {
+    if (e && e.name === "NotAllowedError") {
+      vMsg(v, "listo", { boton: L("▶ Reproducir", "▶ Play"), txt: L("El vídeo está listo.", "The video is ready."),
+                         alPulsar: () => { vCargando(v); vPlay(v); } });
+    }
+  });
+}
+
+function vError(v, porque, otraVez) {
+  vMsg(v, "error", { txt: porque, boton: L("Reintentar", "Retry"), alPulsar: otraVez });
+}
+
+function vErrorTxt(v) {
+  const e = v.error || {};
+  const detalle = `${L("error", "error")} ${e.code || "?"}${e.message ? `: ${e.message}` : ""}`;
+  return e.code === 2
+    ? L(`Se cortó la conexión con el servidor al cargar el vídeo (${detalle}).`, `The connection to the server dropped while loading the video (${detalle}).`)
+    : L(`Este navegador no ha podido abrir el vídeo (${detalle}).`, `This browser could not open the video (${detalle}).`);
+}
+
+for (const ev of ["loadeddata", "playing"]) {      // no suben por el DOM: en captura
+  document.addEventListener(ev, (e) => {
+    const el = e.target instanceof HTMLVideoElement && e.target.parentElement
+      && e.target.parentElement.querySelector(".vmsg");
+    if (el && !el.hidden && (ev === "playing" || el.dataset.tipo === "cargando")) vMsg(e.target);
+  }, true);
+}
+
+async function compatPide(base, method) {
   try {
-    st = await (await fetch(`${base}/compat`)).json();
-    if (av1Mal(st)) { nota.textContent = av1NoTxt(); return null; }
-    st = await (await fetch(`${base}/compat`, { method: "POST" })).json();
-  } catch (e) { st = { state: "error", error: String(e) }; }
-  while (vivo() && st.state === "running") {
-    nota.textContent = L(`Preparando el vídeo para este navegador… ${fmtNum(Number(st.pct || 0).toFixed(0))} % (solo la primera vez)`,
-                         `Preparing the video for this browser… ${Number(st.pct || 0).toFixed(0)}% (first time only)`);
-    await new Promise((ok) => setTimeout(ok, 1000));
-    try { st = await (await fetch(`${base}/compat`)).json(); } catch (e) { /* se reintenta */ }
+    const r = await fetch(`${base}/compat`, { method });
+    const d = await r.json().catch(() => ({}));
+    return r.ok ? d : { state: "error", error: d.detail || `HTTP ${r.status}` };
+  } catch (e) { return { state: "red", error: String((e && e.message) || e) }; }
+}
+
+// Copia MP4 para los navegadores que no abren MKV (Safari), igual para los
+// trabajos y para las pruebas: se pide, se espera contando cómo va encima del
+// vídeo y se reproduce. `base` es la URL del recurso («/api/jobs/12»,
+// «/api/tests/7»), `nota` el texto de debajo, `vivo()` dice si aún tiene
+// sentido seguir y `vcodec` es el del vídeo si ya se sabe. Devuelve si se puso.
+async function compatPoner(v, base, nota, vivo, vcodec) {
+  const otraVez = () => compatPoner(v, base, nota, vivo, vcodec);
+  const preparando = (pct, sub) => vMsg(v, "preparando", {
+    txt: L(`Preparando el vídeo para este navegador… ${fmtNum(Math.floor(pct))} %`, `Preparing the video for this browser… ${Math.floor(pct)}%`),
+    pct, sub: sub || L("Solo la primera vez que lo abres.", "Only the first time you open it.") });
+  nota.textContent = "";
+  preparando(0);
+  let st = await compatPide(base, "GET");
+  if (!vivo()) return false;
+  const av1 = (vcodec || st.vcodec) === "av1";
+  if (av1 && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"')) {
+    vMsg(v, "error", { txt: av1NoTxt() });
+    return false;
   }
-  if (!vivo()) return null;
+  let t0 = 0, p0 = 0, pedidas = 0, fallos = 0;
+  while (vivo() && st.state !== "done" && (st.state !== "error" || !pedidas)) {
+    if (st.state === "none" || !pedidas) {     // sin pedir, falló otra vez o se perdió (se reinició el servidor)
+      pedidas += 1;
+      if (pedidas > 3) break;
+      st = await compatPide(base, "POST");
+      if (st.state !== "red") continue;
+    }
+    if (st.state === "red") {
+      fallos += 1;
+      if (fallos > 5) break;
+    } else {
+      fallos = 0;
+      const pct = Number(st.pct) || 0;
+      if (!t0 && pct > 0) { t0 = Date.now(); p0 = pct; }
+      const falta = pct - p0 >= 2 ? (Date.now() - t0) / 1000 * (100 - pct) / (pct - p0) : 0;
+      preparando(pct, falta >= 5
+        ? L(`Quedan unos ${fmtDur(falta)}. Solo la primera vez que lo abres.`, `About ${fmtDur(falta)} left. Only the first time you open it.`) : "");
+    }
+    await new Promise((ok) => setTimeout(ok, 1000));
+    st = await compatPide(base, "GET");
+  }
+  if (!vivo()) return false;
   if (st.state !== "done") {
-    nota.textContent = L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
-                         `Could not prepare the video for this browser: ${st.error || "?"}`);
-    return null;
+    vError(v, L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
+                `Could not prepare the video for this browser: ${st.error || "?"}`), otraVez);
+    return false;
   }
   nota.textContent = L("Copia en MP4 para este navegador: la imagen es idéntica a la del fichero, y el audio va en AAC estéreo solo para la vista previa.",
                        "MP4 copy for this browser: the picture is identical to the file's, and the audio is stereo AAC just for the preview.");
+  v.onerror = () => {
+    if (!vivo() || !v.getAttribute("src")) return;
+    nota.textContent = "";
+    vError(v, av1 ? av1NoTxt() : vErrorTxt(v), otraVez);
+  };
+  vCargando(v);
   v.src = `${base}/compat.mp4`;
-  return st;
+  vPlay(v);
+  return true;
 }
 
-async function playerCompat() {
+function playerCompat() {
   const v = $("#jobvideo");
   const job = player.job;
+  const turno = player.turno;
   if (!job || player.compat) return;
   player.compat = true;
   player.external = false;
   playerStopAudio();
   v.muted = false;
-  const st = await compatPoner(v, `/api/jobs/${job.id}`, $("#videonote"),
-                               () => player.job === job, player.vcodec);
-  if (!st) return;
-  v.addEventListener("loadedmetadata", playerCompatTrack, { once: true });
-  v.play().catch(() => {});
+  v.addEventListener("loadedmetadata", () => { if (player.compat) playerCompatTrack(); }, { once: true });
+  compatPoner(v, `/api/jobs/${job.id}`, $("#videonote"), () => player.turno === turno, player.vcodec);
 }
 
 function playerSetTrack(n) {
@@ -2064,43 +2149,49 @@ function playerSetTrack(n) {
   else playerStopAudio();
 }
 
-// Safari no abre MKV y a veces ni da error (se queda en negro): como en «Ver
-// vídeo», ni se intenta y se va directo a la copia MP4.
-function testVideoSrc(t) {
-  const mkv = /\.mkv$/i.test(t.out_path || "");
-  return esSafari && mkv
-    ? `data-testvideo="${t.id}" data-needcompat="1"`
-    : `data-testvideo="${t.id}" src="/api/tests/${t.id}/video"`;
+// Vídeo de una prueba. Safari no abre MKV y a veces ni da error (se queda en
+// negro): ni se intenta, se enseña un botón que prepara la copia MP4 al
+// pulsarlo. No se preparan solas: con muchas pruebas en la lista se pedían
+// todas a la vez.
+function testVideoHtml(t) {
+  const copia = esSafari && /\.mkv$/i.test(t.out_path || "");
+  return `<div class="vbox"><video class="testvideo" controls playsinline preload="metadata" data-testvideo="${t.id}"${copia ? "" : ` src="/api/tests/${t.id}/video"`}></video>
+    <div class="vmsg" data-tipo="listo"${copia ? "" : " hidden"}>${copia ? testVideoBoton(t.id) : ""}</div></div>
+    <div class="dim small" data-testvideonote="${t.id}"></div>`;
 }
 
-// Vídeo de una prueba que el navegador no abre (Safari con MKV): se pide la
-// misma copia MP4 que en «Ver vídeo» y se cambia la fuente cuando está.
-async function testVideoCompat(v) {
-  const id = v.dataset.testvideo;
-  if (!id || v.dataset.compat) return;
+const testVideoBoton = (id) => `<button class="btn" type="button" data-testplay="${id}">${L("▶ Ver vídeo", "▶ Play")}</button>
+  <div class="dim small">${L("Este navegador no abre este fichero tal cual: al pulsar se prepara una copia con la misma imagen.",
+                             "This browser cannot open this file as is: pressing it prepares a copy with the same picture.")}</div>`;
+
+document.addEventListener("click", (e) => {
+  const b = e.target instanceof Element && e.target.closest("[data-testplay]");
+  if (!b) return;
+  const id = b.dataset.testplay;
+  const v = b.closest(".vbox").querySelector("video");
   v.dataset.compat = "1";
-  const nota = document.querySelector(`[data-testvideonote="${id}"]`) || { textContent: "" };
-  const st = await compatPoner(v, `/api/tests/${id}`, nota, () => v.isConnected);
-  if (!st) return;
-  v.addEventListener("error", () => {
-    if (st.vcodec === "av1") nota.textContent = av1NoTxt();
-  }, { once: true });
-  v.load();
-}
+  v.load();             // con el clic aún reciente: así Safari deja arrancarlo luego con sonido
+  compatPoner(v, `/api/tests/${id}`, document.querySelector(`[data-testvideonote="${id}"]`), () => v.isConnected);
+});
 
 // «error» no sube por el DOM: se escucha en captura para todas las pruebas
 document.addEventListener("error", (e) => {
   const v = e.target;
   if (!(v instanceof HTMLVideoElement) || !v.dataset.testvideo || v.dataset.compat) return;
   const code = v.error && v.error.code;
-  if (code === 3 || code === 4) testVideoCompat(v);
+  if (code === 3 || code === 4) {
+    vMsg(v, "listo");
+    v.parentElement.querySelector(".vmsg").innerHTML = testVideoBoton(v.dataset.testvideo);
+  } else vError(v, vErrorTxt(v), () => { vCargando(v); v.load(); vPlay(v); });
 }, true);
 
 async function openVideo(job) {
   const modal = $("#videomodal");
   if (!modal || !job) return;
   const v = $("#jobvideo");
+  const turno = {};                               // cada apertura, la suya
   player.job = job;
+  player.turno = turno;
   player.tracks = [];
   player.external = false;
   player.compat = false;
@@ -2114,13 +2205,16 @@ async function openVideo(job) {
   const mkv = /\.mkv$/i.test(job.out_path || "");
   if (!(esSafari && mkv)) v.src = `/api/jobs/${job.id}/video`;
   else v.removeAttribute("src");
+  v.onerror = null;
+  v.load();             // con el clic aún reciente: así Safari deja arrancarlo luego con sonido
   modal.hidden = false;
+  vCargando(v);
   try {
     const d = await (await fetch(`/api/jobs/${job.id}/audio-tracks`)).json();
     player.tracks = d.tracks || [];
     player.vcodec = d.video_codec || "";
   } catch (e) { player.tracks = []; }
-  if (player.job !== job) return;                 // se cerró o se abrió otro
+  if (player.turno !== turno) return;             // se cerró o se abrió otro
   if (player.tracks.length) {
     const sel = $("#videoaudio");
     sel.innerHTML = player.tracks.map((t) => `<option value="${t.n}">${esc(playerTrackLabel(t))}</option>`).join("");
@@ -2129,8 +2223,9 @@ async function openVideo(job) {
   }
   if (esSafari && mkv) { playerCompat(); return; }
   if (player.tracks.length) playerSetTrack(player.tracks[0].n);   // la principal
-  if (!player.external) v.play().catch(() => {});
-  else { player.restarting = false; v.play().catch(() => {}); }
+  if (player.compat) return;                      // ya falló al abrirlo y va con la copia
+  if (player.external) player.restarting = false;
+  vPlay(v);
 }
 
 function closeVideo() {
@@ -2138,11 +2233,14 @@ function closeVideo() {
   if (!modal || modal.hidden) return;
   const v = $("#jobvideo");
   player.job = null;
+  player.turno = null;
   player.external = false;
   player.compat = false;
   v.pause();
+  v.onerror = null;
   v.removeAttribute("src");
   v.load();
+  vMsg(v);
   playerStopAudio();
   modal.hidden = true;
 }
@@ -2152,13 +2250,10 @@ function closeVideo() {
   const a = $("#jobaudio");
   $("#videoaudio").addEventListener("change", (e) => playerSetTrack(e.target.value));
   v.addEventListener("error", () => {
-    if (!player.job) return;
+    if (!player.job || player.compat) return;     // con la copia, lo cuenta compatPoner
     const code = v.error && v.error.code;
-    if (!player.compat && (code === 3 || code === 4)) playerCompat();
-    else if (player.compat && player.vcodec === "av1") {
-      $("#videonote").textContent = L("Este navegador no puede reproducir AV1 en este equipo. Ábrelo en Chrome o Firefox.",
-                                      "This browser cannot play AV1 on this device. Open it in Chrome or Firefox.");
-    }
+    if (code === 3 || code === 4) playerCompat();
+    else vError(v, vErrorTxt(v), () => { vCargando(v); v.load(); vPlay(v); });
   });
   v.addEventListener("play", () => {
     if (!player.external || player.restarting) return;
@@ -2365,7 +2460,7 @@ function ssimFragsTip(x, tipo) {
 }
 
 function testSig(t) {
-  return JSON.stringify([t.status, t.verify_ok, t.ssim, t.ssim_frags, t.ssim_requested, t.verify,
+  return JSON.stringify([t.status, t.cutting, t.verify_ok, t.ssim, t.ssim_frags, t.ssim_requested, t.verify,
     t.out_path, t.out_size, t.est_size, t.est_seconds, t.message, t.finished,
     t.preset_full, t.worker, t.test_at, t.duration, t.video,
     t.status === "queued" ? state.workers.map((w) => w.name) : null,
@@ -2387,7 +2482,7 @@ function testMotionHtml(m) {
         "Visual quality (SSIM) of the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))
     : (m.ssim_requested ? `<span class="tag">${L("calidad visual: analizando…", "visual quality: analysing…")}</span>` : "");
   const video = (m.status === "done" && m.video && m.out_path)
-    ? `<video class="testvideo" controls playsinline preload="metadata" ${testVideoSrc(m)}></video><div class="dim small" data-testvideonote="${m.id}"></div>` : "";
+    ? `${testVideoHtml(m)}` : "";
   return `<div class="motiontest" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.12)">
     <div class="jobtop">
       <div class="jobname">${L("Escena muy movida (10 s)", "High-motion scene (10 s)")}</div>
@@ -2425,7 +2520,10 @@ function testChecksHtml(prueba) {
 }
 
 const testMsg = (t) => (t.status === "preparing"
-  ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…") : t.message);
+  ? (t.pending || t.cutting ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…")
+    : L("Esperando a que se preparen las anteriores.", "Waiting for the previous ones to be prepared."))
+  : t.status === "queued" && (state.system || {}).hold
+    ? L("Esperando: la cola está en pausa.", "Waiting: the queue is paused.") : t.message);
 
 function testCardHtml(t) {
   const maq = (t.worker || "local") === "local" ? esc(localName("este servidor", "this server")) : esc(t.worker);
@@ -2440,7 +2538,7 @@ function testCardHtml(t) {
   const msgTxt = testMsg(t);
   const msg = msgTxt ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(msgTxt))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
   const video = (t.status === "done" && t.video && t.out_path)
-    ? `<video class="testvideo" controls playsinline preload="metadata" ${testVideoSrc(t)}></video><div class="dim small" data-testvideonote="${t.id}"></div>
+    ? `${testVideoHtml(t)}
        <div class="dim small">${L("Guardado en", "Saved in")}: <code>${esc(t.out_path)}</code></div>`
     : "";
   const checks = t.status === "done" ? testChecksHtml(t) : "";
@@ -2454,14 +2552,14 @@ function testCardHtml(t) {
       ? `<button class="btn tiny" data-tact="full" data-id="${t.id}">${L("Convertir completamente", "Convert full video")}</button>` : "",
     TEST_CAN.retry({ status: t.status, group: testGroup(t) })
       ? `<button class="btn tiny ghost" data-tact="retry" data-id="${t.id}">${L("Repetir", "Repeat")}</button>` : "",
-    activo || t.repeating ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
+    activo || (preparando && !t.pending) ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
     !activo && !preparando ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
     t.status === "queued" && state.workers.length > 1
       ? `<select data-testworker="${t.id}" title="${L("Cambiar de máquina", "Change machine")}">${workerOptions(t.worker || "local")}</select>` : "",
   ].filter(Boolean).join(" ");
   return `<div class="job testcard ${t.status}" data-id="${t.id}">
     <div class="jobtop">
-      ${preparando && !t.repeating ? "" : `<label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" data-testpick="${t.id}"${state.testSel.has(t.id) ? " checked" : ""}></label>`}
+      ${t.pending ? "" : `<label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" data-testpick="${t.id}"${state.testSel.has(t.id) ? " checked" : ""}></label>`}
       <div class="jobname" title="${esc(t.path || t.name)}">${esc(t.name)}</div>
       <span class="st ${t.status}">${statusLabel(t.status)}</span>
     </div>
@@ -2479,6 +2577,32 @@ function testCardHtml(t) {
 
 // Repinta sin destruir lo que no ha cambiado: el <video> en marcha no se
 // recarga cada vez que el sondeo actualiza el progreso.
+// por qué no salen las pruebas: la cola en pausa (el mismo aviso que en la
+// Cola) o una conversión en marcha que se podría pausar desde Ajustes
+function renderTestHold() {
+  const el = $("#testhold");
+  const hold = !!(state.system || {}).hold;
+  const html = hold
+    ? `⏸ ${L("Cola en pausa: las pruebas esperan hasta que la reanudes en la pestaña Cola.",
+             "Queue paused: tests wait until you resume it in the Queue tab.")}`
+    : state.testsBlocked
+      ? `<span>${L("Las pruebas en cola esperan a que acabe la conversión en marcha. Si quieres que empiecen ya, puedes activarlo en Ajustes.",
+                   "Queued tests wait for the running conversion to finish. If you want them to start right away, you can turn that on in Settings.")}</span>
+         <button class="btn tiny" type="button" data-testsettings>${L("Abrir Ajustes", "Open Settings")}</button>` : "";
+  el.hidden = !html;
+  if (el._html !== html) { el._html = html; el.innerHTML = html; }   // sin repintar el botón en cada sondeo
+}
+
+// lleva a las dos casillas de Ajustes que deciden si las pruebas esperan
+document.addEventListener("click", (e) => {
+  if (!(e.target instanceof Element) || !e.target.closest("[data-testsettings]")) return;
+  setView("settings", true);
+  const filas = ["#settestswhile", "#settestpause"].map((q) => $(q).closest(".setrow"));
+  filas[0].scrollIntoView({ block: "center" });
+  filas.forEach((f) => f.classList.add("destacada"));
+  $("#settestswhile").focus({ preventScroll: true });
+});
+
 function renderTests(list) {
   const box = $("#tests");
   if (!box) return;
@@ -2544,7 +2668,6 @@ function renderTests(list) {
   }
   for (const el of [...box.children]) if (!keep.has(el)) el.remove();
   renderTestsMore(list.length);
-  box.querySelectorAll("video[data-needcompat]:not([data-compat])").forEach(testVideoCompat);
 }
 
 // scroll infinito, como en la cola
@@ -2582,15 +2705,23 @@ async function pollTests() {
     if (seq !== pollTests._seq) return;
     state.tests = d.tests || [];
     state.testsAll = d.all || [];
+    // las tarjetas provisionales sobran en cuanto el servidor enseña las suyas
+    state.testsAll.forEach((t) => { if (t.launch) testLaunchSeen.add(t.launch); });
+    state.testStarting = (state.testStarting || []).filter((p) => !testLaunchSeen.has(p.launch));
     state.testsTotal = d.total ?? state.tests.length;
+    state.testsBlocked = !!d.blocked;
+    renderTestHold();
     state.testsClear = { clearable: d.clearable || 0, running: d.running || 0 };
+    // lo marcado mientras se preparaba sigue marcado al pasar a la cola
+    state.testsAll.forEach((t) => { if (t.prep && state.testSel.delete(t.prep)) state.testSel.add(t.id); });
     const vivas = new Set(state.testsAll.map((t) => t.id));
     state.testSel.forEach((id) => { if (!vivas.has(id)) state.testSel.delete(id); });
     renderTests(state.tests);
     renderTestChips();
     renderTestSelBar();
     $("#testsclear").hidden = !state.testsClear.clearable;
-    activo = state.testsAll.some((t) => t.active);     // aunque el filtro no las enseñe
+    activo = state.testStarting.length > 0
+      || state.testsAll.some((t) => t.active);         // aunque el filtro no las enseñe
   } catch (e) {
     // red caída o servidor reiniciándose: se reintenta sin perder la vista
   }
@@ -2839,13 +2970,14 @@ $("#testsclear").addEventListener("click", async () => {
 // Se puede lanzar otra mientras una se prepara: cada tanda lleva sus tarjetas
 // provisionales, y la selección se suelta ya para poder marcar los siguientes.
 let testLaunchSeq = 0;
+const testLaunchSeen = new Set();       // tandas que el servidor ya está preparando
 $("#testconv").addEventListener("click", async () => {
   const paths = [...state.selected];
   if (!paths.length) return;
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
   const preset = state.preset, worker = state.worker;
   const sizes = new Map(paths.map((p) => [p, state.selSizes.get(p)]));
-  const launch = ++testLaunchSeq;
+  const launch = `${Date.now()}-${++testLaunchSeq}`;
   // La tarjeta aparece ya en Prueba; se rellena cuando el servidor corta los
   // fragmentos y encola el trabajo (igual que la ventana del afinado).
   const presetName = ((state.presets || []).find((p) => p.full === preset) || {}).name || preset;
@@ -2876,12 +3008,16 @@ $("#testconv").addEventListener("click", async () => {
     r = await fetch("/api/tests", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths, preset, worker }),
+      body: JSON.stringify({ paths, preset, worker, launch }),
     });
     d = await r.json().catch(() => ({}));
   } catch (e) { r = null; }
   state.testStarting = state.testStarting.filter((p) => p.launch !== launch);
-  if (!r || !r.ok || !d.created) {
+  // con muchas, la respuesta tarda y el navegador o un proxy pueden cortarla:
+  // el servidor sigue preparándolas y se ven en la lista
+  if (testLaunchSeen.has(launch) && (!r || r.status >= 502)) { pollTests(); return; }
+  const canceladas = (d.skipped || []).filter((s) => s.reason === "canceled").length;
+  if (!r || !r.ok || (!d.created && !canceladas)) {
     // no salió ninguna: vuelven a quedar marcados, sin pisar lo que se haya
     // marcado entretanto ni sacar a nadie de la pestaña en la que esté
     if (!state.selected.size) {
@@ -2901,11 +3037,13 @@ $("#testconv").addEventListener("click", async () => {
     return;
   }
   const sk = d.skipped || [];
+  if (canceladas && canceladas === sk.length && !d.created) { pollTests(); return; }   // ya se dijo al cancelar
   const avisos = d.warnings || [];
   let msg = L(`${d.created} prueba(s) en marcha: tres fragmentos de 20 s del vídeo`,
              `${d.created} test(s) running: three 20 s clips from the video`);
   const por = {};
   sk.forEach((s) => { por[s.reason] = (por[s.reason] || 0) + 1; });
+  if (por.canceled) msg += L(` · ${por.canceled} canceladas antes de empezar`, ` · ${por.canceled} canceled before starting`);
   if (por.outside) msg += L(` · ${por.outside} fuera de la biblioteca`, ` · ${por.outside} outside the library`);
   if (por.queued) msg += L(` · ${por.queued} ya tienen una prueba en marcha`, ` · ${por.queued} already have a test running`);
   if (por.missing) msg += L(` · ${por.missing} no existen`, ` · ${por.missing} do not exist`);
@@ -3013,6 +3151,8 @@ const MSGS = [
   [/^sustituyendo el original…$/i, () => "replacing the original…"],
   [/^sustitución deshecha$/i, () => "replacement undone"],
   [/^▶ reanudado$/i, () => "▶ resumed"],
+  [/^⏸ pausado mientras se prepara un vídeo para verlo$/i, () => "⏸ paused while a video is prepared for playback"],
+  [/^se está preparando un vídeo para verlo$/i, () => "a video is being prepared for playback"],
   [new RegExp(`^⏸ pausado: ${SRV} transcodificando — (.+)$`, "i"), (m, s, w) => `⏸ paused: ${s} transcoding — ${w}`],
   [/^⏸ pausado por ti$/i, () => "⏸ paused by you"],
   [/^⏸ pausado por ti \(recuperado tras reinicio\)$/i, () => "⏸ paused by you (restored after restart)"],
@@ -3052,7 +3192,6 @@ const MSGS = [
   [/^no se pudo preparar: (.+)$/i, (m, e) => `could not prepare: ${e}`],
   [/^no se pudo arrancar HandBrakeCLI: (.+)$/i, (m, e) => `could not start HandBrakeCLI: ${e}`],
   // --- el cartel de pausa de la cola
-  [/^cola en pausa$/i, () => "queue paused"],
   [/^pausa manual$/i, () => "manual pause"],
   [new RegExp(`^${SRV} transcodificando — (.+)$`, "i"), (m, s, w) => `${s} transcoding — ${w}`],
 ];
@@ -3612,8 +3751,8 @@ function renderJobs() {
         ? L(`Quedan ${corriendo} convirtiendo; cuando terminen podrás actualizar sin perder nada.`,
             `${corriendo} still converting; once they finish you can update without losing anything.`)
         : L("No queda nada convirtiendo: ya puedes actualizar.", "Nothing is converting: you can update now.");
-    banner = `<div class="pausebar">⏸ ${L("Cola en pausa: no empieza nada nuevo en ninguna máquina.", "Queue paused: nothing new starts on any machine.")} ${resto}</div>`;
-  } else if (sys.paused) banner = `<div class="pausebar">⏸ ${L("En pausa", "Paused")} — ${esc(tmsg(sys.paused))}${sys.pause_manual ? "" : L(". Se reanuda sola.", ". It resumes by itself.")}</div>`;
+    banner = `<div class="pausebar">⏸ ${L("Cola en pausa: no empieza nada nuevo en ninguna máquina hasta que la reanudes, tampoco las pruebas.", "Queue paused: nothing new starts on any machine until you resume it, tests included.")} ${resto}</div>`;
+  } else if (sys.paused) banner = `<div class="pausebar">⏸ ${L("En pausa", "Paused")} — ${esc(tmsg(sys.paused))}${sys.paused_auto ? L(". Se reanuda sola.", ". It resumes by itself.") : ""}</div>`;
   else if (sys.jellyfin_transcoding) banner = `<div class="pausebar">⏸ ${esc(sys.media_names || "Jellyfin")} ${L("está transcodificando…", "is transcoding…")}</div>`;
 
   let watch = "";
@@ -3648,14 +3787,15 @@ function renderJobs() {
     const barPct = isReplacing ? (rep.pct || 0) : pct;
     const eta = j.status === "running" && j.eta ? `· ETA ${fmtDur(j.eta)}` : "";
     const fps = j.status === "running" && j.fps ? `· ${j.fps.toFixed(1)} fps` : "";
-    // la línea de HandBrake trae además la media y la tarea (p. ej. 1 de 1)
+    // la línea de HandBrake trae además la media y la tarea, que solo dice algo
+    // si hay varias (dos pasadas: 1/2, 2/2)
     const hbAvg = (() => {
       const m = /avg\s+([\d.]+)\s*fps/i.exec(j.message || "");
       return m ? Number(m[1]) : null;
     })();
     const hbTask = (() => {
       const m = /Encoding:\s*task\s*(\d+)\s*of\s*(\d+)/i.exec(j.message || "");
-      return m ? `${m[1]}/${m[2]}` : null;
+      return m && Number(m[2]) > 1 ? `${m[1]}/${m[2]}` : null;
     })();
     // la pausa de Jellyfin solo afecta al trabajo de ESTA máquina: el estado es
     // global, así que sin comparar el id cualquier trabajo remoto parecía pausado
@@ -3767,7 +3907,7 @@ function renderJobs() {
         <span class="dim small"${` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"`}>${queuedEstimate(j)}</span>
       </div>` : ""}
       ${(j.status === "running" && !isReplacing) || isReplacing || inBatch ? `<div class="jobmeta dim small">${j.status === "running" && !isReplacing
-          ? `${pausedNow ? L("En pausa", "Paused") : L("Progreso", "Progress")}: <b>${pct.toFixed(1)} %</b>${(!pausedNow && hbTask) ? ` · ${L("tarea", "task")} ${hbTask}` : ""}${pausedNow ? "" : fps}${hbAvg && !pausedNow ? L(` (media ${hbAvg.toFixed(1)})`, ` (avg ${hbAvg.toFixed(1)})`) : ""}${pausedNow ? "" : " " + eta}`
+          ? `${pausedNow ? L("En pausa", "Paused") : L("Progreso", "Progress")}: <b>${pct.toFixed(1)} %</b>${(!pausedNow && hbTask) ? ` · ${L("tarea", "task")} ${hbTask}` : ""}${pausedNow || !fps ? "" : ` ${fps}`}${hbAvg && !pausedNow ? L(` (media ${hbAvg.toFixed(1)})`, ` (avg ${hbAvg.toFixed(1)})`) : ""}${pausedNow ? "" : " " + eta}`
             + (j.duration ? L(` · ${fmtDur((j.duration * pct) / 100)} de ${fmtDur(j.duration)}`, ` · ${fmtDur((j.duration * pct) / 100)} of ${fmtDur(j.duration)}`) : "")
           : ""}${isReplacing
         ? L("sustituyendo", "replacing") + ` ${fmtNum((rep.pct || 0).toFixed(1))} %` +
@@ -4359,6 +4499,7 @@ async function pollJobs() {
     state.jobs = d.jobs || [];
     state.system = d.system || {};
     state.queue = d.queue || null;
+    renderTestHold();
     state.jobCounts = d.counts || null;
     state.jobFound = d.found || null;
     state.jobTotal = d.total ?? state.jobs.length;

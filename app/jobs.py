@@ -4,6 +4,7 @@ import copy
 import errno
 import hashlib
 import html
+import itertools
 import json
 import os
 import re
@@ -2713,28 +2714,86 @@ def _spawn_watch(job, pid, out_path, note=""):
     threading.Thread(target=run, daemon=True, name="job-%s" % job["id"]).start()
 
 
-def _local_pick(conn):
-    """Siguiente trabajo para este servidor, mirando huecos y la prueba extra.
+def _machine_load(conn, worker):
+    """(conversiones en marcha, de ellas sin pausar, ¿hay una prueba?) de esa máquina."""
+    normales = activas = 0
+    en_prueba = False
+    for r in conn.execute(
+            "SELECT COALESCE(kind, '') AS kind, (COALESCE(pause_requested, 0) = 1"
+            " OR COALESCE(pause_manual, 0) = 1 OR COALESCE(pause_auto, 0) = 1"
+            " OR COALESCE(pause_test, 0) = 1) AS en_pausa"
+            " FROM jobs WHERE status = 'running'"
+            " AND COALESCE(worker, ?) = ? AND finish_rc IS NULL", (LOCAL_WORKER, worker)):
+        if r["kind"] == "test":
+            en_prueba = True
+            continue
+        normales += 1
+        activas += 0 if r["en_pausa"] else 1
+    return normales, activas, en_prueba
 
-    - Un trabajo normal solo si hay hueco normal (los encodes en pausa ocupan
-      hueco igual: siguen siendo un trabajo en marcha).
-    - Una prueba de conversión si queda hueco normal; y, con el ajuste
-      «Poder ejecutar pruebas mientras codificas» activo, una extra cuando la
-      máquina está llena. Las pruebas van de una en una por máquina.
+
+def test_slot(worker):
+    """¿Puede un agente lleno pedir una prueba? Con «Poder ejecutar pruebas
+    mientras codificas», siempre; sin él, si lo que lo llena está en pausa."""
+    if tests_while_encoding():
+        return True
+    conn = db.connect()
+    try:
+        normales, activas, _prueba = _machine_load(conn, worker)
+    finally:
+        conn.close()
+    return activas < normales and activas < worker_slots(worker)
+
+
+def tests_blocked():
+    """¿Hay pruebas en cola esperando a que acabe una conversión, por tener
+    desmarcado «Poder ejecutar pruebas mientras codificas»? La web lo dice: si
+    no, parece que no se pueden hacer a la vez."""
+    if tests_while_encoding() or queue_hold():
+        return False
+    conn = db.connect()
+    try:
+        maquinas = [r[0] for r in conn.execute(
+            "SELECT DISTINCT COALESCE(worker, ?) FROM jobs"
+            " WHERE kind = 'test' AND status = 'queued'", (LOCAL_WORKER,))]
+        for w in maquinas:
+            _normales, activas, en_prueba = _machine_load(conn, w)
+            if not en_prueba and activas >= worker_slots(w):
+                return True
+        return False
+    finally:
+        conn.close()
+
+
+def _pick(conn, worker, sin_mirar_huecos=False):
+    """Siguiente trabajo para una máquina, mirando huecos, pruebas y la pausa.
+
+    - Con «Pausar cola», nada: ni trabajos ni pruebas.
+    - Las pruebas de conversión van antes que la cola: se lanzan para decidir
+      qué encolar. De una en una por máquina, si hay un hueco sin usar (una
+      conversión en pausa no gasta máquina) o, con el ajuste «Poder ejecutar
+      pruebas mientras codificas», aunque esté llena.
+    - Un trabajo normal solo si hay hueco (los que están en pausa ocupan el
+      suyo: siguen siendo un trabajo en marcha). Si las pruebas pausan la
+      conversión, tampoco empieza otra mientras dura una.
     """
-    running = [dict(r) for r in conn.execute(
-        "SELECT COALESCE(kind, '') AS kind FROM jobs WHERE status = 'running'"
-        " AND COALESCE(worker, ?) = ? AND finish_rc IS NULL",
-        (LOCAL_WORKER, LOCAL_WORKER))]
-    normales = sum(1 for r in running if r["kind"] != "test")
-    en_prueba = any(r["kind"] == "test" for r in running)
-    if normales < worker_slots(LOCAL_WORKER):
-        job = _first_doable(conn, LOCAL_WORKER, skip_tests=en_prueba)
+    if queue_hold():
+        return None
+    huecos = worker_slots(worker)
+    normales, activas, en_prueba = _machine_load(conn, worker)
+    if not en_prueba and (sin_mirar_huecos or activas < huecos or tests_while_encoding()):
+        job = _first_doable(conn, worker, only_tests=True)
         if job:
             return job
-    if tests_while_encoding() and not en_prueba:
-        return _first_doable(conn, LOCAL_WORKER, only_tests=True)
-    return None
+    if normales >= huecos and not sin_mirar_huecos:
+        return None
+    if en_prueba and pause_encode_on_test():
+        return None
+    return _first_doable(conn, worker, skip_tests=True)
+
+
+def _local_pick(conn):
+    return _pick(conn, LOCAL_WORKER)
 
 
 def _loop(orphans=()):
@@ -2760,10 +2819,6 @@ def _loop(orphans=()):
                 _ssim_tick(bloqueante=not local_running())
             except Exception:  # noqa: BLE001
                 pass
-            if queue_hold():
-                _set(paused=_T("cola en pausa", "queue paused"))
-                time.sleep(2)
-                continue
             conn = db.connect()
             job = _local_pick(conn)
             conn.close()
@@ -4683,6 +4738,16 @@ def _pause_for_test(worker):
         conn.close()
 
 
+def _test_active(conn, worker):
+    """¿Hay una prueba en marcha en esa máquina, o en cola y a punto de salir?
+    Con la cola en pausa las que esperan no van a salir: no cuentan (si no, la
+    conversión pausada por la última prueba no acabaría nunca)."""
+    en_cola = "" if queue_hold() else ", 'queued'"
+    return conn.execute(
+        f"SELECT 1 FROM jobs WHERE kind = 'test' AND status IN ('running'{en_cola})"
+        " AND COALESCE(worker, ?) = ? LIMIT 1", (LOCAL_WORKER, worker)).fetchone() is not None
+
+
 def _resume_test_pause(worker):
     """Quita la pausa puesta para una prueba, sin pisar una pausa manual.
 
@@ -4692,10 +4757,7 @@ def _resume_test_pause(worker):
     worker = worker or LOCAL_WORKER
     conn = db.connect()
     try:
-        activa = conn.execute(
-            "SELECT 1 FROM jobs WHERE kind = 'test' AND status IN ('queued', 'running')"
-            " AND COALESCE(worker, ?) = ? LIMIT 1", (LOCAL_WORKER, worker)).fetchone()
-        if activa:
+        if _test_active(conn, worker):
             return
         now = time.time()
         rows = [dict(r) for r in conn.execute(
@@ -4726,8 +4788,12 @@ def _pause_monitor(pid, job_id):
     SIGSTOP no pierde el progreso: el proceso sigue en memoria y continúa al
     recibir SIGCONT. Se trabaja con el PID y su grupo (no con el objeto Popen)
     para poder reengancharse después de reiniciar la app.
+
+    También mientras se prepara un vídeo para verlo: quien ha dado al play está
+    esperando. Es corta y no avisa por Telegram.
     """
     conn = db.connect()
+    por_ver = False                  # congelado solo porque se prepara un vídeo
     try:
         while _pid_alive(pid):
             manual = bool(_lget(job_id, "manual"))
@@ -4741,14 +4807,20 @@ def _pause_monitor(pid, job_id):
                 test_pause = bool(fila and fila["pt"])
             except Exception:  # noqa: BLE001
                 test_pause = False
-            want = manual or auto or test_pause
+            otra = manual or auto or test_pause
+            want = otra or compat_busy()
             suspended = bool(_lget(job_id, "suspended"))
 
-            if want and not suspended:
+            # si aparece otro motivo mientras tanto, se cuenta el nuevo
+            if want and (not suspended or (por_ver and otra)):
                 if not _signal_group(pid, signal.SIGSTOP):
                     break
                 _mark_paused(job_id)
-                if manual and auto:
+                por_ver = not otra
+                if por_ver:
+                    motivo = "⏸ pausado mientras se prepara un vídeo para verlo"
+                    banner = "se está preparando un vídeo para verlo"
+                elif manual and auto:
                     motivo = f"pausado por ti ({media_names()} también transcodifica)"
                     banner = "pausa manual"
                 elif manual:
@@ -4768,7 +4840,7 @@ def _pause_monitor(pid, job_id):
                     notify_event("pause", _T(
                         "⏸ <b>Conversión pausada</b>\nSe está haciendo una prueba de conversión; se reanuda sola al terminar.",
                         "⏸ <b>Conversion paused</b>\nA conversion test is running; it resumes by itself when done."))
-                elif not manual:
+                elif auto and not manual:
                     notify_event("pause", _T(
                         f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.",
                         f"⏸ <b>Conversion paused</b>\n{why}\nIt resumes by itself when done."))
@@ -4778,7 +4850,7 @@ def _pause_monitor(pid, job_id):
                 _mark_resumed(job_id)
                 _lset(job_id, suspended=False, paused=None)
                 _update(conn, job_id, message="▶ reanudado", pause_auto=0)
-                if not auto:
+                if not por_ver:
                     notify_event("pause", _T("▶️ <b>Conversión reanudada</b>",
                                              "▶️ <b>Conversion resumed</b>"))
             time.sleep(2)
@@ -6260,40 +6332,78 @@ def _add_motion_test(parent_id, src, rel, name, preset, preset_full, worker,
 # de uno en uno (varios ffmpeg a la vez ahogarían el disco) y lo que aún no
 # está en la cola se apunta aquí para no duplicarlo.
 _test_cut_lock = threading.Lock()
-_test_cutting = set()            # {(ruta, perfil)}
+# Pruebas pedidas cuyos fragmentos aún no se han cortado. Cortarlos lleva
+# segundos por vídeo: con cientos, las últimas tardan mucho en estar en la cola,
+# y mientras tanto hay que poder verlas y cancelarlas. Llevan un id negativo
+# (todavía no son un trabajo); _prep_jobs dice en qué trabajo acabó cada una.
+_test_prep = {}                  # id -> {path, name, preset, …}, en el orden en que se cortan
+_prep_jobs = {}                  # id -> id del trabajo (las últimas PREP_JOBS_MAX)
+PREP_JOBS_MAX = 5000
+_prep_ids = itertools.count(-1, -1)
 
 
-def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=None):
+def _prep_drop(pid, job_id=None):
+    """Quita una prueba de las que se están preparando: porque se cancela o,
+    con `job_id`, porque ya es un trabajo. False si ya no estaba."""
+    with _lock:
+        if _test_prep.pop(pid, None) is None:
+            return False
+        if job_id:
+            _prep_jobs[pid] = job_id
+            while len(_prep_jobs) > PREP_JOBS_MAX:
+                _prep_jobs.pop(next(iter(_prep_jobs)))
+        return True
+
+
+def _prep_list():
+    """Las que se están preparando y se enseñan en la pestaña Prueba."""
+    with _lock:
+        return [dict(p, id=pid) for pid, p in _test_prep.items() if p["visible"]]
+
+
+def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=None, launch=None):
     """Encola pruebas de conversión: 3 fragmentos de 20 s repartidos por el vídeo.
 
     Los trozos se cortan ya (sin recodificar) y se unen en OUTPUT_ROOT/pruebas;
     el trabajo que se encola es un HandBrake normal sobre ese montaje, con las
     mismas comprobaciones que una conversión de verdad. No entra en la cola
     visible.
+
+    `launch` es la marca de la tanda que pide la web: con ella, las que faltan
+    por preparar salen en la pestaña Prueba y se pueden cancelar.
     """
     if verify_tune:                      # la del afinado no compite con las manuales
         return _prepare_tests(paths, preset, worker, verify_tune, quality)
-    libres, ocupadas, claves = [], [], set()
+    rutas = [(raw, library_path(raw)) for raw in paths]
+    libres, ocupadas, pids = [], [], []
+    ahora = time.time()
     with _lock:
-        for raw in paths:
-            clave = (library_path(raw), preset)
-            if clave[0] and clave in _test_cutting:
-                ocupadas.append({"path": clave[0], "name": os.path.basename(clave[0]),
-                                 "reason": "queued"})
+        en_ello = {(p["path"], p["preset_full"]) for p in _test_prep.values()}
+        for raw, p in rutas:
+            if p and (p, preset) in en_ello:
+                ocupadas.append({"path": p, "name": os.path.basename(p), "reason": "queued"})
                 continue
+            pid = None
+            if p:
+                en_ello.add((p, preset))
+                pid = next(_prep_ids)
+                _test_prep[pid] = {
+                    "path": p, "name": os.path.basename(p), "preset_full": preset,
+                    "preset": preset.rsplit("/", 1)[-1], "worker": worker or LOCAL_WORKER,
+                    "created": ahora, "launch": launch, "visible": bool(launch), "cutting": False}
             libres.append(raw)
-            claves.add(clave)
-        _test_cutting.update(claves)
+            pids.append(pid)
     try:
-        created, skipped = _prepare_tests(libres, preset, worker, None, quality)
+        created, skipped = _prepare_tests(libres, preset, worker, None, quality, pids)
     finally:
-        with _lock:
-            _test_cutting.difference_update(claves)
+        for pid in pids:
+            _prep_drop(pid)
     return created, ocupadas + skipped
 
 
-def _prepare_tests(paths, preset, worker, verify_tune, quality):
-    """Corta los fragmentos de cada vídeo y encola su prueba (ver start_test)."""
+def _prepare_tests(paths, preset, worker, verify_tune, quality, pids=None):
+    """Corta los fragmentos de cada vídeo y encola su prueba (ver start_test).
+    `pids`: el id en _test_prep de cada una; si ya no está, se canceló."""
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
         raise ValueError(_T("perfil desconocido", "unknown profile"))
@@ -6304,8 +6414,22 @@ def _prepare_tests(paths, preset, worker, verify_tune, quality):
     os.makedirs(_pruebas_root(), exist_ok=True)
     created, skipped = [], []
     ahora = time.time()
-    for raw in paths:
+
+    def cancelada(pid, cortando=False):
+        if pid is None:
+            return False
+        with _lock:
+            if pid not in _test_prep:
+                return True
+            _test_prep[pid]["cutting"] = cortando
+            return False
+
+    for raw, pid in zip(paths, pids or [None] * len(paths)):
         p = library_path(raw)
+        if cancelada(pid):
+            skipped.append({"path": str(raw), "name": os.path.basename(str(raw)),
+                            "reason": "canceled"})
+            continue
         if not p:
             skipped.append({"path": str(raw), "name": os.path.basename(str(raw)),
                             "reason": "outside"})
@@ -6344,10 +6468,16 @@ def _prepare_tests(paths, preset, worker, verify_tune, quality):
             src_ext = ".mkv"
         try:
             with _test_cut_lock:
-                clip = _cut_test_montage(p, inicios, trozo, src_ext)
+                # esperando el turno también se puede cancelar
+                clip = None if cancelada(pid, True) else _cut_test_montage(p, inicios, trozo, src_ext)
         except ValueError as e:
             skipped.append({"path": p, "name": os.path.basename(p), "reason": "cut",
                             "detail": str(e)})
+            continue
+        if clip is None or cancelada(pid, True):
+            if clip:
+                _rm_file(clip)
+            skipped.append({"path": p, "name": os.path.basename(p), "reason": "canceled"})
             continue
         clip_dur = _probe_duration(clip) or trozo
         try:
@@ -6369,9 +6499,15 @@ def _prepare_tests(paths, preset, worker, verify_tune, quality):
                  fila["name"] if fila else os.path.basename(p),
                  clip_size, clip_dur, leaf, preset, ahora, worker or LOCAL_WORKER,
                  prio, clip, at, verify_tune, quality))
-            created.append(cur.lastrowid)
             parent_id = cur.lastrowid
             conn.commit()
+            if pid is not None and not _prep_drop(pid, parent_id):
+                # la cancelaron justo ahora: el trabajo recién creado sobra
+                cancel(parent_id)
+                delete_test(parent_id)
+                skipped.append({"path": p, "name": os.path.basename(p), "reason": "canceled"})
+                continue
+            created.append(parent_id)
             # La prueba hija (10 s de más movimiento) no se crea en los
             # fragmentos del afinado (tune_id): se añade a las pruebas manuales
             # y, al terminar bien, a la prueba independiente del afinado.
@@ -6411,6 +6547,8 @@ def list_tests(limit=50, ids=None):
         ids = [b["id"] for b in test_briefs()]
     ids = [int(i) for i in ids][:limit]
     puesto = {tid: n for n, tid in enumerate(ids)}
+    preparando = [dict(p, status="preparing", progress=0, duration=60.0)
+                  for p in _prep_list() if p["id"] in puesto]
     repitiendo = _repeating()
     conn = db.connect()
     out = []
@@ -6476,11 +6614,11 @@ def list_tests(limit=50, ids=None):
                 m["video"] = bool(output_file(m))
                 d["motion"] = m
             if d["id"] in repitiendo:
-                d.update(status="preparing", repeating=True)
+                d.update(status="preparing", cutting=True)
             out.append(d)
     finally:
         conn.close()
-    return out
+    return sorted(out + preparando, key=lambda d: puesto[d["id"]])
 
 
 # filtros de la pestaña Prueba: cada prueba está en uno y solo en uno
@@ -6513,9 +6651,13 @@ def test_briefs(q=""):
     encoding, group}. `active` cuenta también la de la escena muy movida;
     `encoding`, que alguna de las dos está convirtiendo ya; `group`, su filtro
     (TEST_GROUPS). Primero lo que convierte, luego lo que espera en el orden
-    en que va a salir (como la Cola) y después el resto, lo más nuevo arriba."""
+    en que va a salir (como la Cola), lo que se está preparando y después el
+    resto, lo más nuevo arriba. `prep` es el id que tenía mientras se preparaba:
+    lo marcado en la web sigue marcado al convertirse en trabajo."""
     cond, params = name_clause(q, ["t.name"])
     repitiendo = _repeating()
+    # antes que la base: si una pasa a trabajo entremedias sale dos veces, no ninguna
+    preparando = [p for p in _prep_list() if (q or "").strip().lower() in p["name"].lower()]
     conn = db.connect()
     try:
         rows = conn.execute(
@@ -6539,6 +6681,16 @@ def test_briefs(q=""):
         out.append({"id": r["id"], "status": "preparing" if prepara else r["status"],
                     "worker": r["worker"], "active": activa, "encoding": convirtiendo,
                     "group": _test_group(r["status"], r["verify_ok"], activa, convirtiendo)})
+    with _lock:
+        antes = {job: pid for pid, job in _prep_jobs.items()}
+    for b in out:
+        if b["id"] in antes:
+            b["prep"] = antes[b["id"]]
+    ya = {b.get("prep") for b in out}
+    n = sum(1 for r in rows if r["status"] in ("running", "queued"))
+    out[n:n] = [{"id": p["id"], "status": "preparing", "worker": p["worker"], "active": True,
+                 "encoding": False, "group": "queued", "launch": p["launch"]}
+                for p in preparando if p["id"] not in ya]
     return out
 
 
@@ -6707,6 +6859,16 @@ TEST_BULK_ACTIONS = ("cancel", "delete", "full", "retry", "worker", "top", "bott
 
 
 def bulk_tests(action, ids, worker=None):
+    """_bulk_tests, con los ids de las que se estaban preparando al pedirlo
+    cambiados por los del trabajo en que se hayan convertido desde entonces."""
+    with _lock:
+        pedidas = {_prep_jobs.get(int(i), int(i)): int(i) for i in ids}
+    hechas, errores = _bulk_tests(action, list(pedidas), worker)
+    return ([pedidas.get(i, i) for i in hechas],
+            [dict(e, id=pedidas.get(e["id"], e["id"])) for e in errores])
+
+
+def _bulk_tests(action, ids, worker=None):
     """El botón de cada tarjeta de Prueba, para muchas a la vez: cancelar,
     borrar, convertir completamente, repetir, cambiar de máquina o de puesto.
     Las que no admiten la acción se saltan con su motivo. Devuelve
@@ -6727,7 +6889,9 @@ def bulk_tests(action, ids, worker=None):
     for tid in pedidas:
         b = info.get(tid)
         try:
-            if not b:
+            if tid < 0 and action == "cancel":
+                ok, err = cancel(tid), _T("no existe esa prueba", "no such test")
+            elif not b:
                 ok, err = False, _T("no existe esa prueba", "no such test")
             elif action == "cancel":
                 # con la principal ya terminada, cancel() solo para la de la
@@ -7991,10 +8155,7 @@ def _resume_stale_test_pause(worker=None):
                 "SELECT DISTINCT COALESCE(worker, 'local') FROM jobs"
                 " WHERE status = 'running' AND COALESCE(pause_test, 0) = 1")]
         for w in workers:
-            activa = conn.execute(
-                "SELECT 1 FROM jobs WHERE kind = 'test' AND status IN ('queued', 'running')"
-                " AND COALESCE(worker, 'local') = ? LIMIT 1", (w,)).fetchone()
-            if not activa:
+            if not _test_active(conn, w):
                 _resume_test_pause(w)
     finally:
         conn.close()
@@ -8747,6 +8908,13 @@ def _kill_later(pid, seconds=8):
 
 
 def cancel(job_id, _again=False):
+    if job_id < 0:                      # prueba que se está preparando
+        if _prep_drop(job_id):
+            return True
+        with _lock:                     # justo acaba de pasar a la cola
+            job_id = _prep_jobs.get(job_id)
+        if not job_id:
+            return False
     if _repeat_drop(job_id):
         return True                     # prueba que se iba a repetir: se queda como estaba
     # Cancelar una prueba cancela también su fragmento de escena movida.
@@ -8908,11 +9076,13 @@ def video_codec(path):
 # ------------------------------------------------ copia MP4 para Safari
 # Safari no abre MKV. Para verlo ahí, el servidor hace una vez una copia en
 # MP4 con el vídeo tal cual (sin recodificar: es casi solo leer y escribir) y
-# todas las pistas de audio en AAC estéreo, y la sirve con Range. Se guardan
-# solo las últimas PREVIEW_KEEP; se rehace si el fichero cambia.
+# todas las pistas de audio en AAC estéreo, y la sirve con Range. Se guardan las
+# últimas que quepan en PREVIEW_BYTES (y siempre las PREVIEW_KEEP últimas, por
+# grandes que sean); se rehace si el fichero cambia.
 PREVIEW_DIR = os.environ.get("PREVIEW_DIR") or os.path.join(
     os.path.dirname(db.DB_PATH) or "/data", "preview")
 PREVIEW_KEEP = 3
+PREVIEW_BYTES = 2 * 1024 ** 3    # con un tope por número, las pruebas se borraban entre sí
 PREVIEW_TTL = 12 * 3600          # segundos: después se borra aunque no haya más
 _compat = {}
 _compat_lock = threading.Lock()
@@ -8963,7 +9133,7 @@ def compat_start(job):
     if not dst:
         return compat_status(job)
     if os.path.exists(dst):
-        os.utime(dst)                    # recién vista: no caduca mientras se usa
+        compat_touch(dst)
         return compat_status(job)
     with _compat_lock:
         cur = _compat.get(dst)
@@ -8974,6 +9144,12 @@ def compat_start(job):
     threading.Thread(target=_compat_run, args=(src, dst, dur), daemon=True,
                      name="compat-mp4").start()
     return compat_status(job)
+
+
+def compat_busy():
+    """¿Se está preparando ahora alguna copia para verla?"""
+    with _compat_lock:
+        return any(st.get("state") == "running" for st in _compat.values())
 
 
 def _compat_set(dst, **kw):
@@ -9032,9 +9208,19 @@ def _compat_run(src, dst, dur):
         _compat_set(dst, state="error", error=str(e)[:200])
 
 
+def compat_touch(ruta):
+    """Apunta que la copia se está viendo, para que no caduque ni la borre otra.
+    Solo cambia la hora de acceso: con la de modificación cambiaría su ETag y el
+    navegador dejaría de pedir los trozos que le faltan."""
+    try:
+        os.utime(ruta, (time.time(), os.stat(ruta).st_mtime))
+    except OSError:
+        pass
+
+
 def _compat_cleanup(startup=False):
-    """Borra copias de más de PREVIEW_TTL, deja como mucho PREVIEW_KEEP y, al
-    arrancar, los «.part» de una preparación que se cortó a medias."""
+    """Borra copias sin usar en PREVIEW_TTL, las más antiguas si entre todas
+    pasan de PREVIEW_BYTES (dejando siempre PREVIEW_KEEP) y, al arrancar, los «.part» de una preparación que se cortó a medias."""
     try:
         nombres = os.listdir(PREVIEW_DIR)
     except OSError:
@@ -9046,19 +9232,27 @@ def _compat_cleanup(startup=False):
         ruta = os.path.join(PREVIEW_DIR, f)
         if f.endswith(".part") and (startup or ruta not in en_marcha):
             _rm_quiet(ruta)
-    vivos = []
+    vivos = []                       # (último uso, tamaño, ruta)
     for f in nombres:
         ruta = os.path.join(PREVIEW_DIR, f)
-        if not f.endswith(".mp4") or not os.path.exists(ruta):
+        if not f.endswith(".mp4"):
             continue
-        if ahora - os.path.getmtime(ruta) > PREVIEW_TTL:
+        try:
+            st = os.stat(ruta)
+        except OSError:
+            continue
+        uso = max(st.st_atime, st.st_mtime)
+        if ahora - uso > PREVIEW_TTL:
             _rm_quiet(ruta)
             _compat_pop(ruta)
         else:
-            vivos.append(ruta)
-    for f in sorted(vivos, key=os.path.getmtime, reverse=True)[PREVIEW_KEEP:]:
-        _rm_quiet(f)
-        _compat_pop(f)
+            vivos.append((uso, st.st_size, ruta))
+    total = 0
+    for i, (_uso, peso, ruta) in enumerate(sorted(vivos, reverse=True)):
+        total += peso
+        if i >= PREVIEW_KEEP and total > PREVIEW_BYTES:
+            _rm_quiet(ruta)
+            _compat_pop(ruta)
 
 
 def _compat_pop(ruta):
@@ -9272,8 +9466,9 @@ def jellyfin_state(max_age=8.0):
 
 
 # ------------------------------------------------------------ pausa general
-# «Pausar cola»: no se empieza nada nuevo en ninguna máquina. Se guarda en la
-# base para que, al actualizar y reiniciar, nada arranque hasta reanudar.
+# «Pausar cola»: no se empieza nada nuevo en ninguna máquina, tampoco pruebas.
+# Se guarda en la base para que, al actualizar y reiniciar, nada arranque hasta
+# reanudar.
 #   drain:  lo que está en marcha termina (lo seguro antes de actualizar)
 #   freeze: además se congela lo que está en marcha (se reanuda donde iba,
 #           pero se pierde si se reinicia el contenedor mientras tanto)
@@ -9312,8 +9507,11 @@ def hold_queue(mode="drain"):
     if mode == "freeze":
         conn = db.connect()
         try:
+            # lo que un agente tiene en pausa por una prueba también se congela:
+            # si no, se reanudaría al terminar la prueba con la cola en pausa
             ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM jobs WHERE status='running' AND COALESCE(pause_requested,0)=0"
+                "SELECT id FROM jobs WHERE status='running'"
+                " AND (COALESCE(pause_requested,0)=0 OR COALESCE(pause_test,0)=1)"
                 " ORDER BY id")]
         finally:
             conn.close()
@@ -9359,6 +9557,16 @@ def release_queue():
             esperando += 1
         else:
             fallidos.append(jid)
+    # si se congeló una prueba a medias, la conversión que ella pausaba la espera
+    conn = db.connect()
+    try:
+        con_prueba = [r[0] for r in conn.execute(
+            "SELECT DISTINCT COALESCE(worker, ?) FROM jobs"
+            " WHERE status = 'running' AND kind = 'test'", (LOCAL_WORKER,))]
+    finally:
+        conn.close()
+    for w in con_prueba:
+        _pause_for_test(w)
     start_worker()
     return {"resumed": reanudados, "waiting": esperando, "failed": fallidos}
 
@@ -9386,22 +9594,26 @@ def _pause_to_auto(job_id):
 
 
 def status():
+    hold = queue_hold()
     with _lock:
         ids = sorted(_local)
         pausados = sorted(j for j, x in _local.items() if x.get("suspended"))
-        # el cartel general: lo que diga el reparto (cola en pausa, Jellyfin
-        # antes de arrancar) o, si TODO lo de este servidor está congelado, el
+        # el cartel general: lo que diga el reparto (Jellyfin antes de
+        # arrancar) o, si TODO lo de este servidor está congelado, el
         # motivo; con parte convirtiendo no hay «en pausa» general
         cartel = _state.get("paused")
         if not cartel and ids and len(pausados) == len(ids):
             cartel = next((x.get("paused") for x in _local.values() if x.get("paused")), None)
         a_mano = bool(pausados) and all(_local[j].get("manual") for j in pausados)
+        # «se reanuda sola» solo si nada de lo parado lo paró el usuario
+        sola = bool(cartel) and not hold and not any(_local[j].get("manual") for j in pausados)
     with _lock:
         st = {
             "job_id": ids[0] if ids else None,       # compatibilidad: el primero
             "job_ids": ids,                          # todos los de este servidor
             "local_paused": pausados,                # los congelados
             "paused": cartel,
+            "paused_auto": sola,
             "ssim_running": bool(_state.get("ssim_running")),
             "jellyfin_pause": jf_pause(),
             "jellyfin_pause_audio": jf_pause_audio(),
@@ -9424,7 +9636,7 @@ def status():
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
-    st["hold"] = queue_hold()
+    st["hold"] = hold
     if jf_pause() or jf_url() or emby_url() or px_url():
         cache = jellyfin_state()
         st["jellyfin_transcoding"] = cache["busy"]
@@ -10741,13 +10953,9 @@ def claim(worker_name, extra=False):
     """Entrega a una máquina el siguiente trabajo suyo (atómico).
 
     Con varias conversiones a la vez, como mucho las que tenga en Ajustes.
-    `extra=True` lo manda un agente ya lleno cuando el ajuste «Poder ejecutar
-    pruebas mientras codificas» está activo: si le queda un hueco normal, se le
-    da trabajo normal (saltando pruebas si ya hay una); si no, se le da una
-    prueba extra, y solo una a la vez por máquina.
+    `extra=True` lo manda un agente ya lleno si `test_slot` se lo permite. Qué
+    se le da (una prueba, un trabajo normal o nada) lo decide `_pick`.
     """
-    if queue_hold():                    # «Pausar cola»: nada nuevo en ninguna
-        return None
     # con Jellyfin transcodificando no se arranca nada nuevo en ninguna máquina:
     # el agente vuelve a preguntar en la siguiente vuelta
     if jf_pause() and pause_hits(worker_name):
@@ -10761,28 +10969,12 @@ def claim(worker_name, extra=False):
         # NFS) y hacerlo con la base bloqueada para escritura dejaba en cola
         # los reportes de progreso de todas las demás conversiones
         with _claim_lock:
-            running = [dict(r) for r in conn.execute(
-                "SELECT COALESCE(kind, '') AS kind FROM jobs"
-                " WHERE status = 'running' AND COALESCE(worker, ?) = ?"
-                " AND finish_rc IS NULL", (LOCAL_WORKER, worker_name))]
-            huecos = worker_slots(worker_name)
-            en_prueba = any(r["kind"] == "test" for r in running)
-            normales = sum(1 for r in running if r["kind"] != "test")
-            if extra:
-                if normales < huecos:
-                    job = _first_doable(conn, worker_name, skip_tests=en_prueba)
-                elif tests_while_encoding() and not en_prueba:
-                    job = _first_doable(conn, worker_name, only_tests=True)
-                else:
-                    return None
-            else:
-                # con varias a la vez, como mucho las que tenga en Ajustes. Con
-                # una (lo normal) no se mira: el agente solo pide con el hueco
-                # libre, y uno que se reinicia a mitad puede seguir sin esperar
-                # a que el trabajo perdido se dé por muerto (como siempre)
-                if huecos > 1 and normales >= huecos:
-                    return None
-                job = _first_doable(conn, worker_name, skip_tests=en_prueba)
+            # con varias a la vez, como mucho las que tenga en Ajustes. Con
+            # una (lo normal) no se mira: el agente solo pide con el hueco
+            # libre, y uno que se reinicia a mitad puede seguir sin esperar
+            # a que el trabajo perdido se dé por muerto (como siempre)
+            job = _pick(conn, worker_name,
+                        sin_mirar_huecos=not extra and worker_slots(worker_name) == 1)
             if not job:
                 return None
             try:

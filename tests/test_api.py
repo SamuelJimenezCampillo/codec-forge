@@ -430,8 +430,8 @@ class TestPruebasApi(Base):
         self.assertTrue(st["tests_while_encoding"])
         self.assertTrue(st["pause_encode_on_test"])
         defaults = self.client.get("/api/settings").json()["defaults"]
-        self.assertFalse(defaults["tests_while_encoding"])
-        self.assertFalse(defaults["pause_encode_on_test"])
+        self.assertTrue(defaults["tests_while_encoding"])
+        self.assertTrue(defaults["pause_encode_on_test"])
 
     def test_guardar_ajustes_trae_originals_problem(self):
         # la web repinta Ajustes con lo que devuelve el PUT: si faltara el
@@ -701,7 +701,14 @@ class TestCopiaParaSafari(Base):
                 fh.write(b"x")
             os.utime(f, (time.time() - 100 + i,) * 2)
         jobs._compat_cleanup()
-        self.assertEqual(sorted(os.listdir(self.dir)), ["2-1-1.mp4", "3-1-1.mp4", "4-1-1.mp4"])
+        self.assertEqual(len(os.listdir(self.dir)), 5)      # caben: no se borran unas a otras
+        with open(os.path.join(self.dir, "0-1-1.mp4"), "rb") as fh:
+            antes = os.fstat(fh.fileno()).st_mtime
+        jobs.compat_touch(os.path.join(self.dir, "0-1-1.mp4"))        # se está viendo
+        self.assertEqual(os.path.getmtime(os.path.join(self.dir, "0-1-1.mp4")), antes)
+        with mock.patch.object(jobs, "PREVIEW_BYTES", 2):
+            jobs._compat_cleanup()                          # siempre quedan las 3 últimas
+        self.assertEqual(sorted(os.listdir(self.dir)), ["0-1-1.mp4", "3-1-1.mp4", "4-1-1.mp4"])
 
     def test_caducan_y_se_borran_al_quitar_el_trabajo(self):
         viejo = os.path.join(self.dir, "77-1-1.mp4")

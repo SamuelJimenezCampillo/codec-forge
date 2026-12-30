@@ -179,8 +179,12 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
       <h2 data-i18n="tests.title">Prueba de conversión</h2>
       <p class="dim" data-i18n="tests.subtitle">Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.</p>
     </div>
-    <button class="btn ghost" id="testsclear" hidden data-i18n="tests.clear">Borrar todas las pruebas</button>
+    <div class="testhead">
+      <button class="btn ghost" type="button" data-testsettings data-i18n="tests.settings">Ajustes de pruebas</button>
+      <button class="btn ghost" id="testsclear" hidden data-i18n="tests.clear">Borrar todas las pruebas</button>
+    </div>
   </div>
+  <div class="pausebar" id="testhold" hidden></div>
   <div class="filterrow">
     <section class="chips" id="testchips" hidden></section>
     <input type="search" id="testsearch" hidden autocomplete="off" data-i18n-placeholder="search" placeholder="Buscar por nombre…">
@@ -303,7 +307,10 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
       <span class="videoaudio" id="videoaudiobox" hidden> <select id="videoaudio"></select></span>
       <button class="btn tiny ghost" id="videoclose">✕</button>
     </div>
-    <video id="jobvideo" class="jobvideo" controls playsinline preload="metadata"></video>
+    <div class="vbox">
+      <video id="jobvideo" class="jobvideo" controls playsinline preload="metadata"></video>
+      <div class="vmsg" hidden></div>
+    </div>
     <audio id="jobaudio" preload="auto" hidden></audio>
     <div class="dim small" id="videonote"></div>
     <div class="dim small" id="videopath"></div>
