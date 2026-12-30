@@ -7277,9 +7277,7 @@ function newsRender() {
   // con una sola versión no hay pestañas: la cabecera lleva la etiqueta
   const etiqueta = varias ? "" : `<span class="newsver on">v${esc(r.version)}</span>`;
   $("#newsbody").innerHTML = `<div class="newsh">${etiqueta}` +
-    `<span class="dim small">${esc(newsDate(r.date))}</span></div><ul class="newslist">${newsItems(r.body)}</ul>` +
-    `<p class="newsmore"><a href="${NEWS_CHANGELOG}" target="_blank" rel="noopener">` +
-    `${L("Ver el changelog completo", "See the full changelog")} ↗</a></p>`;
+    `<span class="dim small">${esc(newsDate(r.date))}</span></div><ul class="newslist">${newsItems(r.body)}</ul>`;
   $("#newsstep").textContent = L(`${NEWS.i + 1} de ${NEWS.list.length}`,
     `${NEWS.i + 1} of ${NEWS.list.length}`);
   $("#newsprev").hidden = NEWS.i === 0;
@@ -7298,6 +7296,8 @@ function openNews(list, mark) {
   NEWS.i = 0;
   $("#newstitle").textContent = L("Novedades de Codec Forge", "What's new in Codec Forge");
   $("#newsprev").textContent = L("Anterior", "Back");
+  $("#newscl").textContent = L("Ver el changelog completo", "See the full changelog") + " ↗";
+  $("#newscl").href = NEWS_CHANGELOG;
   const modal = $("#newsmodal");
   modal.hidden = false;
   newsRender();
