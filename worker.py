@@ -43,8 +43,8 @@ FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
 # 7: pide una prueba extra si el servidor permite «pruebas mientras codifica»
 VERSION = "7"
 # versión propia del agente (independiente de la versión de la app; tags
-# worker-v1.5.5). VERSION es el nivel de protocolo, no la versión comercial.
-WORKER_VERSION = "1.5.5"
+# worker-v1.5.6). VERSION es el nivel de protocolo, no la versión comercial.
+WORKER_VERSION = "1.5.6"
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 

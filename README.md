@@ -112,9 +112,9 @@ identifica como `dev`.
 o `WORKER_VERSION` en `worker.py`. Así una versión de la app no obliga a
 actualizar los agentes si `worker.py` no ha cambiado, y el agente puede sacar
 versión propia cuando cambie. La versión actual del agente es
-`worker-v1.5.5`, independiente de la versión de la app. `VERSION`
+`worker-v1.5.6`, independiente de la versión de la app. `VERSION`
 en `worker.py` sigue siendo el nivel de protocolo con el servidor, no la versión
-comercial. Para fijar la imagen del agente: `WORKER_TAG=1.5.5 docker compose -f
+comercial. Para fijar la imagen del agente: `WORKER_TAG=1.5.6 docker compose -f
 docker-compose.worker.image.yml up -d`.
 
 ### Con rutas propias <a id="con-rutas-propias"></a>
@@ -1192,7 +1192,7 @@ la imagen publicada.
     LIBRARY_PATH=/ruta/a/la/biblioteca OUTPUT_PATH=/ruta/a/convertidos \
     docker compose up -d
 
-La imagen del agente tiene su **versión propia** (`WORKER_TAG=1.5.5`, o
+La imagen del agente tiene su **versión propia** (`WORKER_TAG=1.5.6`, o
 `latest` por defecto), independiente de la de la app: las versiones del agente
 se publican con tags `worker-vX.Y.Z` y solo se construyen cuando cambia
 `worker.py`. El agente no necesita actualizarse en cada versión de la app.

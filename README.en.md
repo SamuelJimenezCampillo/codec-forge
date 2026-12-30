@@ -88,7 +88,7 @@ The two images (the app and the agent, `ghcr.io/samueljimenezcampillo/codec-forg
 
 The version is set by the workflow from the tag (`v1.7.0` → `1.7.0`) and **the build fails if it does not match `app/version.py`**, so the tag cannot say one thing and the code another. When building by hand, `VERSION=1.7.0 docker compose build` (or `docker build --build-arg VERSION=1.7.0.`); without anything, the image is identified as `dev`.
 
-**Agent is versioned separately.** The app uses `vX.Y.Z` tags (only builds `codec-forge`) and the agent uses `worker-vX.Y.Z` tags (only builds `codec-forge-worker`); each workflow checks its own source, `app/version.py` or `WORKER_VERSION` in `worker.py`. Thus, a version of the app does not require the agents to update if `worker.py` has not changed, and the agent can release its own version when it changes. The current version of the agent is `worker-v1.5.5`, regardless of the app version. `VERSION` in `worker.py` is still the protocol level with the server, not the commercial version. To set the agent image: `WORKER_TAG=1.5.5 docker compose -f docker-compose.worker.image.yml up -d`.
+**Agent is versioned separately.** The app uses `vX.Y.Z` tags (only builds `codec-forge`) and the agent uses `worker-vX.Y.Z` tags (only builds `codec-forge-worker`); each workflow checks its own source, `app/version.py` or `WORKER_VERSION` in `worker.py`. Thus, a version of the app does not require the agents to update if `worker.py` has not changed, and the agent can release its own version when it changes. The current version of the agent is `worker-v1.5.6`, regardless of the app version. `VERSION` in `worker.py` is still the protocol level with the server, not the commercial version. To set the agent image: `WORKER_TAG=1.5.6 docker compose -f docker-compose.worker.image.yml up -d`.
 
 ### With custom paths <a id="con-rutas-propias"></a>
 
@@ -671,7 +671,7 @@ If you don't want the code on that machine, just like the server: just the file 
     LIBRARY_PATH=/ruta/a/la/biblioteca OUTPUT_PATH=/ruta/a/convertidos \
     docker compose up -d
 
-The agent image has its **own version** (`WORKER_TAG=1.5.5`, or `latest` by default), independent of that of the app: agent versions are published with `worker-vX.Y.Z` tags and are only built when `worker.py` changes. The agent does not need to be updated with each version of the app.
+The agent image has its **own version** (`WORKER_TAG=1.5.6`, or `latest` by default), independent of that of the app: agent versions are published with `worker-vX.Y.Z` tags and are only built when `worker.py` changes. The agent does not need to be updated with each version of the app.
 
 Agent variables (`docker-compose.worker.yml`):
 
