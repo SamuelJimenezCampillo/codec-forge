@@ -2,11 +2,42 @@
 
 ## 1.7.1 — 2026-12-30
 
-- **Novedades al actualizar**: al subir de versión la web enseña un cartel con
-  lo importante de cada versión nueva, una página por versión (de la más
-  antigua a la más nueva) si se han saltado varias de golpe. Lo ya visto queda
-  guardado y no vuelve a salir; el número de versión del pie abre el historial
-  completo cuando se quiera repasar.
+- **Novedades al actualizar**: al actualizar, un cartel enseña lo nuevo de
+  cada versión y lo ya visto no vuelve a salir.
+
+- **Las copias de `_Originales` ya no caducan por defecto**: se guardan siempre
+  salvo que pongas días en Ajustes → Conversión → «Borrar esas copias a los
+  (días)» (`0` = guardarlas siempre). Al lado, **Borrar copias ahora** las borra
+  todas al momento, con confirmación. Borrada la copia, esa sustitución ya no se
+  puede deshacer.
+  - No se borra la copia si la conversión ya no está en la biblioteca, ni ningún
+    fichero de `_Originales` que no sea la copia de un trabajo de la Cola.
+- **SSIM desalineado**: en originales `.mpg` y `.ts` (su reloj no empieza en cero)
+  se comparaban fotogramas distintos, y en cualquier otro el redondeo de tiempos
+  del MKV podía coger el fotograma anterior: la calidad salía más baja de lo real
+  (en las pruebas, 91,9 % en vez de 99,9 %). Lo ya medido no se recalcula solo:
+  vuelve a analizar su calidad, y repite los perfiles afinados con esa medida.
+- **Los vídeos entrelazados se desentrelazan solos** (1080i, DVD, `.mpg`…): si el
+  original está marcado como entrelazado y el perfil no lleva filtro, se añade
+  Decomb con detección solo a esa conversión, y se dice antes de encolar y en el
+  mensaje del trabajo. Si el perfil ya lleva Decomb, Yadif o Bwdif, manda el
+  perfil. Lo ya escaneado se completa solo, sin reescanear la biblioteca.
+- **SSIM de vídeos entrelazados**: se mide también contra el original
+  desentrelazado y vale el mayor. Antes, una conversión bien desentrelazada
+  perdía varios puntos y podía no pasar los umbrales. Hay que **actualizar también
+  los agentes** (`worker.py`) para que lo midan igual.
+- **Filtros en la Cola**: **Sin sustituir** (terminados cuyo original sigue en su
+  sitio) y **Sustituidos**.
+- **Extensión en la Cola**: cuando la conversión sale con otra extensión
+  («Peli.mpg» → «Peli.mkv»), la tarjeta, el reproductor y el aviso de Telegram
+  enseñan el nombre del fichero nuevo; antes seguían con el del original.
+- **Renombrar más a mano**: cada trabajo de la Cola lleva un botón **Renombrar**
+  junto al nombre (el doble toque sigue valiendo) y ya no hay que esperar a que
+  termine: en cola o convirtiéndose se apunta el nombre y se le pone al fichero
+  al acabar.
+- **Varias pruebas seguidas**: se puede lanzar otra prueba de conversión mientras
+  la anterior prepara sus fragmentos. El botón ya no se bloquea y lo que se marque
+  entretanto no se pierde; los fragmentos se cortan de uno en uno.
 
 ## 1.7.0 — 2026-12-28
 

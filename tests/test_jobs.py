@@ -733,6 +733,36 @@ class TestSustitucion(Base):
         self.assertIsNone(job["out_name"])
         self.assertTrue(os.path.exists(self.out))
 
+    def test_renombrar_en_cola_o_convirtiendo_se_aplica_al_terminar(self):
+        for estado in ("queued", "running"):
+            out = self.write(os.path.join(OUT, "Peliculas", f"Act-{estado}.mkv"), b"NUEVO")
+            jid = self.add_job(f"Act-{estado}.mpg", status=estado,
+                               out_path=out if estado == "running" else None)
+            job, err = jobs.rename_output(jid, f"Elegido {estado}.mkv")
+            self.assertIsNone(err)
+            self.assertEqual(job["out_name"], f"Elegido {estado}")
+            self.assertTrue(os.path.exists(out))            # HandBrake lo está escribiendo
+            viejo = dict(self.job(jid), out_name=None)      # el que tenía el vigilante al empezar
+            with mock.patch.object(jobs, "verify_output", return_value=[{"ok": True}]), \
+                 mock.patch.object(jobs, "request_ssim"), \
+                 mock.patch.object(jobs, "_notify_done_msg", return_value=None), \
+                 mock.patch.object(jobs.scanner, "scan", lambda **k: None):
+                jobs._close_job(jobs.db.connect(), viejo, 0, out, "", [], False, False, 0)
+            j = self.job(jid)
+            nuevo = os.path.join(OUT, "Peliculas", f"Elegido {estado}.mkv")
+            self.addCleanup(os.remove, nuevo)
+            self.assertEqual((j["status"], j["out_path"]), ("done", nuevo))
+            self.assertTrue(os.path.exists(nuevo))
+            self.assertFalse(os.path.exists(out))
+
+    def test_nombre_elegido_ocupado_no_pisa_al_terminar(self):
+        out = self.write(os.path.join(OUT, "Peliculas", "Libre.mkv"), b"A")
+        otro = self.write(os.path.join(OUT, "Peliculas", "Pillado.mkv"), b"B")
+        self.addCleanup(lambda: [os.remove(p) for p in (out, otro)])
+        self.assertEqual(jobs._apply_out_name(out, "Pillado"), out)
+        with open(otro, "rb") as fh:
+            self.assertEqual(fh.read(), b"B")
+
     def test_renombrar_quita_cualquier_extension_de_video(self):
         nuevo = os.path.join(OUT, "Peliculas", "Nueva.mkv")
         self._limpia(nuevo)
@@ -761,8 +791,8 @@ class TestSustitucion(Base):
         self.assertTrue(os.path.exists(self.out))
         self.assertEqual(self.digest(otro), b"Z")
 
-    def test_renombrar_solo_terminados_sin_sustituir(self):
-        jid = self.add_job("Cola.mkv", status="queued")
+    def test_renombrar_no_vale_con_error_ni_sustituido(self):
+        jid = self.add_job("Cola.mkv", status="error")
         self.assertIsNone(jobs.rename_output(jid, "Nada")[0])
         self.conn.execute("UPDATE jobs SET replaced = 1 WHERE id = ?", (self.jid,))
         self.conn.commit()
@@ -2518,6 +2548,19 @@ class TestSsimMuestreo(unittest.TestCase):
         ss = [float(cmd[i + 1]) for i, a in enumerate(cmd) if a == "-ss"]
         self.assertAlmostEqual(ss[0], ss[1] + 0.083, places=3)
 
+    def test_el_inicio_del_fichero_no_se_cuenta_dos_veces(self):
+        """-ss ya cuenta desde el inicio del fichero (.mpg, .ts): solo se suma lo
+        que el vídeo empiece después. Igual en el servidor y en el agente."""
+        import worker
+        d = {"format": {"duration": "3600", "start_time": "1.400000"},
+             "streams": [{"codec_type": "video", "width": 720, "height": 576,
+                          "pix_fmt": "yuv420p", "start_time": "1.480000"}]}
+        self.assertAlmostEqual(jobs._video_offset(d, d["streams"][0]), 0.08)
+        for mod in (jobs, worker):
+            with mock.patch.object(mod.subprocess, "run",
+                                   return_value=mock.Mock(stdout=json.dumps(d))):
+                self.assertAlmostEqual(mod._ssim_info("x.ts")["off"], 0.08)
+
     def test_sin_ventana_util_avisa(self):
         with mock.patch.object(jobs, "_probe", return_value={
                 "format": {"duration": "3600"},
@@ -2799,12 +2842,25 @@ class TestColaPorPaginas(Base):
         self.add_job("e.mkv", status="error")
         self.add_job("b.mkv", kind="bench", status="done")      # las pruebas de velocidad no cuentan
 
+    def test_filtros_sustituidos_y_sin_sustituir(self):
+        self.conn.execute("DELETE FROM jobs")
+        self.conn.commit()
+        si = self.add_job("si.mkv", status="done", replaced=1)
+        no = self.add_job("no.mkv", status="done")
+        self.add_job("cola.mkv")
+        self.add_job("error.mkv", status="error")
+        c = jobs.job_counts()
+        self.assertEqual((c["replaced"], c["unreplaced"], c["done"]), (1, 1, 2))
+        self.assertEqual([j["id"] for j in jobs.list_jobs(50, "replaced")], [si])
+        self.assertEqual([j["id"] for j in jobs.list_jobs(50, "unreplaced")], [no])
+
     def test_cuenta_todos_aunque_devuelva_una_pagina(self):
         from fastapi.testclient import TestClient
         from app.main import app
         d = TestClient(app).get("/api/jobs").json()
         self.assertEqual(len(d["jobs"]), 200)
         self.assertEqual(d["counts"], {"": 482, "running": 1, "queued": 450, "done": 30,
+                                       "unreplaced": 30, "replaced": 0,
                                        "review": 5, "error": 1, "canceled": 0, "paused": 0})
         self.assertEqual(d["total"], 482)
         self.assertEqual(d["jobs"][0]["status"], "running")      # el orden de siempre
@@ -3610,6 +3666,94 @@ class TestColaCoherente(Base):
         with open(src, "rb") as fh:
             self.assertEqual(fh.read(), b"ORIGINAL")
 
+    def sustituido(self, nombre, dias, conversion=True):
+        """Trabajo sustituido hace `dias` días, con su copia en _Originales."""
+        copia = self.write(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas", nombre), b"ORIGINAL")
+        nuevo = os.path.join(LIB, "Peliculas", os.path.splitext(nombre)[0] + ".mkv")
+        if conversion:
+            self.write(nuevo, b"CONV")
+            self.addCleanup(lambda: os.path.exists(nuevo) and os.remove(nuevo))
+        jid = self.add_job(nombre, status="done", verify_ok=1, replaced=1, backup_path=copia,
+                           replaced_at=time.time() - dias * 86400,
+                           out_path=os.path.join(OUT, "Peliculas", os.path.basename(nuevo)),
+                           message=f"original sustituido (copia en {jobs.ORIGINALS_NAME})")
+        return jid, copia, nuevo
+
+    def test_las_copias_caducan_a_los_dias_de_ajustes(self):
+        vieja, c_vieja, conv = self.sustituido("Vieja.mpg", 4)
+        nueva, c_nueva, _ = self.sustituido("Nueva.mpg", 2)
+        ajena = self.write(os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas", "ajena.mkv"), b"X")
+        settings.update({"originals_keep_days": 0})
+        self.assertIsNone(jobs.purge_expired_originals())          # 0 = para siempre
+        self.assertTrue(os.path.exists(c_vieja))
+        settings.update({"originals_keep_days": 3})
+        r = jobs.purge_expired_originals()
+        self.assertEqual((r["deleted"], r["freed"], r["errors"]), (1, 8, []))
+        self.assertFalse(os.path.exists(c_vieja))
+        self.assertTrue(os.path.exists(conv))                      # la conversión no se toca
+        self.assertTrue(os.path.exists(c_nueva) and os.path.exists(ajena))
+        self.assertIs(jobs.job_has_backup(self.job(vieja)), False)
+        self.assertIs(jobs.job_has_backup(self.job(nueva)), True)
+        self.assertIn("se borró el original", jobs.undo_replace(vieja)[1])
+
+    def test_no_se_borra_la_copia_si_falta_la_conversion(self):
+        jid, copia, _ = self.sustituido("Unica.mpg", 30, conversion=False)
+        self.assertEqual(jobs.purge_originals()["deleted"], 0)
+        self.assertTrue(os.path.exists(copia))
+        self.assertIs(jobs.job_has_backup(self.job(jid)), True)
+        self.assertEqual(jobs.saved_originals(), {"count": 0, "size": 0, "orphan": 1})
+
+    def test_no_se_borra_nada_fuera_de_originales(self):
+        jid, _copia, nuevo = self.sustituido("Fuera.mpg", 30)
+        self.conn.execute("UPDATE jobs SET backup_path = ? WHERE id = ?", (nuevo, jid))
+        self.conn.commit()
+        self.assertEqual(jobs.purge_originals()["deleted"], 0)
+        self.assertTrue(os.path.exists(nuevo))
+
+    def test_la_retencion_no_deja_copias_sin_dueno(self):
+        jid, copia, _ = self.sustituido("Ret.mpg", 5)
+        settings.update({"retention_days": 1, "originals_keep_days": 10})
+        self.assertEqual(jobs.prune_finished(), 0)
+        settings.update({"originals_keep_days": 3})
+        jobs.purge_expired_originals()
+        self.assertEqual(jobs.prune_finished(), 1)
+        self.assertIsNone(self.job(jid))
+        self.assertFalse(os.path.exists(copia))
+
+    def test_la_retencion_no_pierde_copias_si_no_caducan(self):
+        jid, copia, _ = self.sustituido("Siempre.mpg", 5)
+        settings.update({"retention_days": 1, "originals_keep_days": 0})
+        self.assertEqual(jobs.prune_finished(), 0)
+        self.assertIsNotNone(self.job(jid))
+        self.assertEqual(jobs.saved_originals()["count"], 1)
+        self.assertEqual(jobs.purge_originals()["deleted"], 1)
+        self.assertEqual(jobs.prune_finished(), 1)
+        self.assertIsNone(self.job(jid))
+
+    def test_un_enlace_en_originales_no_saca_la_purga_fuera(self):
+        fuera = tempfile.mkdtemp(prefix="fuera-")
+        self.addCleanup(shutil.rmtree, fuera, True)
+        victima = self.write(os.path.join(fuera, "V.mpg"), b"ORIGINAL")
+        jid, _copia, _ = self.sustituido("V.mpg", 30)
+        carpeta = os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas")
+        shutil.rmtree(carpeta)
+        os.symlink(fuera, carpeta)
+        self.addCleanup(lambda: os.path.islink(carpeta) and os.unlink(carpeta))
+        self.assertEqual(jobs.saved_originals(), {"count": 0, "size": 0, "orphan": 0})
+        self.assertEqual(jobs.purge_originals()["deleted"], 0)
+        self.assertTrue(os.path.exists(victima))
+
+    def test_borrar_copias_ahora_pide_confirmacion(self):
+        from app.main import app
+        from fastapi.testclient import TestClient
+        c = TestClient(app)
+        _jid, copia, _ = self.sustituido("Ya.mpg", 0)
+        self.assertEqual(c.get("/api/originals").json(), {"count": 1, "size": 8, "orphan": 0})
+        self.assertEqual(c.post("/api/originals/purge", json={}).status_code, 400)
+        self.assertTrue(os.path.exists(copia))
+        self.assertEqual(c.post("/api/originals/purge", json={"confirm": True}).json()["deleted"], 1)
+        self.assertFalse(os.path.exists(copia))
+
     def test_sin_copia_lo_dice(self):
         jid = self.add_job("S.mkv", status="done", verify_ok=1, replaced=1,
                            out_path=os.path.join(OUT, "Peliculas", "S.mkv"),
@@ -4094,6 +4238,43 @@ class TestPruebaConversion(Base):
         self.assertNotIn(ids[0], [x["id"] for x in jobs.list_jobs(50)])
         self.assertEqual(jobs.job_counts()[""], 1)
         self.assertEqual(len(jobs.list_tests()), 1)
+
+    def test_lanzar_otra_prueba_mientras_una_se_prepara(self):
+        a = self.write(os.path.join(LIB, "Peliculas", "par-a.mkv"), b"O" * 100)
+        b = self.write(os.path.join(LIB, "Peliculas", "par-b.mkv"), b"O" * 100)
+        cortando, soltar = threading.Event(), threading.Event()
+        a_la_vez, activos, res = [], [], {}
+
+        def monta(path, inicios, seconds, ext):
+            activos.append(path)
+            a_la_vez.append(len(activos))
+            cortando.set()
+            soltar.wait(5)
+            activos.remove(path)
+            return self.write(os.path.join(OUT, "pruebas", f".fuente-{os.path.basename(path)}"),
+                              b"S" * 60)
+
+        def lanza(clave, ruta):
+            res[clave] = jobs.start_test([ruta], "AV1 Prueba", "local")
+
+        with mock.patch.object(jobs, "_probe_duration", return_value=3600.0), \
+                mock.patch.object(jobs, "_cut_test_montage", side_effect=monta), \
+                mock.patch.object(jobs, "_add_motion_test", return_value=None), \
+                mock.patch.object(jobs, "start_worker", lambda: None):
+            t1 = threading.Thread(target=lanza, args=("a", a))
+            t1.start()
+            self.assertTrue(cortando.wait(5))
+            t2 = threading.Thread(target=lanza, args=("b", b))
+            t2.start()
+            # la misma que aún se está cortando no se duplica
+            ids, skipped = jobs.start_test([a], "AV1 Prueba", "local")
+            self.assertEqual((ids, [s["reason"] for s in skipped]), ([], ["queued"]))
+            soltar.set()
+            t1.join(5)
+            t2.join(5)
+        self.assertEqual([len(res[k][0]) for k in ("a", "b")], [1, 1])
+        self.assertEqual(max(a_la_vez), 1, "los fragmentos se cortan de uno en uno")
+        self.assertEqual(jobs._test_cutting, set())
 
     def test_movimiento_se_prepara_sin_bloquear_la_prueba(self):
         src = self.write(os.path.join(LIB, "Peliculas", "peli-movil2.mkv"), b"O" * 100)
@@ -4682,6 +4863,64 @@ class TestRevision150(Base):
         self.assertEqual(avisos(("DV", 8), "svt_av1_10bit"), [])           # DV pasa
         self.assertIn("HDR10", avisos(("DV", 8), "qsv_av1_10bit")[0])     # DV 8 → HDR10
         self.assertIn("perfil 5", avisos(("DV", 5), "nvenc_h265_10bit")[0])
+
+    def test_solo_desentrelaza_lo_entrelazado_si_el_perfil_no_lo_hace(self):
+        def anade(orden, filtro):
+            nodo = {"VideoEncoder": "x264"}
+            if filtro:
+                nodo["PictureDeinterlaceFilter"] = filtro
+            with mock.patch.object(jobs, "_field_order", return_value=orden), \
+                    mock.patch.object(jobs, "_preset_node", return_value=nodo):
+                self.assertEqual(bool(jobs.video_notes("/x.mpg", "P")),
+                                 jobs.adds_deinterlace("/x.mpg", "P"))
+                return jobs.adds_deinterlace("/x.mpg", "P")
+        for orden in ("tt", "bb", "tb", "bt"):
+            self.assertTrue(anade(orden, "off"))
+        self.assertTrue(anade("tt", None))                 # sin la clave, HandBrake no filtra
+        for filtro in ("decomb", "yadif", "bwdif"):
+            self.assertFalse(anade("tt", filtro))          # manda el perfil
+        self.assertFalse(anade("progressive", "off"))
+        self.assertFalse(anade("", "off"))                 # ffprobe no lo dice: no se inventa
+
+    def test_el_filtro_va_en_la_orden_de_handbrake(self):
+        src = self.write(os.path.join(LIB, "Peliculas", "ent.mpg"), b"O")
+        self.addCleanup(os.remove, src)
+        jid = self.add_job("ent.mpg")
+        for orden, hay in (("tt", True), ("progressive", False)):
+            with mock.patch.object(jobs, "_field_order", return_value=orden), \
+                    mock.patch.object(jobs, "_audio_plan", return_value=([], "")):
+                cmd, _out, nota = jobs._build_cmd(self.job(jid))
+            self.assertEqual("--decomb" in cmd and "--comb-detect" in cmd, hay)
+            self.assertEqual("desentrelazado" in nota, hay)
+
+    def test_ssim_de_entrelazado_vale_la_mejor_referencia(self):
+        import worker
+        salida = mock.Mock(stderr="SSIM Y:0.9 All:0.95 (13)\nSSIM Y:0.9 All:0.986 (18)")
+        for mod in (jobs, worker):
+            with mock.patch.object(mod.subprocess, "run", return_value=salida) as run:
+                self.assertEqual(mod._ssim_ventana("a", "b", 8, 8, "yuv420p", 0, 1, ent=True), 0.986)
+            self.assertIn("yadif", " ".join(run.call_args.args[0]))
+            with mock.patch.object(mod.subprocess, "run", return_value=salida) as run:
+                mod._ssim_ventana("a", "b", 8, 8, "yuv420p", 0, 1)
+            self.assertNotIn("yadif", " ".join(run.call_args.args[0]))
+
+    def test_field_order_completa_las_filas_antiguas(self):
+        ruta = os.path.join(jobs.LIBRARY_ROOT, "antigua.mpg")
+        self.conn.execute("INSERT OR REPLACE INTO files (path, dir, name) VALUES (?, ?, ?)",
+                          (ruta, os.path.dirname(ruta), "antigua.mpg"))
+        self.conn.commit()
+        info = {"streams": [{"codec_type": "video", "field_order": "tt"}]}
+        with mock.patch.object(jobs, "_probe", return_value=info) as probe:
+            self.assertEqual(jobs._field_order(ruta), "tt")
+            self.assertEqual(jobs._field_order(ruta), "tt")
+        self.assertEqual(probe.call_count, 1)              # la segunda ya sale de la base
+
+    def test_el_nombre_final_lleva_la_extension_de_la_salida(self):
+        job = {"name": "Peli.mpg", "out_path": "/output/Peli.mkv"}
+        self.assertEqual(jobs._final_name(job), "Peli.mkv")
+        self.assertIn("Peli.mkv", jobs._done_message(job, 10, True, []))
+        self.assertEqual(jobs._final_name(dict(job, out_name="Otra")), "Otra.mkv")
+        self.assertEqual(jobs._final_name({"name": "Peli.mpg", "out_path": None}), "Peli.mpg")
 
     def test_hdr_info_usa_el_escaneo_si_no_es_dolby_vision(self):
         ruta = os.path.join(jobs.LIBRARY_ROOT, "hdr.mkv")

@@ -443,6 +443,10 @@ tbody tr.sel{background:color-mix(in srgb,var(--accent) 12%,transparent)}
 .jpickall:hover{color:var(--txt)}
 .jobtop .jobname{flex:1}
 .jobname.renamable{cursor:text;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+.jobname.renamable:not(.renaming){flex:0 1 auto;min-width:0}
+.jrenamebtn{flex:none;margin-right:auto;display:inline-flex;align-items:center;gap:5px}
+.jobname.renaming~.jrenamebtn{display:none}
+.ico-edit{width:12px;height:12px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M4 20l1-4L16.5 4.5l3 3L8 19z'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M4 20l1-4L16.5 4.5l3 3L8 19z'/%3E%3C/svg%3E") center/contain no-repeat}
 .jobname.renaming{display:flex;align-items:center;gap:2px;overflow:visible}
 .jobname .jrename{flex:1;min-width:0;font:inherit;font-weight:600;padding:2px 6px}
 .jobname.renamed{display:flex;align-items:baseline;gap:10px;min-width:0}
@@ -797,6 +801,7 @@ input.invalid{border-color:var(--h264) !important;box-shadow:0 0 0 1px var(--h26
 .tadd{background:none;border:0;color:var(--accent);cursor:pointer;font-size:12px;padding:0;align-self:flex-start}
 .twarn{color:var(--h264);font-size:12px;margin-top:6px}
 .hdrwarn{margin:10px 0;padding:8px 10px;border:1px solid var(--h264);border-radius:8px;color:var(--h264);background:color-mix(in srgb,var(--h264) 10%,transparent);display:grid;gap:6px}
+.hdrwarn.info{border-color:var(--line);color:var(--text);background:transparent}
 .hdrwarn .small{color:var(--muted,inherit);opacity:.85;margin-top:2px}
 .tagsel{color:var(--accent);border:1px solid var(--accent);border-radius:6px;padding:0 6px;font-size:11px;margin-left:6px}
 .rulesbar{border:1px solid var(--accent);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:7px;
@@ -1059,6 +1064,10 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
 .job.queued .qmove{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}
 @media (max-width:700px){
   .jobtop{flex-wrap:wrap}
+  /* en el móvil el botón de renombrar es solo el lápiz: el nombre manda */
+  .jobname.renamable:not(.renaming){flex:1}
+  .jobtop .btn.jrenamebtn{font-size:0;gap:0;margin-right:0;padding:6px 8px}
+  .jrenamebtn .ico-edit{width:14px;height:14px}
   .jbadges{order:3;width:100%}
   .top{padding:10px 16px;gap:8px 12px}
   /* marca y «Rescanear» arriba; pestañas en su carril; búsqueda a lo ancho */

@@ -845,6 +845,12 @@ Solo aparece en trabajos **terminados y verificados**. Al pulsarlo:
 2. La conversión ocupa el lugar del original (mismo nombre y extensión).
 3. Si ese trabajo guardó respaldo, el botón cambia a **Deshacer sustitución**,
    que lo revierte todo (aunque después hayas desmarcado «Guardar copia»).
+4. La copia se guarda **para siempre** por defecto. Si quieres que caduque,
+   pon días en Ajustes → Conversión → «Borrar esas copias a los (días)» (se
+   cuentan desde que se sustituyó cada vídeo; `0` = guardarla siempre) y desde
+   que se borra ya no se puede deshacer. **Borrar copias ahora**, al lado, las
+   borra todas sin esperar. No se toca la copia si la conversión ya no está en la
+   biblioteca, ni lo que haya en `_Originales` que no sea de un trabajo de la Cola.
 
 Si un mismo fichero tiene dos conversiones terminadas, en un lote solo se
 sustituye con una: la otra se rechaza diciendo por qué.

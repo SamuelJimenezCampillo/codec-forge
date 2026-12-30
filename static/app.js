@@ -737,7 +737,7 @@ function renderSelbar() {
   document.body.style.paddingBottom = inLib ? "70px" : "";
   $("#convert").disabled = n === 0 || !!state.convertBusy;
   const tb = $("#testconv");
-  if (tb) tb.disabled = n === 0 || !!state.testBusy;
+  if (tb) tb.disabled = n === 0;
   if ($("#newpreset")) $("#newpreset").disabled = n === 0;
   $("#clearsel").disabled = n === 0;
   if (n === 0) {
@@ -1743,20 +1743,21 @@ function tracksAction(el) {
 // Abre el panel. `groups`: [{names, sample, plan, sel, items}]. `onOk(groups)`
 // devuelve un error (texto) para seguir en el panel, o null para cerrarlo.
 // Avisos de HDR / Dolby Vision de la previsualización, agrupados por mensaje
-function hdrWarningsHtml(items) {
+// (`clave` = «hdr») o lo que la app hará por su cuenta (`clave` = «info»)
+function hdrWarningsHtml(items, clave = "hdr") {
   const porAviso = new Map();
-  (items || []).forEach((it) => (it.hdr || []).forEach((w) => {
+  (items || []).forEach((it) => (it[clave] || []).forEach((w) => {
     if (!porAviso.has(w)) porAviso.set(w, []);
     porAviso.get(w).push(it.name);
   }));
   return [...porAviso.entries()].map(([w, nombres]) => {
     const lista = nombres.slice(0, 5).map(esc).join(", ")
       + (nombres.length > 5 ? L(` y ${nombres.length - 5} más`, ` and ${nombres.length - 5} more`) : "");
-    return `<div>⚠ <b>${esc(w)}</b><div class="small">${lista}</div></div>`;
+    return `<div>${clave === "hdr" ? "⚠" : "ℹ"} <b>${esc(w)}</b><div class="small">${lista}</div></div>`;
   }).join("");
 }
 
-function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk, hdr }) {
+function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk, hdr, info }) {
   tracksUI.groups = groups;
   tracksUI.opts = opts || {};
   tracksUI.onOk = onOk;
@@ -1766,6 +1767,8 @@ function openTracksPanel({ title, help, okLabel, note, groups, opts, onOk, hdr }
   $("#trackshelp").textContent = help || "";
   const hdrBox = $("#trackshdr");
   if (hdrBox) { hdrBox.innerHTML = hdr || ""; hdrBox.hidden = !hdr; }
+  const infoBox = $("#tracksinfo");
+  if (infoBox) { infoBox.innerHTML = info || ""; infoBox.hidden = !info; }
   $("#tracksnote").textContent = note || "";
   $("#tracksok").textContent = okLabel;
   $("#trackscancel").textContent = L("Cancelar", "Cancel");
@@ -1900,7 +1903,7 @@ $("#convert").addEventListener("click", async () => {
                 "What is ticked is what the profile would do (minus director's commentary). Open a group to pick tracks and how each audio comes out: it only applies to these conversions."),
         note: pv.unchecked ? L(`${pv.unchecked} sin comprobar: irán con el perfil`, `${pv.unchecked} not checked: they use the profile`) : "",
         okLabel: L(`Encolar ${total}`, `Queue ${total}`),
-        groups: grupos, opts, hdr: hdrWarningsHtml(pv.items),
+        groups: grupos, opts, hdr: hdrWarningsHtml(pv.items), info: hdrWarningsHtml(pv.items, "info"),
         onOk: (gs) => {
           const tracks = {};
           gs.forEach((g) => {
@@ -2102,7 +2105,7 @@ async function openVideo(job) {
   player.external = false;
   player.compat = false;
   player.vcodec = "";
-  $("#videotitle").textContent = job.out_name ? job.out_name + jobOutExt(job) : (job.name || "");
+  $("#videotitle").textContent = jobNewName(job) || job.name || "";
   $("#videopath").textContent = job.out_path || "";
   $("#videonote").textContent = "";
   $("#videoaudiobox").hidden = true;
@@ -2232,6 +2235,13 @@ async function replaceBlocked() {
   return true;
 }
 
+// hasta cuándo se puede deshacer, para las preguntas de sustituir
+function undoLimitTxt() {
+  const n = Number((state.system || {}).originals_keep_days) || 0;
+  return n ? L(`se puede deshacer durante ${n} día${n === 1 ? "" : "s"}`, `it can be undone for ${n} day${n === 1 ? "" : "s"}`)
+    : L("se puede deshacer", "it can be undone");
+}
+
 function replaceConfirmHtml(job, keep) {
   const ahorro = job.size && job.out_size ? Math.round((1 - job.out_size / job.size) * 100) : null;
   const cambiaNombre = finalLibraryName(job) !== job.name;
@@ -2241,9 +2251,9 @@ function replaceConfirmHtml(job, keep) {
       <div class="cfile new"><small>${L("Queda en la biblioteca", "Stays in the library")}</small><b>${esc(finalLibraryName(job))}</b>
         <span class="dim">${fmtSize(job.out_size)}${ahorro != null ? ` · <b class="${ahorro >= 0 ? "cgood" : "cbad"}">${ahorro >= 0 ? "−" : "+"}${Math.abs(ahorro)} %</b>` : ""}</span></div>
     </div>
-    ${cambiaNombre ? `<div class="cnote">✎ ${L("Con el nombre nuevo que le diste.", "With the new name you gave it.")}</div>` : ""}
+    ${cambiaNombre && job.out_name ? `<div class="cnote">✎ ${L("Con el nombre nuevo que le diste.", "With the new name you gave it.")}</div>` : ""}
     ${keep
-      ? `<div class="cnote">${L("El original se mueve a <code>_Originales</code>: se puede deshacer.", "The original is moved to <code>_Originales</code>: it can be undone.")}</div>`
+      ? `<div class="cnote">${L("El original se mueve a <code>_Originales</code>", "The original is moved to <code>_Originales</code>")}: ${undoLimitTxt()}.</div>`
       : `<div class="cwarn">⚠ ${L("El original se <b>borra para siempre</b>. No se puede deshacer.", "The original is <b>deleted forever</b>. It cannot be undone.")}</div>`}`;
 }
 
@@ -2472,8 +2482,8 @@ function testCardHtml(t) {
 function renderTests(list) {
   const box = $("#tests");
   if (!box) return;
-  const pendientes = (state.testStarting || []).map((p, i) => ({
-    ...p, id: `pend${i}`, pending: true, status: "preparing", progress: 0,
+  const pendientes = (state.testStarting || []).map((p) => ({
+    ...p, pending: true, status: "preparing", progress: 0,
   }));
   if (state.testFilter || state.testQ) {     // al filtrar, al momento con lo cargado
     const ids = new Set(filteredTests().map((t) => t.id));
@@ -2826,84 +2836,89 @@ $("#testsclear").addEventListener("click", async () => {
   pollTests();
 });
 
+// Se puede lanzar otra mientras una se prepara: cada tanda lleva sus tarjetas
+// provisionales, y la selección se suelta ya para poder marcar los siguientes.
+let testLaunchSeq = 0;
 $("#testconv").addEventListener("click", async () => {
-  if (state.testBusy) return;
   const paths = [...state.selected];
   if (!paths.length) return;
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
-  state.testBusy = true;
-  const btn = $("#testconv");
-  btn.disabled = true;
+  const preset = state.preset, worker = state.worker;
+  const sizes = new Map(paths.map((p) => [p, state.selSizes.get(p)]));
+  const launch = ++testLaunchSeq;
   // La tarjeta aparece ya en Prueba; se rellena cuando el servidor corta los
   // fragmentos y encola el trabajo (igual que la ventana del afinado).
-  const presetName = ((state.presets || []).find((p) => p.full === state.preset) || {}).name
-    || state.preset;
+  const presetName = ((state.presets || []).find((p) => p.full === preset) || {}).name || preset;
   // que la nueva no quede escondida por un filtro o una búsqueda
   state.testFilter = state.testQ = $("#testsearch").value = "";
   state.testSel.clear();
-  state.testStarting = paths.map((path) => ({
+  state.testStarting = [...paths.map((path, i) => ({
+    id: `pend${launch}-${i}`,
+    launch,
     name: String(path).split("/").pop(),
     path,
-    preset_full: state.preset,
+    preset_full: preset,
     preset: presetName,
-    worker: state.worker || "local",
+    worker: worker || "local",
     duration: 60,
-  }));
+  })), ...(state.testStarting || [])];
+  state.selected.clear();
+  state.selSizes.clear();
+  state.allSelView = "";
+  markRows(false);
+  syncSelectAll();
+  renderSelbar();
   setView("tests");
   renderTests(state.tests || []);
+
+  let r = null, d = {};
   try {
-    let r, d;
-    try {
-      r = await fetch("/api/tests", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paths, preset: state.preset, worker: state.worker }),
-      });
-      d = await r.json().catch(() => ({}));
-    } catch (e) {
-      state.testStarting = [];
-      renderTests(state.tests || []);
-      setView("lib");
-      toast(L("No se pudo lanzar la prueba", "Could not start the test"), "bad");
-      return;
+    r = await fetch("/api/tests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths, preset, worker }),
+    });
+    d = await r.json().catch(() => ({}));
+  } catch (e) { r = null; }
+  state.testStarting = state.testStarting.filter((p) => p.launch !== launch);
+  if (!r || !r.ok || !d.created) {
+    // no salió ninguna: vuelven a quedar marcados, sin pisar lo que se haya
+    // marcado entretanto ni sacar a nadie de la pestaña en la que esté
+    if (!state.selected.size) {
+      paths.forEach((p) => { state.selected.add(p); if (sizes.get(p) != null) state.selSizes.set(p, sizes.get(p)); });
     }
-    if (!r.ok) {
-      state.testStarting = [];
-      renderTests(state.tests || []);
-      setView("lib");
-      toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad");
-      return;
-    }
-    state.testStarting = [];
-    const sk = d.skipped || [];
-    let msg = L(`${d.created} prueba(s) en marcha: tres fragmentos de 20 s del vídeo`,
-               `${d.created} test(s) running: three 20 s clips from the video`);
-    const por = {};
-    sk.forEach((s) => { por[s.reason] = (por[s.reason] || 0) + 1; });
-    if (por.outside) msg += L(` · ${por.outside} fuera de la biblioteca`, ` · ${por.outside} outside the library`);
-    if (por.queued) msg += L(` · ${por.queued} ya tienen una prueba en marcha`, ` · ${por.queued} already have a test running`);
-    if (por.missing) msg += L(` · ${por.missing} no existen`, ` · ${por.missing} do not exist`);
-    if (por.probe) msg += L(` · ${por.probe} sin duración legible`, ` · ${por.probe} with unreadable duration`);
-    if (por.cut) {
-      msg += L(` · ${por.cut} no se pudieron cortar`, ` · ${por.cut} could not be cut`);
-      if (!d.created && sk.length === 1 && sk[0].detail) msg += `: ${sk[0].detail}`;
-    }
-    toast(msg, d.created ? "ok" : "bad", sk.length ? 9000 : 5000);
-    if (d.created) {
-      state.selected.clear();
-      state.selSizes.clear();
-      state.allSelView = "";
-      markRows(false);
-      syncSelectAll();
-      setView("tests");
-    } else {
-      renderTests(state.tests || []);
-      setView("lib");
-    }
-  } finally {
-    state.testBusy = false;
+    if (state.view === "tests" && !state.testStarting.length) setView("lib");
+    $$("input.pick").forEach((cb) => {
+      cb.checked = state.selected.has(cb.dataset.path);
+      cb.closest("tr").classList.toggle("sel", cb.checked);
+    });
+    syncSelectAll();
     renderSelbar();
   }
+  renderTests(state.tests || []);
+  if (!r || !r.ok) {
+    toast(d.detail || L("No se pudo lanzar la prueba", "Could not start the test"), "bad");
+    return;
+  }
+  const sk = d.skipped || [];
+  const avisos = d.warnings || [];
+  let msg = L(`${d.created} prueba(s) en marcha: tres fragmentos de 20 s del vídeo`,
+             `${d.created} test(s) running: three 20 s clips from the video`);
+  const por = {};
+  sk.forEach((s) => { por[s.reason] = (por[s.reason] || 0) + 1; });
+  if (por.outside) msg += L(` · ${por.outside} fuera de la biblioteca`, ` · ${por.outside} outside the library`);
+  if (por.queued) msg += L(` · ${por.queued} ya tienen una prueba en marcha`, ` · ${por.queued} already have a test running`);
+  if (por.missing) msg += L(` · ${por.missing} no existen`, ` · ${por.missing} do not exist`);
+  if (por.probe) msg += L(` · ${por.probe} sin duración legible`, ` · ${por.probe} with unreadable duration`);
+  if (por.cut) {
+    msg += L(` · ${por.cut} no se pudieron cortar`, ` · ${por.cut} could not be cut`);
+    if (!d.created && sk.length === 1 && sk[0].detail) msg += `: ${sk[0].detail}`;
+  }
+  avisos.forEach((a) => { msg += ` · ⚠ ${a}`; });
+  (d.notes || []).forEach((n) => { msg += ` · ${n}`; });
+  toast(msg, d.created && !avisos.length ? "ok" : "bad",
+        avisos.length ? 12000 : (sk.length || (d.notes || []).length ? 9000 : 5000));
+  if (state.view === "tests") pollTests();
 });
 
 $("#tests").addEventListener("click", async (e) => {
@@ -3367,6 +3382,9 @@ const JOB_FILTERS = [
     test: (j) => j.status === "running" && ("paused" in j ? j.paused : !!(j.pause_requested || j.pause_manual || j.pause_auto)) },
   { key: "queued", dot: "#8a94a6", es: "En cola", en: "Queued", test: (j) => j.status === "queued" },
   { key: "done", dot: "#3fb950", es: "Terminados", en: "Done", test: (j) => j.status === "done" },
+  // de los terminados: los que esperan a «Sustituir original» y los ya sustituidos
+  { key: "unreplaced", dot: "#a371f7", es: "Sin sustituir", en: "Not replaced", test: (j) => j.status === "done" && !j.replaced },
+  { key: "replaced", dot: "#39c5cf", es: "Sustituidos", en: "Replaced", test: (j) => j.status === "done" && !!j.replaced },
   // terminados cuya verificación no salió bien del todo (el «⚠ revisar»)
   { key: "review", dot: "#d29922", es: "A revisar", en: "To check", test: (j) => j.status === "done" && j.verify_ok !== 1 },
   { key: "error", dot: "#f85149", es: "Con error", en: "Failed", test: (j) => j.status === "error" },
@@ -3474,16 +3492,28 @@ jobsMoreObs.observe($("#jobsmore"));
 // ¿Se puede renombrar la conversión? Terminada, verificada o no, sin sustituir
 // y con el fichero en disco (lo comprueba el servidor otra vez).
 function canRenameJob(j) {
-  return j.status === "done" && !j.replaced && !!j.out_path && !["bench", "test"].includes(j.kind || "");
+  if (j.replaced || ["bench", "test"].includes(j.kind || "")) return false;
+  return ["queued", "running"].includes(j.status) || (j.status === "done" && !!j.out_path);
 }
 
 function jobOutExt(j) {
   const m = /(\.[^./\\]+)$/.exec(j.out_path || "");
-  return m ? m[1] : "";
+  if (m) return m[1];
+  // aún no ha empezado: la del formato de su perfil
+  const p = (state.presets || []).find((x) => x.full === j.preset_full);
+  return p ? { av_mp4: ".mp4", av_webm: ".webm" }[p.format] || ".mkv" : "";
 }
 
 function jobStem(name) {
   return String(name || "").replace(/\.[^./\\]+$/, "");
+}
+
+// el fichero que sale: con otro nombre (renombrado) o con otra extensión que
+// el original («Peli.mpg» → «Peli.mkv»). null si se llama igual o aún no hay
+function jobNewName(j) {
+  if (!(j.out_name && j.status === "queued") && (!["running", "done"].includes(j.status) || !jobOutExt(j))) return null;
+  const fin = finalLibraryName(j);
+  return fin === j.name ? null : fin;
 }
 
 // doble toque (o doble clic) en el nombre: un campo para el nombre final
@@ -3517,8 +3547,11 @@ function startJobRename(id) {
         const d = await r.json().catch(() => ({}));
         j.out_path = d.out_path;
         j.out_name = d.out_name;
-        toast(L("Renombrado: al sustituir, el fichero final se llamará así",
-                "Renamed: on replace, the final file will be called this"), "ok");
+        toast(j.status === "done"
+          ? L("Renombrado: al sustituir, el fichero final se llamará así",
+              "Renamed: on replace, the final file will be called this")
+          : L("Apuntado: la conversión se llamará así al terminar",
+              "Saved: the conversion will get this name when it finishes"), "ok");
       }
     }
     state.jobRename = null;
@@ -3712,12 +3745,14 @@ function renderJobs() {
     // el motivo de un error o una cancelación no se esconde
     const msgFuera = (j.status === "error" || j.status === "canceled") ? msg : "";
     const enCurso = j.status === "running" || isReplacing;
+    const nuevo = jobNewName(j);
     return `<div class="job ${j.status}${isReplacing ? " replacing" : ""}">
       <div class="jobtop">
         <label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" class="jpickbox" data-id="${j.id}"${state.jobSel.has(j.id) ? " checked" : ""}></label>
-        <div class="jobname${canRenameJob(j) ? " renamable" : ""}${j.out_name ? " renamed" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc((j.out_name ? `${j.out_name}${jobOutExt(j)}\n${L("antes", "was")}: ${j.name}` : j.name) + (canRenameJob(j) ? "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : ""))}">${j.out_name
-          ? `<span class="jnew">${esc(j.out_name + jobOutExt(j))}</span><s class="jold">${esc(j.name)}</s>`
+        <div class="jobname${canRenameJob(j) ? " renamable" : ""}${nuevo ? " renamed" : ""}"${canRenameJob(j) ? ` data-rename="${j.id}"` : ""} title="${esc((nuevo ? `${nuevo}\n${L("antes", "was")}: ${j.name}` : j.name) + (canRenameJob(j) ? "\n" + L("Doble toque para cambiar el nombre del fichero final", "Double-tap to change the final file name") : ""))}">${nuevo
+          ? `<span class="jnew">${esc(nuevo)}</span><s class="jold">${esc(j.name)}</s>`
           : esc(j.name)}</div>
+        ${canRenameJob(j) ? `<button class="btn tiny ghost jrenamebtn" type="button" data-renamebtn="${j.id}" aria-label="${esc(L("Renombrar", "Rename"))}" title="${esc(L("Cambiar el nombre del fichero final", "Change the final file name"))}"><span class="ico-edit" aria-hidden="true"></span>${L("Renombrar", "Rename")}</button>` : ""}
         <span class="jbadges">${ahorroHtml}${calidad}${verifChip}</span>
         <span class="st ${stClass}">${isReplacing ? L("sustituyendo", "replacing") : stLabel}</span>
       </div>
@@ -3752,6 +3787,8 @@ function renderJobs() {
     if (el) el.scrollTop = top;
   });
 
+  box.querySelectorAll("[data-renamebtn]").forEach((el) =>
+    el.addEventListener("click", () => startJobRename(el.dataset.renamebtn)));
   // doble toque propio: en el móvil el dblclick no siempre llega
   box.querySelectorAll(".jobname[data-rename]").forEach((el) => {
     let ultimo = 0;
@@ -4188,7 +4225,7 @@ $("#bulkreplace").addEventListener("click", async () => {
       return;
     }
     const aviso = p.keep_originals
-      ? L("Se moverán los originales a _Originales (se puede deshacer):", "Originals will be moved to _Originales (can be undone):")
+      ? L(`Se moverán los originales a _Originales (${undoLimitTxt()}).`, `Originals will be moved to _Originales (${undoLimitTxt()}).`)
       : L("Se BORRARÁN estos originales definitivamente (no se puede deshacer):", "These originals will be PERMANENTLY DELETED (cannot be undone):");
     // con cientos, 100 nombres dejaban la pregunta fuera de la pantalla
     const lineas = okList.slice(0, 12).map((o) => "· " + o.name);
@@ -5167,6 +5204,18 @@ function renderSettings() {
       ${check("setkeep", st.keep_originals, L("Guardar copia del original al sustituir", "Keep a backup of the original when replacing"))}
       ${st.originals_problem ? `<div class="cwarn">⚠ ${esc(st.originals_problem)}</div>` : ""}
       <div class="setrow">
+        <label for="setkeepdays">${L("Borrar esas copias a los (días)", "Delete those copies after (days)")}</label>
+        <div>
+          <div class="jobactions">
+            <input id="setkeepdays" type="number" min="0" max="3650" value="${Number(st.originals_keep_days ?? 0)}">
+            <button class="btn tiny danger" id="setpurge" type="button" disabled>${L("Borrar copias ahora", "Delete copies now")}</button>
+          </div>
+          <div class="dim small" id="setpurgeinfo"></div>
+          <div class="dim small">${L("Cuentan desde que se sustituyó cada vídeo. Una vez borrada la copia, ya no se puede deshacer la sustitución. 0 = guardarlas siempre.",
+                                     "Counted from when each video was replaced. Once the copy is deleted, the replacement can no longer be undone. 0 = keep them forever.")}</div>
+        </div>
+      </div>
+      <div class="setrow">
         <label>${L("Conversiones a la vez", "Jobs at once")}</label>
         <div id="setslots">
           ${(() => {
@@ -5550,6 +5599,7 @@ function renderSettings() {
   if ($("#setssimretry")) $("#setssimretry").addEventListener("change", syncSsimOpts);
   syncSsimOpts();
   loadPerformance();
+  loadOriginals();
   syncBench();
   settingsNav();
 }
@@ -5789,6 +5839,51 @@ document.addEventListener("click", (e) => {
   }
 });
 
+// copias de originales: cuántas hay y botón para borrarlas ya
+async function loadOriginals() {
+  const btn = $("#setpurge"), info = $("#setpurgeinfo");
+  if (!btn) return null;
+  let d;
+  try {
+    const r = await fetch("/api/originals");
+    if (!r.ok) return null;
+    d = await r.json();
+  } catch (e) { return null; }
+  btn.disabled = !d.count;
+  info.textContent = (d.count
+    ? L(`Ahora hay ${d.count} copia${d.count === 1 ? "" : "s"}: ${fmtSize(d.size)}.`, `There ${d.count === 1 ? "is 1 copy" : `are ${d.count} copies`} now: ${fmtSize(d.size)}.`)
+    : L("Ahora no hay copias que borrar.", "There are no copies to delete now."))
+    + (d.orphan ? " " + L(`${d.orphan} no se borran porque su conversión ya no está en la biblioteca.`,
+                          `${d.orphan} are kept because their conversion is no longer in the library.`) : "");
+  return d;
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("#setpurge");
+  if (!b || b.disabled) return;
+  const d = await loadOriginals();
+  if (!d || !d.count) return;
+  if (!await askConfirm({
+    title: L("¿Borrar las copias de los originales?", "Delete the copies of the originals?"),
+    text: L(`Se BORRARÁN ${d.count} (${fmtSize(d.size)}) de _Originales, también las recientes. No se puede deshacer, y esas sustituciones tampoco se podrán deshacer.`,
+            `${d.count} (${fmtSize(d.size)}) will be DELETED from _Originales, recent ones included. This cannot be undone, and those replacements can no longer be undone either.`),
+    ok: L(`Borrar ${d.count}`, `Delete ${d.count}`), danger: true,
+  })) return;
+  b.disabled = true;
+  const r = await fetch("/api/originals/purge", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true }),
+  }).catch(() => null);
+  const res = r ? await r.json().catch(() => ({})) : {};
+  if (!r || !r.ok) toast(res.detail || L("No se pudieron borrar", "Could not delete them"), "bad");
+  else {
+    const errs = res.errors || [];
+    toast(L(`${res.deleted} borrada(s) · ${fmtSize(res.freed)} liberados`, `${res.deleted} deleted · ${fmtSize(res.freed)} freed`)
+      + (errs.length ? ` · ${reasonsText(errs)}` : ""), errs.length ? "bad" : "ok", errs.length ? 9000 : 5000);
+  }
+  loadOriginals();
+  pollJobs();
+});
+
 $("#settingssave").addEventListener("click", async () => {
   const values = {
     lang: $("#setlang").value,
@@ -5801,6 +5896,7 @@ $("#settingssave").addEventListener("click", async () => {
     audio_prefer_lightest: $("#setlightest").checked,
     default_preset: $("#setpreset").value,
     keep_originals: $("#setkeep").checked,
+    originals_keep_days: Number($("#setkeepdays").value || 0),
     price_kwh: Number(String($("#setprice").value).replace(",", ".") || 0),
     ssim_auto: $("#setssimauto").checked,
     ssim_midcheck: $("#setssimmid").checked,
@@ -5904,6 +6000,7 @@ $("#settingssave").addEventListener("click", async () => {
       auto_replace_ssim: L("SSIM mínimo para sustituir", "Minimum SSIM to replace"),
       price_kwh: L("Precio de la luz", "Electricity price"),
       retention_days: L("Días de retención", "Retention days"),
+      originals_keep_days: L("Borrar esas copias a los (días)", "Delete those copies after (days)"),
       notify_group_minutes: L("Agrupar avisos", "Group notices"),
       worker_slots: L("Conversiones a la vez", "Jobs at once"),
       worker_watts: L("Consumo de cada máquina", "Consumption per machine"),
