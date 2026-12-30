@@ -112,6 +112,7 @@ const I18N = {
     "lib.test.title": "Convierte tres fragmentos de 20 s de distintas partes del vídeo y lo verifica igual que una conversión real; el resultado se guarda en Convertidos/pruebas y se ve en la pestaña Prueba.",
     "tests.title": "Prueba de conversión",
     "tests.clear": "Borrar todas las pruebas",
+    "tests.settings": "Ajustes de pruebas",
     "tests.selectall.title": "Marcar o desmarcar todas las pruebas de la lista",
     "tests.subtitle": "Convierte tres fragmentos de 20 s de distintas partes del vídeo con el perfil y la máquina elegidos, hace las mismas comprobaciones que una conversión real y guarda el resultado en Convertidos/pruebas para que lo veas antes de convertir entero.",
     "tests.empty": "No hay pruebas.",
@@ -176,6 +177,7 @@ const I18N = {
     "lib.test.title": "Converts three 20 s clips from different parts of the video and checks them like a real conversion; the result is saved in Convertidos/pruebas and shown in the Test tab.",
     "tests.title": "Conversion test",
     "tests.clear": "Delete all tests",
+    "tests.settings": "Test settings",
     "tests.selectall.title": "Check or uncheck every test in the list",
     "tests.subtitle": "Converts three 20 s clips from different parts of the video with the chosen profile and machine, runs the same checks as a real conversion and saves the result in Convertidos/pruebas so you can watch it before converting the whole file.",
     "tests.empty": "No tests yet.",
@@ -2518,7 +2520,9 @@ function testChecksHtml(prueba) {
 }
 
 const testMsg = (t) => (t.status === "preparing"
-  ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…") : t.message);
+  ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…")
+  : t.status === "queued" && (state.system || {}).hold
+    ? L("Esperando: la cola está en pausa.", "Waiting: the queue is paused.") : t.message);
 
 function testCardHtml(t) {
   const maq = (t.worker || "local") === "local" ? esc(localName("este servidor", "this server")) : esc(t.worker);
@@ -2572,6 +2576,32 @@ function testCardHtml(t) {
 
 // Repinta sin destruir lo que no ha cambiado: el <video> en marcha no se
 // recarga cada vez que el sondeo actualiza el progreso.
+// por qué no salen las pruebas: la cola en pausa (el mismo aviso que en la
+// Cola) o una conversión en marcha que se podría pausar desde Ajustes
+function renderTestHold() {
+  const el = $("#testhold");
+  const hold = !!(state.system || {}).hold;
+  const html = hold
+    ? `⏸ ${L("Cola en pausa: las pruebas esperan hasta que la reanudes en la pestaña Cola.",
+             "Queue paused: tests wait until you resume it in the Queue tab.")}`
+    : state.testsBlocked
+      ? `<span>${L("Las pruebas en cola esperan a que acabe la conversión en marcha. Si quieres que empiecen ya, puedes activarlo en Ajustes.",
+                   "Queued tests wait for the running conversion to finish. If you want them to start right away, you can turn that on in Settings.")}</span>
+         <button class="btn tiny" type="button" data-testsettings>${L("Abrir Ajustes", "Open Settings")}</button>` : "";
+  el.hidden = !html;
+  if (el._html !== html) { el._html = html; el.innerHTML = html; }   // sin repintar el botón en cada sondeo
+}
+
+// lleva a las dos casillas de Ajustes que deciden si las pruebas esperan
+document.addEventListener("click", (e) => {
+  if (!(e.target instanceof Element) || !e.target.closest("[data-testsettings]")) return;
+  setView("settings", true);
+  const filas = ["#settestswhile", "#settestpause"].map((q) => $(q).closest(".setrow"));
+  filas[0].scrollIntoView({ block: "center" });
+  filas.forEach((f) => f.classList.add("destacada"));
+  $("#settestswhile").focus({ preventScroll: true });
+});
+
 function renderTests(list) {
   const box = $("#tests");
   if (!box) return;
@@ -2675,6 +2705,8 @@ async function pollTests() {
     state.tests = d.tests || [];
     state.testsAll = d.all || [];
     state.testsTotal = d.total ?? state.tests.length;
+    state.testsBlocked = !!d.blocked;
+    renderTestHold();
     state.testsClear = { clearable: d.clearable || 0, running: d.running || 0 };
     const vivas = new Set(state.testsAll.map((t) => t.id));
     state.testSel.forEach((id) => { if (!vivas.has(id)) state.testSel.delete(id); });
@@ -3146,7 +3178,6 @@ const MSGS = [
   [/^no se pudo preparar: (.+)$/i, (m, e) => `could not prepare: ${e}`],
   [/^no se pudo arrancar HandBrakeCLI: (.+)$/i, (m, e) => `could not start HandBrakeCLI: ${e}`],
   // --- el cartel de pausa de la cola
-  [/^cola en pausa$/i, () => "queue paused"],
   [/^pausa manual$/i, () => "manual pause"],
   [new RegExp(`^${SRV} transcodificando — (.+)$`, "i"), (m, s, w) => `${s} transcoding — ${w}`],
 ];
@@ -3706,8 +3737,8 @@ function renderJobs() {
         ? L(`Quedan ${corriendo} convirtiendo; cuando terminen podrás actualizar sin perder nada.`,
             `${corriendo} still converting; once they finish you can update without losing anything.`)
         : L("No queda nada convirtiendo: ya puedes actualizar.", "Nothing is converting: you can update now.");
-    banner = `<div class="pausebar">⏸ ${L("Cola en pausa: no empieza nada nuevo en ninguna máquina.", "Queue paused: nothing new starts on any machine.")} ${resto}</div>`;
-  } else if (sys.paused) banner = `<div class="pausebar">⏸ ${L("En pausa", "Paused")} — ${esc(tmsg(sys.paused))}${sys.pause_manual ? "" : L(". Se reanuda sola.", ". It resumes by itself.")}</div>`;
+    banner = `<div class="pausebar">⏸ ${L("Cola en pausa: no empieza nada nuevo en ninguna máquina hasta que la reanudes, tampoco las pruebas.", "Queue paused: nothing new starts on any machine until you resume it, tests included.")} ${resto}</div>`;
+  } else if (sys.paused) banner = `<div class="pausebar">⏸ ${L("En pausa", "Paused")} — ${esc(tmsg(sys.paused))}${sys.paused_auto ? L(". Se reanuda sola.", ". It resumes by itself.") : ""}</div>`;
   else if (sys.jellyfin_transcoding) banner = `<div class="pausebar">⏸ ${esc(sys.media_names || "Jellyfin")} ${L("está transcodificando…", "is transcoding…")}</div>`;
 
   let watch = "";
@@ -3742,14 +3773,15 @@ function renderJobs() {
     const barPct = isReplacing ? (rep.pct || 0) : pct;
     const eta = j.status === "running" && j.eta ? `· ETA ${fmtDur(j.eta)}` : "";
     const fps = j.status === "running" && j.fps ? `· ${j.fps.toFixed(1)} fps` : "";
-    // la línea de HandBrake trae además la media y la tarea (p. ej. 1 de 1)
+    // la línea de HandBrake trae además la media y la tarea, que solo dice algo
+    // si hay varias (dos pasadas: 1/2, 2/2)
     const hbAvg = (() => {
       const m = /avg\s+([\d.]+)\s*fps/i.exec(j.message || "");
       return m ? Number(m[1]) : null;
     })();
     const hbTask = (() => {
       const m = /Encoding:\s*task\s*(\d+)\s*of\s*(\d+)/i.exec(j.message || "");
-      return m ? `${m[1]}/${m[2]}` : null;
+      return m && Number(m[2]) > 1 ? `${m[1]}/${m[2]}` : null;
     })();
     // la pausa de Jellyfin solo afecta al trabajo de ESTA máquina: el estado es
     // global, así que sin comparar el id cualquier trabajo remoto parecía pausado
@@ -3861,7 +3893,7 @@ function renderJobs() {
         <span class="dim small"${` title="${esc(queuedEstimateTip(j))}" data-tip="${esc(queuedEstimateTip(j))}"`}>${queuedEstimate(j)}</span>
       </div>` : ""}
       ${(j.status === "running" && !isReplacing) || isReplacing || inBatch ? `<div class="jobmeta dim small">${j.status === "running" && !isReplacing
-          ? `${pausedNow ? L("En pausa", "Paused") : L("Progreso", "Progress")}: <b>${pct.toFixed(1)} %</b>${(!pausedNow && hbTask) ? ` · ${L("tarea", "task")} ${hbTask}` : ""}${pausedNow ? "" : fps}${hbAvg && !pausedNow ? L(` (media ${hbAvg.toFixed(1)})`, ` (avg ${hbAvg.toFixed(1)})`) : ""}${pausedNow ? "" : " " + eta}`
+          ? `${pausedNow ? L("En pausa", "Paused") : L("Progreso", "Progress")}: <b>${pct.toFixed(1)} %</b>${(!pausedNow && hbTask) ? ` · ${L("tarea", "task")} ${hbTask}` : ""}${pausedNow || !fps ? "" : ` ${fps}`}${hbAvg && !pausedNow ? L(` (media ${hbAvg.toFixed(1)})`, ` (avg ${hbAvg.toFixed(1)})`) : ""}${pausedNow ? "" : " " + eta}`
             + (j.duration ? L(` · ${fmtDur((j.duration * pct) / 100)} de ${fmtDur(j.duration)}`, ` · ${fmtDur((j.duration * pct) / 100)} of ${fmtDur(j.duration)}`) : "")
           : ""}${isReplacing
         ? L("sustituyendo", "replacing") + ` ${fmtNum((rep.pct || 0).toFixed(1))} %` +
@@ -4453,6 +4485,7 @@ async function pollJobs() {
     state.jobs = d.jobs || [];
     state.system = d.system || {};
     state.queue = d.queue || null;
+    renderTestHold();
     state.jobCounts = d.counts || null;
     state.jobFound = d.found || null;
     state.jobTotal = d.total ?? state.jobs.length;

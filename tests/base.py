@@ -33,7 +33,7 @@ class Base(unittest.TestCase):
                          "telegram_token": "", "telegram_chat": "", "public_url": "",
                          # listas de vídeos de prueba: las de fábrica ("" = default)
                          "bench_urls": "", "bench_urls_h265": "",
-                         # pruebas de conversión: apagadas salvo que el test las active
+                         # pruebas mientras se convierte: apagado salvo que el test lo active
                          "tests_while_encoding": False, "pause_encode_on_test": False,
                          "auto_replace": False, "auto_replace_ssim": 0.98,
                          "ssim_auto": True, "ssim_min": 0.95,

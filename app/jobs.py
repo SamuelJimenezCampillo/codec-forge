@@ -2713,28 +2713,86 @@ def _spawn_watch(job, pid, out_path, note=""):
     threading.Thread(target=run, daemon=True, name="job-%s" % job["id"]).start()
 
 
-def _local_pick(conn):
-    """Siguiente trabajo para este servidor, mirando huecos y la prueba extra.
+def _machine_load(conn, worker):
+    """(conversiones en marcha, de ellas sin pausar, ¿hay una prueba?) de esa máquina."""
+    normales = activas = 0
+    en_prueba = False
+    for r in conn.execute(
+            "SELECT COALESCE(kind, '') AS kind, (COALESCE(pause_requested, 0) = 1"
+            " OR COALESCE(pause_manual, 0) = 1 OR COALESCE(pause_auto, 0) = 1"
+            " OR COALESCE(pause_test, 0) = 1) AS en_pausa"
+            " FROM jobs WHERE status = 'running'"
+            " AND COALESCE(worker, ?) = ? AND finish_rc IS NULL", (LOCAL_WORKER, worker)):
+        if r["kind"] == "test":
+            en_prueba = True
+            continue
+        normales += 1
+        activas += 0 if r["en_pausa"] else 1
+    return normales, activas, en_prueba
 
-    - Un trabajo normal solo si hay hueco normal (los encodes en pausa ocupan
-      hueco igual: siguen siendo un trabajo en marcha).
-    - Una prueba de conversión si queda hueco normal; y, con el ajuste
-      «Poder ejecutar pruebas mientras codificas» activo, una extra cuando la
-      máquina está llena. Las pruebas van de una en una por máquina.
+
+def test_slot(worker):
+    """¿Puede un agente lleno pedir una prueba? Con «Poder ejecutar pruebas
+    mientras codificas», siempre; sin él, si lo que lo llena está en pausa."""
+    if tests_while_encoding():
+        return True
+    conn = db.connect()
+    try:
+        normales, activas, _prueba = _machine_load(conn, worker)
+    finally:
+        conn.close()
+    return activas < normales and activas < worker_slots(worker)
+
+
+def tests_blocked():
+    """¿Hay pruebas en cola esperando a que acabe una conversión, por tener
+    desmarcado «Poder ejecutar pruebas mientras codificas»? La web lo dice: si
+    no, parece que no se pueden hacer a la vez."""
+    if tests_while_encoding() or queue_hold():
+        return False
+    conn = db.connect()
+    try:
+        maquinas = [r[0] for r in conn.execute(
+            "SELECT DISTINCT COALESCE(worker, ?) FROM jobs"
+            " WHERE kind = 'test' AND status = 'queued'", (LOCAL_WORKER,))]
+        for w in maquinas:
+            _normales, activas, en_prueba = _machine_load(conn, w)
+            if not en_prueba and activas >= worker_slots(w):
+                return True
+        return False
+    finally:
+        conn.close()
+
+
+def _pick(conn, worker, sin_mirar_huecos=False):
+    """Siguiente trabajo para una máquina, mirando huecos, pruebas y la pausa.
+
+    - Con «Pausar cola», nada: ni trabajos ni pruebas.
+    - Las pruebas de conversión van antes que la cola: se lanzan para decidir
+      qué encolar. De una en una por máquina, si hay un hueco sin usar (una
+      conversión en pausa no gasta máquina) o, con el ajuste «Poder ejecutar
+      pruebas mientras codificas», aunque esté llena.
+    - Un trabajo normal solo si hay hueco (los que están en pausa ocupan el
+      suyo: siguen siendo un trabajo en marcha). Si las pruebas pausan la
+      conversión, tampoco empieza otra mientras dura una.
     """
-    running = [dict(r) for r in conn.execute(
-        "SELECT COALESCE(kind, '') AS kind FROM jobs WHERE status = 'running'"
-        " AND COALESCE(worker, ?) = ? AND finish_rc IS NULL",
-        (LOCAL_WORKER, LOCAL_WORKER))]
-    normales = sum(1 for r in running if r["kind"] != "test")
-    en_prueba = any(r["kind"] == "test" for r in running)
-    if normales < worker_slots(LOCAL_WORKER):
-        job = _first_doable(conn, LOCAL_WORKER, skip_tests=en_prueba)
+    if queue_hold():
+        return None
+    huecos = worker_slots(worker)
+    normales, activas, en_prueba = _machine_load(conn, worker)
+    if not en_prueba and (sin_mirar_huecos or activas < huecos or tests_while_encoding()):
+        job = _first_doable(conn, worker, only_tests=True)
         if job:
             return job
-    if tests_while_encoding() and not en_prueba:
-        return _first_doable(conn, LOCAL_WORKER, only_tests=True)
-    return None
+    if normales >= huecos and not sin_mirar_huecos:
+        return None
+    if en_prueba and pause_encode_on_test():
+        return None
+    return _first_doable(conn, worker, skip_tests=True)
+
+
+def _local_pick(conn):
+    return _pick(conn, LOCAL_WORKER)
 
 
 def _loop(orphans=()):
@@ -2760,10 +2818,6 @@ def _loop(orphans=()):
                 _ssim_tick(bloqueante=not local_running())
             except Exception:  # noqa: BLE001
                 pass
-            if queue_hold():
-                _set(paused=_T("cola en pausa", "queue paused"))
-                time.sleep(2)
-                continue
             conn = db.connect()
             job = _local_pick(conn)
             conn.close()
@@ -4683,6 +4737,16 @@ def _pause_for_test(worker):
         conn.close()
 
 
+def _test_active(conn, worker):
+    """¿Hay una prueba en marcha en esa máquina, o en cola y a punto de salir?
+    Con la cola en pausa las que esperan no van a salir: no cuentan (si no, la
+    conversión pausada por la última prueba no acabaría nunca)."""
+    en_cola = "" if queue_hold() else ", 'queued'"
+    return conn.execute(
+        f"SELECT 1 FROM jobs WHERE kind = 'test' AND status IN ('running'{en_cola})"
+        " AND COALESCE(worker, ?) = ? LIMIT 1", (LOCAL_WORKER, worker)).fetchone() is not None
+
+
 def _resume_test_pause(worker):
     """Quita la pausa puesta para una prueba, sin pisar una pausa manual.
 
@@ -4692,10 +4756,7 @@ def _resume_test_pause(worker):
     worker = worker or LOCAL_WORKER
     conn = db.connect()
     try:
-        activa = conn.execute(
-            "SELECT 1 FROM jobs WHERE kind = 'test' AND status IN ('queued', 'running')"
-            " AND COALESCE(worker, ?) = ? LIMIT 1", (LOCAL_WORKER, worker)).fetchone()
-        if activa:
+        if _test_active(conn, worker):
             return
         now = time.time()
         rows = [dict(r) for r in conn.execute(
@@ -8001,10 +8062,7 @@ def _resume_stale_test_pause(worker=None):
                 "SELECT DISTINCT COALESCE(worker, 'local') FROM jobs"
                 " WHERE status = 'running' AND COALESCE(pause_test, 0) = 1")]
         for w in workers:
-            activa = conn.execute(
-                "SELECT 1 FROM jobs WHERE kind = 'test' AND status IN ('queued', 'running')"
-                " AND COALESCE(worker, 'local') = ? LIMIT 1", (w,)).fetchone()
-            if not activa:
+            if not _test_active(conn, w):
                 _resume_test_pause(w)
     finally:
         conn.close()
@@ -9308,8 +9366,9 @@ def jellyfin_state(max_age=8.0):
 
 
 # ------------------------------------------------------------ pausa general
-# «Pausar cola»: no se empieza nada nuevo en ninguna máquina. Se guarda en la
-# base para que, al actualizar y reiniciar, nada arranque hasta reanudar.
+# «Pausar cola»: no se empieza nada nuevo en ninguna máquina, tampoco pruebas.
+# Se guarda en la base para que, al actualizar y reiniciar, nada arranque hasta
+# reanudar.
 #   drain:  lo que está en marcha termina (lo seguro antes de actualizar)
 #   freeze: además se congela lo que está en marcha (se reanuda donde iba,
 #           pero se pierde si se reinicia el contenedor mientras tanto)
@@ -9348,8 +9407,11 @@ def hold_queue(mode="drain"):
     if mode == "freeze":
         conn = db.connect()
         try:
+            # lo que un agente tiene en pausa por una prueba también se congela:
+            # si no, se reanudaría al terminar la prueba con la cola en pausa
             ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM jobs WHERE status='running' AND COALESCE(pause_requested,0)=0"
+                "SELECT id FROM jobs WHERE status='running'"
+                " AND (COALESCE(pause_requested,0)=0 OR COALESCE(pause_test,0)=1)"
                 " ORDER BY id")]
         finally:
             conn.close()
@@ -9395,6 +9457,16 @@ def release_queue():
             esperando += 1
         else:
             fallidos.append(jid)
+    # si se congeló una prueba a medias, la conversión que ella pausaba la espera
+    conn = db.connect()
+    try:
+        con_prueba = [r[0] for r in conn.execute(
+            "SELECT DISTINCT COALESCE(worker, ?) FROM jobs"
+            " WHERE status = 'running' AND kind = 'test'", (LOCAL_WORKER,))]
+    finally:
+        conn.close()
+    for w in con_prueba:
+        _pause_for_test(w)
     start_worker()
     return {"resumed": reanudados, "waiting": esperando, "failed": fallidos}
 
@@ -9422,22 +9494,26 @@ def _pause_to_auto(job_id):
 
 
 def status():
+    hold = queue_hold()
     with _lock:
         ids = sorted(_local)
         pausados = sorted(j for j, x in _local.items() if x.get("suspended"))
-        # el cartel general: lo que diga el reparto (cola en pausa, Jellyfin
-        # antes de arrancar) o, si TODO lo de este servidor está congelado, el
+        # el cartel general: lo que diga el reparto (Jellyfin antes de
+        # arrancar) o, si TODO lo de este servidor está congelado, el
         # motivo; con parte convirtiendo no hay «en pausa» general
         cartel = _state.get("paused")
         if not cartel and ids and len(pausados) == len(ids):
             cartel = next((x.get("paused") for x in _local.values() if x.get("paused")), None)
         a_mano = bool(pausados) and all(_local[j].get("manual") for j in pausados)
+        # «se reanuda sola» solo si nada de lo parado lo paró el usuario
+        sola = bool(cartel) and not hold and not any(_local[j].get("manual") for j in pausados)
     with _lock:
         st = {
             "job_id": ids[0] if ids else None,       # compatibilidad: el primero
             "job_ids": ids,                          # todos los de este servidor
             "local_paused": pausados,                # los congelados
             "paused": cartel,
+            "paused_auto": sola,
             "ssim_running": bool(_state.get("ssim_running")),
             "jellyfin_pause": jf_pause(),
             "jellyfin_pause_audio": jf_pause_audio(),
@@ -9460,7 +9536,7 @@ def status():
         }
         rep = _state.get("replacing")
         st["replace"] = dict(rep) if isinstance(rep, dict) else None
-    st["hold"] = queue_hold()
+    st["hold"] = hold
     if jf_pause() or jf_url() or emby_url() or px_url():
         cache = jellyfin_state()
         st["jellyfin_transcoding"] = cache["busy"]
@@ -10777,13 +10853,9 @@ def claim(worker_name, extra=False):
     """Entrega a una máquina el siguiente trabajo suyo (atómico).
 
     Con varias conversiones a la vez, como mucho las que tenga en Ajustes.
-    `extra=True` lo manda un agente ya lleno cuando el ajuste «Poder ejecutar
-    pruebas mientras codificas» está activo: si le queda un hueco normal, se le
-    da trabajo normal (saltando pruebas si ya hay una); si no, se le da una
-    prueba extra, y solo una a la vez por máquina.
+    `extra=True` lo manda un agente ya lleno si `test_slot` se lo permite. Qué
+    se le da (una prueba, un trabajo normal o nada) lo decide `_pick`.
     """
-    if queue_hold():                    # «Pausar cola»: nada nuevo en ninguna
-        return None
     # con Jellyfin transcodificando no se arranca nada nuevo en ninguna máquina:
     # el agente vuelve a preguntar en la siguiente vuelta
     if jf_pause() and pause_hits(worker_name):
@@ -10797,28 +10869,12 @@ def claim(worker_name, extra=False):
         # NFS) y hacerlo con la base bloqueada para escritura dejaba en cola
         # los reportes de progreso de todas las demás conversiones
         with _claim_lock:
-            running = [dict(r) for r in conn.execute(
-                "SELECT COALESCE(kind, '') AS kind FROM jobs"
-                " WHERE status = 'running' AND COALESCE(worker, ?) = ?"
-                " AND finish_rc IS NULL", (LOCAL_WORKER, worker_name))]
-            huecos = worker_slots(worker_name)
-            en_prueba = any(r["kind"] == "test" for r in running)
-            normales = sum(1 for r in running if r["kind"] != "test")
-            if extra:
-                if normales < huecos:
-                    job = _first_doable(conn, worker_name, skip_tests=en_prueba)
-                elif tests_while_encoding() and not en_prueba:
-                    job = _first_doable(conn, worker_name, only_tests=True)
-                else:
-                    return None
-            else:
-                # con varias a la vez, como mucho las que tenga en Ajustes. Con
-                # una (lo normal) no se mira: el agente solo pide con el hueco
-                # libre, y uno que se reinicia a mitad puede seguir sin esperar
-                # a que el trabajo perdido se dé por muerto (como siempre)
-                if huecos > 1 and normales >= huecos:
-                    return None
-                job = _first_doable(conn, worker_name, skip_tests=en_prueba)
+            # con varias a la vez, como mucho las que tenga en Ajustes. Con
+            # una (lo normal) no se mira: el agente solo pide con el hueco
+            # libre, y uno que se reinicia a mitad puede seguir sin esperar
+            # a que el trabajo perdido se dé por muerto (como siempre)
+            job = _pick(conn, worker_name,
+                        sin_mirar_huecos=not extra and worker_slots(worker_name) == 1)
             if not job:
                 return None
             try:

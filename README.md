@@ -555,8 +555,9 @@ trabajo le pasa tres veces seguidas, se queda en error para revisarlo, por si
 es ese fichero el que tumba el contenedor.
 
 **Pausar cola** (arriba a la derecha) para todo: no empieza nada nuevo en
-ninguna máquina, ni en este servidor ni en los agentes. Pregunta qué hacer con
-lo que está convirtiendo:
+ninguna máquina, ni en este servidor ni en los agentes, tampoco las
+[pruebas de conversión](#probar-conversion). Pregunta qué hacer con lo que está
+convirtiendo:
 
 - **Dejar terminar**: acaba y no se empieza nada más. Es lo que conviene antes de
   actualizar: cuando el aviso dice que no queda nada convirtiendo, se actualiza
@@ -748,15 +749,20 @@ para repetir, mover o convertir varias a la vez:
 
 ![Prueba](docs/screenshots/pruebas.png)
 
-- Por defecto espera a que su máquina quede libre: pasa delante de lo que haya
-  en cola, pero no corta la conversión que ya esté en marcha. No sale en la
+- Se hace al momento: pasa delante de lo que haya en cola, pausa la conversión en
+  marcha en su máquina y la reanuda al terminar. Si esa conversión ya estaba en
+  pausa, la prueba se hace igual y ella sigue en pausa; con la cola entera en
+  pausa, espera a que la reanudes. No sale en la
   Cola, no cuenta en las estimaciones y no manda avisos de Telegram.
-- En **Ajustes → Conversión** hay dos casillas para decidir qué pasa si la
+- En **Ajustes → Conversión** (o con el botón **Ajustes de pruebas** de la
+  pestaña) hay dos casillas, marcadas de serie, para decidir qué pasa si la
   máquina está convirtiendo:
   - **Poder ejecutar pruebas mientras codificas**: lanza la prueba aunque la
-    máquina esté ocupada, con un hueco extra y de una en una por máquina.
+    máquina esté ocupada, con un hueco extra y de una en una por máquina. Sin
+    marcar, la prueba espera a que termine la conversión en marcha.
   - **Pausar la conversión actual mientras se ejecuta una prueba**: congela el
-    encode en marcha mientras dura la prueba y lo reanuda solo al terminar. Si
+    encode en marcha mientras dura la prueba y lo reanuda solo al terminar; tampoco
+    empieza otro. Si
     se deja sin marcar, encode y prueba siguen en paralelo y se reparten la CPU.
   La pausa no pisa una pausa manual ni la de Jellyfin/Plex. En máquinas
   remotas, el hueco extra necesita el agente en la versión 7 o superior; un
@@ -1406,7 +1412,7 @@ de fin (línea, umbral, edición del mensaje y la lista de comprobaciones) y el
 flujo de `/sustituir` (paginación de 5, marcado, confirmación con la lista y
 chat ajeno), el asistente de perfil desde la Biblioteca (resolución de los
 parecidos, selección de más de 500 ficheros, signo de VideoToolbox y API
-completa). Ahora mismo son **655 pruebas**. La CI las pasa sin root y sin
+completa). Ahora mismo son **665 pruebas**. La CI las pasa sin root y sin
 `/data`: todo lo que escriben va a una carpeta temporal.
 En cada push, GitHub Actions las ejecuta y publica la cobertura. La rama
 `main` está protegida: solo se entra por pull request y con la comprobación

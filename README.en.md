@@ -389,7 +389,7 @@ Queue with the actual progress of each job, the remaining time and the estimated
 
 **When stopping or updating the container** there is no need to pause anything: with the stop command from Docker (`docker stop`, Watchtower, DCB...) the server and agents cut what they are converting, delete the file halfway and return it to the queue, which becomes whole again when starting. If it is cut off suddenly (a blackout, `docker kill`), when starting up it re-queues the same; If it happens to the same job three times in a row, the error remains to be reviewed, in case it is that file that knocks down the container.
 
-**Pause queue** (top right) for everything: nothing new starts on any machine, neither on this server nor on the agents. Ask what to do with what you are converting:
+**Pause queue** (top right) for everything: nothing new starts on any machine, neither on this server nor on the agents, conversion tests included. Ask what to do with what you are converting:
 
 - **Let it finish**: it ends and nothing else is started. This is what is best before updating: when the warning says that there is nothing left converting, it is updated without losing anything.
 - **Freeze also**: what is running freezes and when you resume it continues where it was going. It releases the machine immediately, but if the container is restarted in the meantime, those jobs are lost.
@@ -475,10 +475,10 @@ The **Test** tab, with filters by result, search and multiple selection to repea
 
 ![Test](docs/screenshots/pruebas.png)
 
-- By default it waits for your machine to become free: it passes in front of whatever is in the queue, but does not cut off the conversion that is already in progress. It does not appear in the Queue, it does not count in the estimates and it does not send Telegram notices.
-- In **Settings → Conversion** there are two boxes to decide what happens if the machine is converting:
-  - **Run tests while converting**: launch the test even if the machine is busy, with an extra slot and one at a time per machine.
-  - **Pause the current conversion while a test runs**: freezes the running encode for the duration of the test and resumes it only when it is finished. If left unchecked, encoding and testing continue in parallel and share the CPU. The pause does not hit a manual or Jellyfin/Plex pause. On remote machines, the extra slot requires the agent at version 7 or higher; an older agent keeps waiting until it is free.
+- It runs right away: it passes in front of whatever is in the queue, pauses the conversion in progress on its machine and resumes it when done. If that conversion was already paused, the test runs anyway and it stays paused; if the whole queue is paused, the test waits until you resume it. It does not appear in the Queue, it does not count in the estimates and it does not send Telegram notices.
+- In **Settings → Conversion** (or with the **Test settings** button in the tab) there are two boxes, ticked by default, to decide what happens if the machine is converting:
+  - **Run tests while converting**: launch the test even if the machine is busy, with an extra slot and one at a time per machine. If unticked, the test waits for the running conversion to finish.
+  - **Pause the current conversion while a test runs**: freezes the running encode for the duration of the test and resumes it by itself when it is finished; no other one starts meanwhile. If left unchecked, encoding and testing continue in parallel and share the CPU. The pause does not hit a manual or Jellyfin/Plex pause. On remote machines, the extra slot requires the agent at version 7 or higher; an older agent keeps waiting until it is free.
 - **Convert completely** queues the conversion of the entire file with the same profile and machine, and deletes the test.
 - **In bulk**: mark several (or "Select all"), and with the lower bar cancel them, delete them, convert them whole, repeat them, change machines or move them. The filters by result (verified, to be reviewed, with error...) count all the tests, not just the uploaded ones.
 - **Delete Test** deletes the test video and the temporary clip.

@@ -430,8 +430,8 @@ class TestPruebasApi(Base):
         self.assertTrue(st["tests_while_encoding"])
         self.assertTrue(st["pause_encode_on_test"])
         defaults = self.client.get("/api/settings").json()["defaults"]
-        self.assertFalse(defaults["tests_while_encoding"])
-        self.assertFalse(defaults["pause_encode_on_test"])
+        self.assertTrue(defaults["tests_while_encoding"])
+        self.assertTrue(defaults["pause_encode_on_test"])
 
     def test_guardar_ajustes_trae_originals_problem(self):
         # la web repinta Ajustes con lo que devuelve el PUT: si faltara el
