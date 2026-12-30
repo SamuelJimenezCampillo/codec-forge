@@ -517,7 +517,7 @@ It only appears on **completed and verified** jobs. When pressed:
 2. The conversion takes the place of the original (same name and extension).
 3. If that job was backed up, the button changes to **Undo Replacement**,
    which reverts everything (even if you later unchecked "Save copy").
-4. The copy is deleted automatically **3 days** after replacing (Settings → Conversion → “Delete those copies after (days)”; `0` = keep it forever), and from then on it can no longer be undone. **Delete copies now**, next to it, deletes them all right away. A copy is kept if its conversion is no longer in the library, and anything in `_Originales` that does not belong to a job in the Queue is left alone.
+4. The copy is kept **forever** by default. If you want it to expire, set days in Settings → Conversion → “Delete those copies after (days)” (counted from when each video was replaced; `0` = keep it forever), and once it is deleted it can no longer be undone. **Delete copies now**, next to it, deletes them all right away. A copy is kept if its conversion is no longer in the library, and anything in `_Originales` that does not belong to a job in the Queue is left alone.
 
 If the same file has two completed conversions, in a batch only one is replaced: the other is rejected saying why.
 

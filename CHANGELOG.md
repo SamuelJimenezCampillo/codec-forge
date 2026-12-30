@@ -2,12 +2,11 @@
 
 ## Sin publicar
 
-- **Las copias de `_Originales` se borran solas a los 3 días** de sustituir cada
-  vídeo (Ajustes → Conversión → «Borrar esas copias a los (días)»; `0` = guardarlas
-  siempre). Al lado, **Borrar copias ahora** las borra todas al momento, con
-  confirmación. Borrada la copia, esa sustitución ya no se puede deshacer.
-  - ⚠️ **Al actualizar** también se borran, al minuto de arrancar, las copias
-    antiguas que ya pasen de 3 días.
+- **Las copias de `_Originales` ya no caducan por defecto**: se guardan siempre
+  salvo que pongas días en Ajustes → Conversión → «Borrar esas copias a los
+  (días)» (`0` = guardarlas siempre). Al lado, **Borrar copias ahora** las borra
+  todas al momento, con confirmación. Borrada la copia, esa sustitución ya no se
+  puede deshacer.
   - No se borra la copia si la conversión ya no está en la biblioteca, ni ningún
     fichero de `_Originales` que no sea la copia de un trabajo de la Cola.
 - **SSIM desalineado**: en originales `.mpg` y `.ts` (su reloj no empieza en cero)

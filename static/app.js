@@ -5207,7 +5207,7 @@ function renderSettings() {
         <label for="setkeepdays">${L("Borrar esas copias a los (días)", "Delete those copies after (days)")}</label>
         <div>
           <div class="jobactions">
-            <input id="setkeepdays" type="number" min="0" max="3650" value="${Number(st.originals_keep_days ?? 3)}">
+            <input id="setkeepdays" type="number" min="0" max="3650" value="${Number(st.originals_keep_days ?? 0)}">
             <button class="btn tiny danger" id="setpurge" type="button" disabled>${L("Borrar copias ahora", "Delete copies now")}</button>
           </div>
           <div class="dim small" id="setpurgeinfo"></div>

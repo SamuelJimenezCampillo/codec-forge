@@ -32,7 +32,7 @@ DEFAULTS = {
     # sí: quien instala esto por primera vez no debería perder nada por un clic
     "keep_originals": os.environ.get("KEEP_ORIGINALS", "1") == "1",
     # días que se guarda esa copia desde que se sustituyó (0 = para siempre)
-    "originals_keep_days": 3,
+    "originals_keep_days": 0,
     # escaneo
     "scan_workers": int(os.environ.get("SCAN_WORKERS", "6") or 6),
     # carpetas que no se escanean además de las de sistema (instantáneas,
