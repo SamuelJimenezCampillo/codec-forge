@@ -2462,6 +2462,14 @@ def _inside(root, path):
     return os.path.normpath(path).startswith(r + os.sep)
 
 
+def _real_inside(root, path):
+    """Como `_inside` pero resolviendo enlaces. Para borrar o mover: un enlace en
+    medio no puede sacar la operación del árbol que se cree comprobado."""
+    r = os.path.realpath(root)
+    p = os.path.realpath(path)
+    return p.startswith(r + os.sep)
+
+
 def library_path(raw):
     """Ruta de un fichero de la biblioteca, normalizada, o None si se sale de ella.
 
@@ -9236,9 +9244,9 @@ def prune_finished():
         ids = [r["id"] for r in conn.execute(
             "SELECT * FROM jobs WHERE COALESCE(replaced, 0) = 1"
             " AND COALESCE(replaced_at, finished, created, 0) < ?", (cut,))
-            # con la copia aún en disco y borrado automático, primero se va la
-            # copia: sin la fila nadie sabría de quién es y no se borraría nunca
-            if not (originals_keep_days() and _saved_original(dict(r)))]
+            # mientras haya copia en disco la fila se queda: es la que dice de
+            # quién es y la que permite verla en Ajustes y purgarla más adelante
+            if not _saved_original(dict(r))]
         conn.executemany("DELETE FROM jobs WHERE id = ?", [(i,) for i in ids])
         conn.commit()
         return len(ids)
@@ -9812,7 +9820,7 @@ def _apply_out_name(out, nombre):
     if not out or not nombre:
         return out
     nuevo = os.path.join(os.path.dirname(out), nombre + os.path.splitext(out)[1])
-    if nuevo == out or os.path.exists(nuevo) or not _inside(OUTPUT_ROOT, nuevo):
+    if nuevo == out or os.path.exists(nuevo) or not _real_inside(OUTPUT_ROOT, nuevo):
         return out
     try:
         os.rename(out, nuevo)
@@ -9859,7 +9867,7 @@ def rename_output(job_id, raw_name):
     stem_orig = os.path.splitext(os.path.basename(job["path"]))[0]
     guardar = None if nombre == stem_orig else nombre
     nuevo = os.path.join(os.path.dirname(out) or OUTPUT_ROOT, nombre + ext)
-    if not _inside(OUTPUT_ROOT, nuevo):
+    if not _real_inside(OUTPUT_ROOT, nuevo):
         return None, _T("ruta de salida fuera de la carpeta de convertidos",
                         "output path outside the output folder")
     # en la biblioteca no se pisa nunca otro fichero: se avisa ya, no al sustituir
@@ -10393,7 +10401,7 @@ def _saved_original(job):
         return None
     raiz = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
     copia = job.get("backup_path") or os.path.join(raiz, rel)
-    if not _inside(raiz, copia) or not os.path.isfile(copia):
+    if not _real_inside(raiz, copia) or not os.path.isfile(copia):
         return None
     return copia, os.path.isfile(_replace_dest(job, src_rw))
 

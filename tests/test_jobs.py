@@ -3720,6 +3720,29 @@ class TestColaCoherente(Base):
         self.assertIsNone(self.job(jid))
         self.assertFalse(os.path.exists(copia))
 
+    def test_la_retencion_no_pierde_copias_si_no_caducan(self):
+        jid, copia, _ = self.sustituido("Siempre.mpg", 5)
+        settings.update({"retention_days": 1, "originals_keep_days": 0})
+        self.assertEqual(jobs.prune_finished(), 0)
+        self.assertIsNotNone(self.job(jid))
+        self.assertEqual(jobs.saved_originals()["count"], 1)
+        self.assertEqual(jobs.purge_originals()["deleted"], 1)
+        self.assertEqual(jobs.prune_finished(), 1)
+        self.assertIsNone(self.job(jid))
+
+    def test_un_enlace_en_originales_no_saca_la_purga_fuera(self):
+        fuera = tempfile.mkdtemp(prefix="fuera-")
+        self.addCleanup(shutil.rmtree, fuera, True)
+        victima = self.write(os.path.join(fuera, "V.mpg"), b"ORIGINAL")
+        jid, _copia, _ = self.sustituido("V.mpg", 30)
+        carpeta = os.path.join(LIB, jobs.ORIGINALS_NAME, "Peliculas")
+        shutil.rmtree(carpeta)
+        os.symlink(fuera, carpeta)
+        self.addCleanup(lambda: os.path.islink(carpeta) and os.unlink(carpeta))
+        self.assertEqual(jobs.saved_originals(), {"count": 0, "size": 0, "orphan": 0})
+        self.assertEqual(jobs.purge_originals()["deleted"], 0)
+        self.assertTrue(os.path.exists(victima))
+
     def test_borrar_copias_ahora_pide_confirmacion(self):
         from app.main import app
         from fastapi.testclient import TestClient
