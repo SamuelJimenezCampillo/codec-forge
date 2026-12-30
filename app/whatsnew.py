@@ -21,6 +21,10 @@ CHANGELOG = os.environ.get(
 )
 META_KEY = "whats_new_seen"
 
+# versiones que se vuelven a enseñar una vez junto a la siguiente
+# (la 1.7.0 estrena el panel de novedades; en la 1.7.1 sale de nuevo con ella)
+REPEAT_WITH_NEXT = {"1.7.0": "1.7.1"}
+
 # solo encabezados de versión de la app ("## 1.7.0 — 2026-12-28"); los del
 # agente ("## Agente 1.5.2") y "## Sin publicar" se quedan fuera
 _HEAD = re.compile(r"^##\s+v?(\d+\.\d+\.\d+)\b(?:\s*[—–-]\s*(.+?))?\s*$")
@@ -99,16 +103,30 @@ def unseen():
         conn.close()
     if raw is None:
         # primera vez con este sistema: solo las novedades de la versión actual
-        return [r for r in rels if r["version"] == version.__version__]
-    seen = _parse_seen(raw)
-    max_seen = max((_key(v) for v in seen), default=None)
-    out = []
-    for r in rels:
-        if r["version"] in seen:
+        out = [r for r in rels if r["version"] == version.__version__]
+    else:
+        seen = _parse_seen(raw)
+        max_seen = max((_key(v) for v in seen), default=None)
+        out = []
+        for r in rels:
+            if r["version"] in seen:
+                continue
+            if max_seen is not None and _key(r["version"]) < max_seen:
+                continue
+            out.append(r)
+    # una versión que se repite con la siguiente, aunque ya se haya visto
+    actual = version.__version__
+    for vieja, siguiente in REPEAT_WITH_NEXT.items():
+        if actual != siguiente:
             continue
-        if max_seen is not None and _key(r["version"]) < max_seen:
+        if not any(r["version"] == actual for r in out):
+            continue  # solo al enseñar la versión siguiente por primera vez
+        if any(r["version"] == vieja for r in out):
             continue
-        out.append(r)
+        r = next((x for x in rels if x["version"] == vieja), None)
+        if r:
+            out.append(r)
+    out.sort(key=lambda r: _key(r["version"]), reverse=True)
     return out
 
 

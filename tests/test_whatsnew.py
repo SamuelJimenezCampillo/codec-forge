@@ -110,6 +110,25 @@ class TestNovedades(Base):
         # consultar no marca nada como visto
         self.assertEqual(whatsnew.unseen(), [])
 
+    def test_la_version_introductoria_sale_tambien_con_la_siguiente(self):
+        with mock.patch.object(whatsnew, "REPEAT_WITH_NEXT", {"1.8.2": "1.9.0"}):
+            self.con_fecha("1.9.0")
+            # quien ya cerró el cartel de la 1.8.2 la vuelve a ver junto a la 1.9.0
+            whatsnew.mark_seen(["1.8.2"])
+            self.assertEqual([r["version"] for r in whatsnew.unseen()], ["1.9.0", "1.8.2"])
+            # y quien no la abrió antes también recibe las dos
+            conn = db.connect()
+            conn.execute("DELETE FROM meta WHERE k = ?", (whatsnew.META_KEY,))
+            conn.commit()
+            conn.close()
+            self.assertEqual([r["version"] for r in whatsnew.unseen()], ["1.9.0", "1.8.2"])
+            # una vez vistas las dos, la siguiente versión ya no las repite
+            whatsnew.mark_seen(["1.8.2", "1.9.0"])
+            self.assertEqual(whatsnew.unseen(), [])
+            with mock.patch.object(version, "__version__", "1.9.1"), \
+                 mock.patch.object(whatsnew, "REPEAT_WITH_NEXT", {"1.8.2": "1.9.0"}):
+                self.assertEqual(whatsnew.unseen(), [])
+
     def test_ignora_versiones_mal_formadas(self):
         self.con_fecha("1.9.0")
         whatsnew.mark_seen(["1.9.0", "../../etc", "v1.8.0", None, 7])
