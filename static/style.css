@@ -1072,6 +1072,17 @@ select:focus,input[type=text]:focus,input[type=number]:focus,input[type=password
   .jobtop .btn.jrenamebtn{font-size:0;gap:0;margin-right:0;padding:6px 8px}
   .jrenamebtn .ico-edit{width:14px;height:14px}
   .jbadges{order:3;width:100%}
+  /* barra de selección: todos los botones a la vista, en dos columnas. En una
+     sola fila que se desliza, los de la derecha parecían no existir */
+  .jobselbar{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:10px;max-height:45vh;overflow:hidden auto}
+  .jobselbar>*{min-width:0;white-space:normal}
+  .jobselbar>span,.jobselbar .bulkmove{grid-column:1/-1}
+  .jobselbar .bulkmove{display:flex}
+  .jobselbar .bulkmove>*{flex:1 1 0;min-width:0}
+  /* «⋯» puede caer a la izquierda: su menú se ancla a la fila, no al botón, o
+     se salía de la pantalla */
+  .jobactions{position:relative}
+  .jobactions .jmore{position:static;margin-left:auto}
   .top{padding:10px 16px;gap:8px 12px}
   /* marca y «Rescanear» arriba; pestañas en su carril; búsqueda a lo ancho */
   .top .brand{order:1}

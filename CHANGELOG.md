@@ -4,6 +4,12 @@
      en el cartel al actualizar; las viñetas de después son el detalle completo
      que se ve en este fichero. -->
 
+## Sin publicar
+
+- **Botones que faltaban en el móvil**: al seleccionar trabajos en la Cola o en
+  Prueba, las acciones que no cabían quedaban fuera de la pantalla; ahora se ven
+  todas en dos columnas. El menú «⋯» de cada tarjeta ya no se sale por la izquierda.
+
 ## 1.7.1 — 2026-12-30
 
 > - **Copias de `_Originales`**: ahora pueden caducar por días, pero por defecto no (`0`).
