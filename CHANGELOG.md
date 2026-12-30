@@ -4,9 +4,9 @@
 
 - **Novedades al actualizar**: al actualizar, un cartel enseña lo nuevo de
   cada versión y lo ya visto no vuelve a salir.
-- **Las copias de `_Originales` ya no caducan por defecto**: se guardan siempre
-  salvo que pongas días en Ajustes → Conversión → «Borrar esas copias a los
-  (días)» (`0` = guardarlas siempre). Al lado, **Borrar copias ahora** las borra
+- **Copias de `_Originales` para siempre por defecto**: si quieres que caduquen,
+  pon días en Ajustes → Conversión → «Borrar esas copias a los (días)»; con `0`
+  (lo normal) se guardan siempre. Al lado, **Borrar copias ahora** las borra
   todas al momento, con confirmación. Borrada la copia, esa sustitución ya no se
   puede deshacer.
   - No se borra la copia si la conversión ya no está en la biblioteca, ni ningún
