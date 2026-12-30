@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, bot, db, insights, jobs, scanner, settings, torrents, wizard
+from . import auth, bot, db, insights, jobs, scanner, settings, torrents, wizard, whatsnew
 from . import version
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
@@ -535,6 +535,23 @@ class SettingsIn(BaseModel):
 @app.get("/api/version")
 def api_version():
     return {"version": version.__version__}
+
+
+class WhatsNewSeenIn(BaseModel):
+    versions: list[str] = Field(default_factory=list, max_length=200)
+
+
+@app.get("/api/whats-new")
+def whats_new(all: bool = False):
+    """Novedades que le toca ver al navegador. Con all=1, todas las versiones."""
+    rels = whatsnew.available() if all else whatsnew.unseen()
+    return {"current": version.__version__, "releases": rels,
+            "seen": whatsnew.seen_versions()}
+
+
+@app.post("/api/whats-new/seen")
+def whats_new_seen(body: WhatsNewSeenIn):
+    return {"seen": whatsnew.mark_seen(body.versions)}
 
 
 class SeedPathsIn(BaseModel):

@@ -7128,6 +7128,134 @@ function pendingFromParams(p) {
       : p.get("ph") !== "0",
   };
 }
+/* ---------- Novedades al actualizar ----------
+   Al cambiar de versión se enseña un cartel con lo importante de cada versión
+   nueva, una página por versión (de la más antigua a la más nueva). Lo visto
+   se apunta en el servidor para no repetirlo; la versión del pie abre todas. */
+const NEWS = { list: [], i: 0, mark: [] };
+
+function newsDate(d) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || "");
+  if (!m) return d || "";
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return dt.toLocaleDateString(LANG === "en" ? "en-GB" : "es-ES",
+    { day: "numeric", month: "short", year: "numeric" });
+}
+
+function newsInline(s) {
+  return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+}
+
+function newsItems(md) {
+  const items = [];
+  for (const raw of String(md || "").split(/\r?\n/)) {
+    const line = raw.replace(/\s+$/, "");
+    if (!line.trim()) continue;
+    const m = line.match(/^(\s*)[-*]\s+(.*)$/);
+    if (m) {
+      if (!items.length || m[1].length < 2) items.push({ text: m[2], subs: [] });
+      else items[items.length - 1].subs.push(m[2]);
+    } else if (items.length) {
+      const cur = items[items.length - 1];
+      if (cur.subs.length) cur.subs[cur.subs.length - 1] += " " + line.trim();
+      else cur.text += " " + line.trim();
+    } else {
+      items.push({ text: line.trim(), subs: [] });
+    }
+  }
+  return items.map((it) => `<li>${newsInline(it.text)}` + (it.subs.length
+    ? `<ul>${it.subs.map((s) => `<li>${newsInline(s)}</li>`).join("")}</ul>` : "") + "</li>").join("");
+}
+
+function newsRender() {
+  const r = NEWS.list[NEWS.i];
+  if (!r) return;
+  const varias = NEWS.list.length > 1;
+  $("#newsvers").hidden = !varias;
+  $("#newsvers").innerHTML = NEWS.list.map((x, k) =>
+    `<button type="button" class="newsver${k === NEWS.i ? " on" : ""}" data-k="${k}" ` +
+    `role="tab" aria-selected="${k === NEWS.i}">v${esc(x.version)}</button>`).join("");
+  // con una sola versión no hay pestañas: la cabecera lleva la etiqueta
+  const etiqueta = varias ? "" : `<span class="newsver on">v${esc(r.version)}</span>`;
+  $("#newsbody").innerHTML = `<div class="newsh">${etiqueta}` +
+    `<span class="dim small">${esc(newsDate(r.date))}</span></div><ul class="newslist">${newsItems(r.body)}</ul>`;
+  $("#newsstep").textContent = L(`${NEWS.i + 1} de ${NEWS.list.length}`,
+    `${NEWS.i + 1} of ${NEWS.list.length}`);
+  $("#newsprev").hidden = NEWS.i === 0;
+  const last = NEWS.i === NEWS.list.length - 1;
+  $("#newsnext").textContent = last ? (NEWS.mark.length ? L("Entendido", "Got it") : L("Cerrar", "Close"))
+    : L("Siguiente", "Next");
+  $("#newsbody").scrollTop = 0;
+}
+
+function openNews(list, mark) {
+  if (!list || !list.length) return false;
+  NEWS.mark = mark ? list.map((r) => r.version) : [];
+  // al actualizar, de la versión más antigua a la más nueva; al consultar
+  // desde el pie, de la más nueva a la más vieja
+  NEWS.list = mark ? list.slice().reverse() : list.slice();
+  NEWS.i = 0;
+  $("#newstitle").textContent = L("Novedades de Codec Forge", "What's new in Codec Forge");
+  $("#newsprev").textContent = L("Anterior", "Back");
+  const modal = $("#newsmodal");
+  modal.hidden = false;
+  newsRender();
+  const box = modal.querySelector(".newsbox");
+  if (box && box.focus) box.focus();
+  return true;
+}
+
+function newsMarkSeen() {
+  const vers = NEWS.mark.slice();
+  NEWS.mark = [];
+  if (!vers.length) return;
+  fetch("/api/whats-new/seen", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ versions: vers }),
+  }).catch(() => {});
+}
+
+function closeNews() {
+  const modal = $("#newsmodal");
+  if (modal.hidden) return;
+  modal.hidden = true;
+  newsMarkSeen();
+}
+
+async function checkWhatsNew() {
+  try {
+    const r = await fetch("/api/whats-new");
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d.releases && d.releases.length) openNews(d.releases, true);
+  } catch (e) { /* las novedades nunca deben estorbar al arrancar */ }
+}
+
+async function showAllNews() {
+  try {
+    const r = await fetch("/api/whats-new?all=1");
+    const d = await r.json();
+    if (!openNews(d.releases || [], false)) toast(L("No hay novedades que enseñar.", "Nothing to show yet."));
+  } catch (e) { toast(L("No se pudieron cargar las novedades.", "Could not load the release notes."), "bad"); }
+}
+
+$("#newsclose").onclick = closeNews;
+$("#newsnext").onclick = () => {
+  if (NEWS.i < NEWS.list.length - 1) { NEWS.i += 1; newsRender(); }
+  else closeNews();
+};
+$("#newsprev").onclick = () => { if (NEWS.i > 0) { NEWS.i -= 1; newsRender(); } };
+$("#newsvers").onclick = (ev) => {
+  const b = ev.target.closest("[data-k]");
+  if (b) { NEWS.i = Number(b.dataset.k); newsRender(); }
+};
+$("#newsmodal").onclick = (ev) => { if (ev.target === ev.currentTarget) closeNews(); };
+$("#appversion").onclick = showAllNews;
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && !$("#newsmodal").hidden) closeNews();
+});
+
 (async function init() {
   const p = new URLSearchParams(location.search);
   const lib0 = libFromParams(p);
@@ -7163,6 +7291,7 @@ function pendingFromParams(p) {
   renderSelbar();
   pollScan();
   pollJobs();
+  checkWhatsNew();
 })();
 
 /* Atrás/Adelante del navegador: reconstruir vista y carpeta desde la URL

@@ -1,5 +1,13 @@
 # Cambios
 
+## Sin publicar
+
+- **Novedades al actualizar**: al subir de versión la web enseña un cartel con
+  lo importante de cada versión nueva, una página por versión (de la más
+  antigua a la más nueva) si se han saltado varias de golpe. Lo ya visto queda
+  guardado y no vuelve a salir; el número de versión del pie abre el historial
+  completo cuando se quiera repasar.
+
 ## 1.7.0 — 2026-12-28
 
 - **Sustituir sin `_Originales` montada**: si «Guardar copia del original» está
