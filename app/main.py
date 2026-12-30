@@ -1126,6 +1126,7 @@ def test_compat_file(test_id: int):
     if not dst or not os.path.exists(dst):
         raise HTTPException(404, jobs._T("la copia para este navegador aún no está",
                                         "the copy for this browser is not ready yet"))
+    jobs.compat_touch(dst)
     return FileResponse(dst, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
 
@@ -1182,6 +1183,7 @@ def job_compat_file(job_id: int):
     if not dst or not os.path.exists(dst):
         raise HTTPException(404, jobs._T("la copia para este navegador aún no está",
                                         "the copy for this browser is not ready yet"))
+    jobs.compat_touch(dst)
     return FileResponse(dst, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
 

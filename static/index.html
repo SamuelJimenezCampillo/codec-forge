@@ -303,7 +303,10 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
       <span class="videoaudio" id="videoaudiobox" hidden> <select id="videoaudio"></select></span>
       <button class="btn tiny ghost" id="videoclose">✕</button>
     </div>
-    <video id="jobvideo" class="jobvideo" controls playsinline preload="metadata"></video>
+    <div class="vbox">
+      <video id="jobvideo" class="jobvideo" controls playsinline preload="metadata"></video>
+      <div class="vmsg" hidden></div>
+    </div>
     <audio id="jobaudio" preload="auto" hidden></audio>
     <div class="dim small" id="videonote"></div>
     <div class="dim small" id="videopath"></div>

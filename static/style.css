@@ -644,6 +644,11 @@ input.invalid{border-color:var(--h264) !important;box-shadow:0 0 0 1px var(--h26
 .tests{padding:8px 18px 80px;display:flex;flex-direction:column;gap:10px;max-width:1100px}
 .testcard .checks{margin-top:8px}
 .testvideo{display:block;width:100%;max-height:460px;margin-top:10px;background:#000;border-radius:8px}
+/* qué pasa mientras no hay imagen: tapa el vídeo (si no, solo se ve negro) */
+.vbox{position:relative;margin-top:10px}
+.vbox>video{margin-top:0}
+.vmsg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;text-align:center;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
+.vmsg .bar{width:min(320px,100%)}
 /* «Probar conversión» en amarillo, junto a Convertir */
 #testconv{background:var(--h264);border-color:var(--h264);color:var(--on-accent);font-weight:600}
 #testconv:hover{filter:brightness(.94)}

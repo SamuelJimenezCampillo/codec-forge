@@ -1949,7 +1949,7 @@ $("#convert").addEventListener("click", async () => {
 // Si se elige otra, el vídeo va mudo y el audio llega aparte, pasado al vuelo
 // a AAC estéreo por el servidor desde el segundo en que está la imagen; al
 // avanzar o si se desfasa, se vuelve a pedir desde ahí.
-const player = { job: null, tracks: [], n: 0, external: false, offset: 0, restarting: false };
+const player = { job: null, turno: null, tracks: [], n: 0, external: false, offset: 0, restarting: false };
 
 function playerTrackLabel(t) {
   const codec = String(t.codec || "?").toUpperCase().replace("EAC3", "E-AC3");
@@ -2000,52 +2000,135 @@ function av1NoTxt() {
            "This browser cannot play AV1 (Safari only does on Macs with M3 or later and iPhone 15 Pro or later). Open it in Chrome or Firefox.");
 }
 
-// Copia MP4 para los navegadores que no abren MKV (Safari), igual para los
-// trabajos y para las pruebas: se pide, se espera con porcentaje y se deja `v`
-// apuntando a la copia. `base` es la URL del recurso («/api/jobs/12»,
-// «/api/tests/7»), `nota` donde se cuenta el progreso, `vivo()` dice si aún
-// tiene sentido seguir y `vcodec` es el del vídeo si ya se sabe. Devuelve el
-// estado final (con su `vcodec`) o null si no se llegó a poner.
-async function compatPoner(v, base, nota, vivo, vcodec) {
-  const av1Mal = (st) => (vcodec || st.vcodec) === "av1"
-    && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"');
-  let st;
+// Aviso encima del vídeo: qué está pasando mientras no hay imagen. Sin él solo
+// se ve un rectángulo negro. `tipo` es "cargando" (se quita al llegar la
+// imagen), "preparando", "listo" o "error"; `boton` y `alPulsar`, si hay algo
+// que pueda hacer el usuario. vMsg(v) lo quita.
+function vMsg(v, tipo, { txt = "", sub = "", pct = null, boton = "", alPulsar = null } = {}) {
+  const el = v.parentElement && v.parentElement.querySelector(".vmsg");
+  if (!el) return;
+  el.hidden = !tipo;
+  el.dataset.tipo = tipo || "";
+  if (!tipo) { el.innerHTML = ""; return; }
+  el.innerHTML = (boton ? `<button class="btn" type="button">${esc(boton)}</button>` : "")
+    + (txt ? `<div class="vmsgtxt">${esc(txt)}</div>` : "")
+    + (pct != null ? `<div class="bar"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>` : "")
+    + (sub ? `<div class="dim small">${esc(sub)}</div>` : "");
+  if (boton && alPulsar) el.querySelector("button").addEventListener("click", alPulsar);
+}
+
+const vCargando = (v) => vMsg(v, "cargando", { txt: L("Cargando el vídeo…", "Loading the video…") });
+
+// Reproduce y, si el navegador no deja arrancar solo (Safari, con sonido y
+// tras una espera), ofrece el botón en vez de quedarse en negro.
+function vPlay(v) {
+  v.play().catch((e) => {
+    if (e && e.name === "NotAllowedError") {
+      vMsg(v, "listo", { boton: L("▶ Reproducir", "▶ Play"), txt: L("El vídeo está listo.", "The video is ready."),
+                         alPulsar: () => { vCargando(v); vPlay(v); } });
+    }
+  });
+}
+
+function vError(v, porque, otraVez) {
+  vMsg(v, "error", { txt: porque, boton: L("Reintentar", "Retry"), alPulsar: otraVez });
+}
+
+function vErrorTxt(v) {
+  const e = v.error || {};
+  const detalle = `${L("error", "error")} ${e.code || "?"}${e.message ? `: ${e.message}` : ""}`;
+  return e.code === 2
+    ? L(`Se cortó la conexión con el servidor al cargar el vídeo (${detalle}).`, `The connection to the server dropped while loading the video (${detalle}).`)
+    : L(`Este navegador no ha podido abrir el vídeo (${detalle}).`, `This browser could not open the video (${detalle}).`);
+}
+
+for (const ev of ["loadeddata", "playing"]) {      // no suben por el DOM: en captura
+  document.addEventListener(ev, (e) => {
+    const el = e.target instanceof HTMLVideoElement && e.target.parentElement
+      && e.target.parentElement.querySelector(".vmsg");
+    if (el && !el.hidden && (ev === "playing" || el.dataset.tipo === "cargando")) vMsg(e.target);
+  }, true);
+}
+
+async function compatPide(base, method) {
   try {
-    st = await (await fetch(`${base}/compat`)).json();
-    if (av1Mal(st)) { nota.textContent = av1NoTxt(); return null; }
-    st = await (await fetch(`${base}/compat`, { method: "POST" })).json();
-  } catch (e) { st = { state: "error", error: String(e) }; }
-  while (vivo() && st.state === "running") {
-    nota.textContent = L(`Preparando el vídeo para este navegador… ${fmtNum(Number(st.pct || 0).toFixed(0))} % (solo la primera vez)`,
-                         `Preparing the video for this browser… ${Number(st.pct || 0).toFixed(0)}% (first time only)`);
-    await new Promise((ok) => setTimeout(ok, 1000));
-    try { st = await (await fetch(`${base}/compat`)).json(); } catch (e) { /* se reintenta */ }
+    const r = await fetch(`${base}/compat`, { method });
+    const d = await r.json().catch(() => ({}));
+    return r.ok ? d : { state: "error", error: d.detail || `HTTP ${r.status}` };
+  } catch (e) { return { state: "red", error: String((e && e.message) || e) }; }
+}
+
+// Copia MP4 para los navegadores que no abren MKV (Safari), igual para los
+// trabajos y para las pruebas: se pide, se espera contando cómo va encima del
+// vídeo y se reproduce. `base` es la URL del recurso («/api/jobs/12»,
+// «/api/tests/7»), `nota` el texto de debajo, `vivo()` dice si aún tiene
+// sentido seguir y `vcodec` es el del vídeo si ya se sabe. Devuelve si se puso.
+async function compatPoner(v, base, nota, vivo, vcodec) {
+  const otraVez = () => compatPoner(v, base, nota, vivo, vcodec);
+  const preparando = (pct, sub) => vMsg(v, "preparando", {
+    txt: L(`Preparando el vídeo para este navegador… ${fmtNum(Math.floor(pct))} %`, `Preparing the video for this browser… ${Math.floor(pct)}%`),
+    pct, sub: sub || L("Solo la primera vez que lo abres.", "Only the first time you open it.") });
+  nota.textContent = "";
+  preparando(0);
+  let st = await compatPide(base, "GET");
+  if (!vivo()) return false;
+  const av1 = (vcodec || st.vcodec) === "av1";
+  if (av1 && !v.canPlayType('video/mp4; codecs="av01.0.08M.08"')) {
+    vMsg(v, "error", { txt: av1NoTxt() });
+    return false;
   }
-  if (!vivo()) return null;
+  let t0 = 0, p0 = 0, pedidas = 0, fallos = 0;
+  while (vivo() && st.state !== "done" && (st.state !== "error" || !pedidas)) {
+    if (st.state === "none" || !pedidas) {     // sin pedir, falló otra vez o se perdió (se reinició el servidor)
+      pedidas += 1;
+      if (pedidas > 3) break;
+      st = await compatPide(base, "POST");
+      if (st.state !== "red") continue;
+    }
+    if (st.state === "red") {
+      fallos += 1;
+      if (fallos > 5) break;
+    } else {
+      fallos = 0;
+      const pct = Number(st.pct) || 0;
+      if (!t0 && pct > 0) { t0 = Date.now(); p0 = pct; }
+      const falta = pct - p0 >= 2 ? (Date.now() - t0) / 1000 * (100 - pct) / (pct - p0) : 0;
+      preparando(pct, falta >= 5
+        ? L(`Quedan unos ${fmtDur(falta)}. Solo la primera vez que lo abres.`, `About ${fmtDur(falta)} left. Only the first time you open it.`) : "");
+    }
+    await new Promise((ok) => setTimeout(ok, 1000));
+    st = await compatPide(base, "GET");
+  }
+  if (!vivo()) return false;
   if (st.state !== "done") {
-    nota.textContent = L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
-                         `Could not prepare the video for this browser: ${st.error || "?"}`);
-    return null;
+    vError(v, L(`No se pudo preparar el vídeo para este navegador: ${st.error || "?"}`,
+                `Could not prepare the video for this browser: ${st.error || "?"}`), otraVez);
+    return false;
   }
   nota.textContent = L("Copia en MP4 para este navegador: la imagen es idéntica a la del fichero, y el audio va en AAC estéreo solo para la vista previa.",
                        "MP4 copy for this browser: the picture is identical to the file's, and the audio is stereo AAC just for the preview.");
+  v.onerror = () => {
+    if (!vivo() || !v.getAttribute("src")) return;
+    nota.textContent = "";
+    vError(v, av1 ? av1NoTxt() : vErrorTxt(v), otraVez);
+  };
+  vCargando(v);
   v.src = `${base}/compat.mp4`;
-  return st;
+  vPlay(v);
+  return true;
 }
 
-async function playerCompat() {
+function playerCompat() {
   const v = $("#jobvideo");
   const job = player.job;
+  const turno = player.turno;
   if (!job || player.compat) return;
   player.compat = true;
   player.external = false;
   playerStopAudio();
   v.muted = false;
-  const st = await compatPoner(v, `/api/jobs/${job.id}`, $("#videonote"),
-                               () => player.job === job, player.vcodec);
-  if (!st) return;
-  v.addEventListener("loadedmetadata", playerCompatTrack, { once: true });
-  v.play().catch(() => {});
+  v.addEventListener("loadedmetadata", () => { if (player.compat) playerCompatTrack(); }, { once: true });
+  compatPoner(v, `/api/jobs/${job.id}`, $("#videonote"), () => player.turno === turno, player.vcodec);
 }
 
 function playerSetTrack(n) {
@@ -2064,43 +2147,49 @@ function playerSetTrack(n) {
   else playerStopAudio();
 }
 
-// Safari no abre MKV y a veces ni da error (se queda en negro): como en «Ver
-// vídeo», ni se intenta y se va directo a la copia MP4.
-function testVideoSrc(t) {
-  const mkv = /\.mkv$/i.test(t.out_path || "");
-  return esSafari && mkv
-    ? `data-testvideo="${t.id}" data-needcompat="1"`
-    : `data-testvideo="${t.id}" src="/api/tests/${t.id}/video"`;
+// Vídeo de una prueba. Safari no abre MKV y a veces ni da error (se queda en
+// negro): ni se intenta, se enseña un botón que prepara la copia MP4 al
+// pulsarlo. No se preparan solas: con muchas pruebas en la lista se pedían
+// todas a la vez.
+function testVideoHtml(t) {
+  const copia = esSafari && /\.mkv$/i.test(t.out_path || "");
+  return `<div class="vbox"><video class="testvideo" controls playsinline preload="metadata" data-testvideo="${t.id}"${copia ? "" : ` src="/api/tests/${t.id}/video"`}></video>
+    <div class="vmsg" data-tipo="listo"${copia ? "" : " hidden"}>${copia ? testVideoBoton(t.id) : ""}</div></div>
+    <div class="dim small" data-testvideonote="${t.id}"></div>`;
 }
 
-// Vídeo de una prueba que el navegador no abre (Safari con MKV): se pide la
-// misma copia MP4 que en «Ver vídeo» y se cambia la fuente cuando está.
-async function testVideoCompat(v) {
-  const id = v.dataset.testvideo;
-  if (!id || v.dataset.compat) return;
+const testVideoBoton = (id) => `<button class="btn" type="button" data-testplay="${id}">${L("▶ Ver vídeo", "▶ Play")}</button>
+  <div class="dim small">${L("Este navegador no abre este fichero tal cual: al pulsar se prepara una copia con la misma imagen.",
+                             "This browser cannot open this file as is: pressing it prepares a copy with the same picture.")}</div>`;
+
+document.addEventListener("click", (e) => {
+  const b = e.target instanceof Element && e.target.closest("[data-testplay]");
+  if (!b) return;
+  const id = b.dataset.testplay;
+  const v = b.closest(".vbox").querySelector("video");
   v.dataset.compat = "1";
-  const nota = document.querySelector(`[data-testvideonote="${id}"]`) || { textContent: "" };
-  const st = await compatPoner(v, `/api/tests/${id}`, nota, () => v.isConnected);
-  if (!st) return;
-  v.addEventListener("error", () => {
-    if (st.vcodec === "av1") nota.textContent = av1NoTxt();
-  }, { once: true });
-  v.load();
-}
+  v.load();             // con el clic aún reciente: así Safari deja arrancarlo luego con sonido
+  compatPoner(v, `/api/tests/${id}`, document.querySelector(`[data-testvideonote="${id}"]`), () => v.isConnected);
+});
 
 // «error» no sube por el DOM: se escucha en captura para todas las pruebas
 document.addEventListener("error", (e) => {
   const v = e.target;
   if (!(v instanceof HTMLVideoElement) || !v.dataset.testvideo || v.dataset.compat) return;
   const code = v.error && v.error.code;
-  if (code === 3 || code === 4) testVideoCompat(v);
+  if (code === 3 || code === 4) {
+    vMsg(v, "listo");
+    v.parentElement.querySelector(".vmsg").innerHTML = testVideoBoton(v.dataset.testvideo);
+  } else vError(v, vErrorTxt(v), () => { vCargando(v); v.load(); vPlay(v); });
 }, true);
 
 async function openVideo(job) {
   const modal = $("#videomodal");
   if (!modal || !job) return;
   const v = $("#jobvideo");
+  const turno = {};                               // cada apertura, la suya
   player.job = job;
+  player.turno = turno;
   player.tracks = [];
   player.external = false;
   player.compat = false;
@@ -2114,13 +2203,16 @@ async function openVideo(job) {
   const mkv = /\.mkv$/i.test(job.out_path || "");
   if (!(esSafari && mkv)) v.src = `/api/jobs/${job.id}/video`;
   else v.removeAttribute("src");
+  v.onerror = null;
+  v.load();             // con el clic aún reciente: así Safari deja arrancarlo luego con sonido
   modal.hidden = false;
+  vCargando(v);
   try {
     const d = await (await fetch(`/api/jobs/${job.id}/audio-tracks`)).json();
     player.tracks = d.tracks || [];
     player.vcodec = d.video_codec || "";
   } catch (e) { player.tracks = []; }
-  if (player.job !== job) return;                 // se cerró o se abrió otro
+  if (player.turno !== turno) return;             // se cerró o se abrió otro
   if (player.tracks.length) {
     const sel = $("#videoaudio");
     sel.innerHTML = player.tracks.map((t) => `<option value="${t.n}">${esc(playerTrackLabel(t))}</option>`).join("");
@@ -2129,8 +2221,9 @@ async function openVideo(job) {
   }
   if (esSafari && mkv) { playerCompat(); return; }
   if (player.tracks.length) playerSetTrack(player.tracks[0].n);   // la principal
-  if (!player.external) v.play().catch(() => {});
-  else { player.restarting = false; v.play().catch(() => {}); }
+  if (player.compat) return;                      // ya falló al abrirlo y va con la copia
+  if (player.external) player.restarting = false;
+  vPlay(v);
 }
 
 function closeVideo() {
@@ -2138,11 +2231,14 @@ function closeVideo() {
   if (!modal || modal.hidden) return;
   const v = $("#jobvideo");
   player.job = null;
+  player.turno = null;
   player.external = false;
   player.compat = false;
   v.pause();
+  v.onerror = null;
   v.removeAttribute("src");
   v.load();
+  vMsg(v);
   playerStopAudio();
   modal.hidden = true;
 }
@@ -2152,13 +2248,10 @@ function closeVideo() {
   const a = $("#jobaudio");
   $("#videoaudio").addEventListener("change", (e) => playerSetTrack(e.target.value));
   v.addEventListener("error", () => {
-    if (!player.job) return;
+    if (!player.job || player.compat) return;     // con la copia, lo cuenta compatPoner
     const code = v.error && v.error.code;
-    if (!player.compat && (code === 3 || code === 4)) playerCompat();
-    else if (player.compat && player.vcodec === "av1") {
-      $("#videonote").textContent = L("Este navegador no puede reproducir AV1 en este equipo. Ábrelo en Chrome o Firefox.",
-                                      "This browser cannot play AV1 on this device. Open it in Chrome or Firefox.");
-    }
+    if (code === 3 || code === 4) playerCompat();
+    else vError(v, vErrorTxt(v), () => { vCargando(v); v.load(); vPlay(v); });
   });
   v.addEventListener("play", () => {
     if (!player.external || player.restarting) return;
@@ -2387,7 +2480,7 @@ function testMotionHtml(m) {
         "Visual quality (SSIM) of the high-motion scene: measured separately and not included in the test's average.") + ssimFragsTip(m.ssim_frags))
     : (m.ssim_requested ? `<span class="tag">${L("calidad visual: analizando…", "visual quality: analysing…")}</span>` : "");
   const video = (m.status === "done" && m.video && m.out_path)
-    ? `<video class="testvideo" controls playsinline preload="metadata" ${testVideoSrc(m)}></video><div class="dim small" data-testvideonote="${m.id}"></div>` : "";
+    ? `${testVideoHtml(m)}` : "";
   return `<div class="motiontest" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.12)">
     <div class="jobtop">
       <div class="jobname">${L("Escena muy movida (10 s)", "High-motion scene (10 s)")}</div>
@@ -2440,7 +2533,7 @@ function testCardHtml(t) {
   const msgTxt = testMsg(t);
   const msg = msgTxt ? `<div class="jobmeta dim small" data-testmsg><span>${esc(tmsg(msgTxt))}</span></div>` : `<div class="jobmeta dim small" data-testmsg></div>`;
   const video = (t.status === "done" && t.video && t.out_path)
-    ? `<video class="testvideo" controls playsinline preload="metadata" ${testVideoSrc(t)}></video><div class="dim small" data-testvideonote="${t.id}"></div>
+    ? `${testVideoHtml(t)}
        <div class="dim small">${L("Guardado en", "Saved in")}: <code>${esc(t.out_path)}</code></div>`
     : "";
   const checks = t.status === "done" ? testChecksHtml(t) : "";
@@ -2544,7 +2637,6 @@ function renderTests(list) {
   }
   for (const el of [...box.children]) if (!keep.has(el)) el.remove();
   renderTestsMore(list.length);
-  box.querySelectorAll("video[data-needcompat]:not([data-compat])").forEach(testVideoCompat);
 }
 
 // scroll infinito, como en la cola
@@ -3013,6 +3105,8 @@ const MSGS = [
   [/^sustituyendo el original…$/i, () => "replacing the original…"],
   [/^sustitución deshecha$/i, () => "replacement undone"],
   [/^▶ reanudado$/i, () => "▶ resumed"],
+  [/^⏸ pausado mientras se prepara un vídeo para verlo$/i, () => "⏸ paused while a video is prepared for playback"],
+  [/^se está preparando un vídeo para verlo$/i, () => "a video is being prepared for playback"],
   [new RegExp(`^⏸ pausado: ${SRV} transcodificando — (.+)$`, "i"), (m, s, w) => `⏸ paused: ${s} transcoding — ${w}`],
   [/^⏸ pausado por ti$/i, () => "⏸ paused by you"],
   [/^⏸ pausado por ti \(recuperado tras reinicio\)$/i, () => "⏸ paused by you (restored after restart)"],

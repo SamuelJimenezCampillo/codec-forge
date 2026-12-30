@@ -4726,8 +4726,12 @@ def _pause_monitor(pid, job_id):
     SIGSTOP no pierde el progreso: el proceso sigue en memoria y continúa al
     recibir SIGCONT. Se trabaja con el PID y su grupo (no con el objeto Popen)
     para poder reengancharse después de reiniciar la app.
+
+    También mientras se prepara un vídeo para verlo: quien ha dado al play está
+    esperando. Es corta y no avisa por Telegram.
     """
     conn = db.connect()
+    por_ver = False                  # congelado solo porque se prepara un vídeo
     try:
         while _pid_alive(pid):
             manual = bool(_lget(job_id, "manual"))
@@ -4741,14 +4745,20 @@ def _pause_monitor(pid, job_id):
                 test_pause = bool(fila and fila["pt"])
             except Exception:  # noqa: BLE001
                 test_pause = False
-            want = manual or auto or test_pause
+            otra = manual or auto or test_pause
+            want = otra or compat_busy()
             suspended = bool(_lget(job_id, "suspended"))
 
-            if want and not suspended:
+            # si aparece otro motivo mientras tanto, se cuenta el nuevo
+            if want and (not suspended or (por_ver and otra)):
                 if not _signal_group(pid, signal.SIGSTOP):
                     break
                 _mark_paused(job_id)
-                if manual and auto:
+                por_ver = not otra
+                if por_ver:
+                    motivo = "⏸ pausado mientras se prepara un vídeo para verlo"
+                    banner = "se está preparando un vídeo para verlo"
+                elif manual and auto:
                     motivo = f"pausado por ti ({media_names()} también transcodifica)"
                     banner = "pausa manual"
                 elif manual:
@@ -4768,7 +4778,7 @@ def _pause_monitor(pid, job_id):
                     notify_event("pause", _T(
                         "⏸ <b>Conversión pausada</b>\nSe está haciendo una prueba de conversión; se reanuda sola al terminar.",
                         "⏸ <b>Conversion paused</b>\nA conversion test is running; it resumes by itself when done."))
-                elif not manual:
+                elif auto and not manual:
                     notify_event("pause", _T(
                         f"⏸ <b>Conversión pausada</b>\n{why}\nSe reanuda sola al terminar.",
                         f"⏸ <b>Conversion paused</b>\n{why}\nIt resumes by itself when done."))
@@ -4778,7 +4788,7 @@ def _pause_monitor(pid, job_id):
                 _mark_resumed(job_id)
                 _lset(job_id, suspended=False, paused=None)
                 _update(conn, job_id, message="▶ reanudado", pause_auto=0)
-                if not auto:
+                if not por_ver:
                     notify_event("pause", _T("▶️ <b>Conversión reanudada</b>",
                                              "▶️ <b>Conversion resumed</b>"))
             time.sleep(2)
@@ -8908,11 +8918,13 @@ def video_codec(path):
 # ------------------------------------------------ copia MP4 para Safari
 # Safari no abre MKV. Para verlo ahí, el servidor hace una vez una copia en
 # MP4 con el vídeo tal cual (sin recodificar: es casi solo leer y escribir) y
-# todas las pistas de audio en AAC estéreo, y la sirve con Range. Se guardan
-# solo las últimas PREVIEW_KEEP; se rehace si el fichero cambia.
+# todas las pistas de audio en AAC estéreo, y la sirve con Range. Se guardan las
+# últimas que quepan en PREVIEW_BYTES (y siempre las PREVIEW_KEEP últimas, por
+# grandes que sean); se rehace si el fichero cambia.
 PREVIEW_DIR = os.environ.get("PREVIEW_DIR") or os.path.join(
     os.path.dirname(db.DB_PATH) or "/data", "preview")
 PREVIEW_KEEP = 3
+PREVIEW_BYTES = 2 * 1024 ** 3    # con un tope por número, las pruebas se borraban entre sí
 PREVIEW_TTL = 12 * 3600          # segundos: después se borra aunque no haya más
 _compat = {}
 _compat_lock = threading.Lock()
@@ -8963,7 +8975,7 @@ def compat_start(job):
     if not dst:
         return compat_status(job)
     if os.path.exists(dst):
-        os.utime(dst)                    # recién vista: no caduca mientras se usa
+        compat_touch(dst)
         return compat_status(job)
     with _compat_lock:
         cur = _compat.get(dst)
@@ -8974,6 +8986,12 @@ def compat_start(job):
     threading.Thread(target=_compat_run, args=(src, dst, dur), daemon=True,
                      name="compat-mp4").start()
     return compat_status(job)
+
+
+def compat_busy():
+    """¿Se está preparando ahora alguna copia para verla?"""
+    with _compat_lock:
+        return any(st.get("state") == "running" for st in _compat.values())
 
 
 def _compat_set(dst, **kw):
@@ -9032,9 +9050,19 @@ def _compat_run(src, dst, dur):
         _compat_set(dst, state="error", error=str(e)[:200])
 
 
+def compat_touch(ruta):
+    """Apunta que la copia se está viendo, para que no caduque ni la borre otra.
+    Solo cambia la hora de acceso: con la de modificación cambiaría su ETag y el
+    navegador dejaría de pedir los trozos que le faltan."""
+    try:
+        os.utime(ruta, (time.time(), os.stat(ruta).st_mtime))
+    except OSError:
+        pass
+
+
 def _compat_cleanup(startup=False):
-    """Borra copias de más de PREVIEW_TTL, deja como mucho PREVIEW_KEEP y, al
-    arrancar, los «.part» de una preparación que se cortó a medias."""
+    """Borra copias sin usar en PREVIEW_TTL, las más antiguas si entre todas
+    pasan de PREVIEW_BYTES (dejando siempre PREVIEW_KEEP) y, al arrancar, los «.part» de una preparación que se cortó a medias."""
     try:
         nombres = os.listdir(PREVIEW_DIR)
     except OSError:
@@ -9046,19 +9074,27 @@ def _compat_cleanup(startup=False):
         ruta = os.path.join(PREVIEW_DIR, f)
         if f.endswith(".part") and (startup or ruta not in en_marcha):
             _rm_quiet(ruta)
-    vivos = []
+    vivos = []                       # (último uso, tamaño, ruta)
     for f in nombres:
         ruta = os.path.join(PREVIEW_DIR, f)
-        if not f.endswith(".mp4") or not os.path.exists(ruta):
+        if not f.endswith(".mp4"):
             continue
-        if ahora - os.path.getmtime(ruta) > PREVIEW_TTL:
+        try:
+            st = os.stat(ruta)
+        except OSError:
+            continue
+        uso = max(st.st_atime, st.st_mtime)
+        if ahora - uso > PREVIEW_TTL:
             _rm_quiet(ruta)
             _compat_pop(ruta)
         else:
-            vivos.append(ruta)
-    for f in sorted(vivos, key=os.path.getmtime, reverse=True)[PREVIEW_KEEP:]:
-        _rm_quiet(f)
-        _compat_pop(f)
+            vivos.append((uso, st.st_size, ruta))
+    total = 0
+    for i, (_uso, peso, ruta) in enumerate(sorted(vivos, reverse=True)):
+        total += peso
+        if i >= PREVIEW_KEEP and total > PREVIEW_BYTES:
+            _rm_quiet(ruta)
+            _compat_pop(ruta)
 
 
 def _compat_pop(ruta):
