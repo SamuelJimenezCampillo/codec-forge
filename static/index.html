@@ -276,8 +276,25 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
 <footer class="bottom">
   <span id="summary"></span>
   <span id="lastscan"></span>
-  <span id="appversion" class="dim" title="Codec Forge">v__VERSION__</span>
+  <button type="button" id="appversion" class="dim" data-tip="Ver las novedades" aria-label="Ver las novedades de Codec Forge">v__VERSION__</button>
 </footer>
+
+<div class="modal" id="newsmodal" hidden>
+  <div class="modalbox newsbox" role="dialog" aria-modal="true" aria-labelledby="newstitle" tabindex="-1">
+    <div class="modalhead">
+      <b id="newstitle"></b>
+      <button class="btn tiny ghost" id="newsclose" aria-label="Cerrar">✕</button>
+    </div>
+    <div class="newsvers" id="newsvers" role="tablist" aria-label="Versiones"></div>
+    <div class="newsbody" id="newsbody"></div>
+    <p class="newsmore"><a id="newscl" href="https://github.com/SamuelJimenezCampillo/codec-forge/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer"></a></p>
+    <div class="modalactions newsfoot">
+      <span class="dim small" id="newsstep"></span>
+      <button class="btn ghost" id="newsprev"></button>
+      <button class="btn" id="newsnext"></button>
+    </div>
+  </div>
+</div>
 
 <div class="modal" id="videomodal" hidden>
   <div class="modalbox videobox">
@@ -301,6 +318,7 @@ e.dataset.tone=["light","papel","menta"].indexOf(t)>=0?"light":"dark";}catch(x){
     </div>
     <div class="dim small" id="trackshelp"></div>
     <div class="hdrwarn" id="trackshdr" hidden></div>
+    <div class="hdrwarn info" id="tracksinfo" hidden></div>
     <div class="tracksbody" id="tracksbody"></div>
     <div class="modalactions tracksfoot">
       <span class="dim small" id="tracksnote"></span>

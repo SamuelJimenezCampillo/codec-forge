@@ -48,6 +48,7 @@ COPY app ./app
 # agente para convertir en otra máquina (python3 /app/worker.py)
 COPY worker.py ./worker.py
 COPY static ./static
+COPY CHANGELOG.md ./CHANGELOG.md
 # relanza la app si se reinicia para actualizar código; las conversiones van en
 # su propia sesión, así que un reinicio no las corta
 COPY run.sh ./run.sh

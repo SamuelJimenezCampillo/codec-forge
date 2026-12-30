@@ -36,6 +36,8 @@ services:
       # la app (run.sh la relanza); los encodes van en su propia sesión y siguen
       - ./app:/app/app:ro
       - ./static:/app/static:ro
+      # el CHANGELOG lo lee la app para enseñar las novedades al actualizar
+      - ./CHANGELOG.md:/app/CHANGELOG.md:ro
       - ./run.sh:/app/run.sh:ro
     command: ["/bin/sh", "/app/run.sh"]
     ports:

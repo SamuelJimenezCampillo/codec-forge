@@ -1,6 +1,58 @@
 # Cambios
 
+<!-- En cada versión, la cita (>) de debajo del título es el resumen que sale
+     en el cartel al actualizar; las viñetas de después son el detalle completo
+     que se ve en este fichero. -->
+
+## 1.7.1 — 2026-12-30
+
+> - **Copias de `_Originales`**: ahora pueden caducar por días, pero por defecto no (`0`).
+> - **SSIM**: arreglado en `.mpg`, `.ts` y vídeos entrelazados; actualiza también los agentes.
+> - **Entrelazados**: se desentrelazan solos si el perfil no trae filtro.
+> - **Cola**: filtros Sin sustituir / Sustituidos, extensión real, botón Renombrar y pruebas seguidas.
+> - **Novedades al actualizar**: este cartel con el resumen de cada versión.
+
+- **Novedades al actualizar**: al actualizar, un cartel enseña lo nuevo de
+  cada versión y lo ya visto no vuelve a salir.
+- **Copias de `_Originales` ahora pueden caducar**: por defecto no caducan
+  (`0`): se guardan siempre. Si quieres que caduquen, pon días en Ajustes →
+  Conversión → «Borrar esas copias a los (días)». Al lado, **Borrar copias ahora**
+  las borra todas al momento, con confirmación. Borrada la copia, esa sustitución
+  ya no se puede deshacer.
+  - No se borra la copia si la conversión ya no está en la biblioteca, ni ningún
+    fichero de `_Originales` que no sea la copia de un trabajo de la Cola.
+- **SSIM desalineado**: en originales `.mpg` y `.ts` (su reloj no empieza en cero)
+  se comparaban fotogramas distintos, y en cualquier otro el redondeo de tiempos
+  del MKV podía coger el fotograma anterior: la calidad salía más baja de lo real
+  (en las pruebas, 91,9 % en vez de 99,9 %). Lo ya medido no se recalcula solo:
+  vuelve a analizar su calidad, y repite los perfiles afinados con esa medida.
+- **Los vídeos entrelazados se desentrelazan solos** (1080i, DVD, `.mpg`…): si el
+  original está marcado como entrelazado y el perfil no lleva filtro, se añade
+  Decomb con detección solo a esa conversión, y se dice antes de encolar y en el
+  mensaje del trabajo. Si el perfil ya lleva Decomb, Yadif o Bwdif, manda el
+  perfil. Lo ya escaneado se completa solo, sin reescanear la biblioteca.
+- **SSIM de vídeos entrelazados**: se mide también contra el original
+  desentrelazado y vale el mayor. Antes, una conversión bien desentrelazada
+  perdía varios puntos y podía no pasar los umbrales. Hay que **actualizar también
+  los agentes** (`worker.py`) para que lo midan igual.
+- **Filtros en la Cola**: **Sin sustituir** (terminados cuyo original sigue en su
+  sitio) y **Sustituidos**.
+- **Extensión en la Cola**: cuando la conversión sale con otra extensión
+  («Peli.mpg» → «Peli.mkv»), la tarjeta, el reproductor y el aviso de Telegram
+  enseñan el nombre del fichero nuevo; antes seguían con el del original.
+- **Renombrar más a mano**: cada trabajo de la Cola lleva un botón **Renombrar**
+  junto al nombre (el doble toque sigue valiendo) y ya no hay que esperar a que
+  termine: en cola o convirtiéndose se apunta el nombre y se le pone al fichero
+  al acabar.
+- **Varias pruebas seguidas**: se puede lanzar otra prueba de conversión mientras
+  la anterior prepara sus fragmentos. El botón ya no se bloquea y lo que se marque
+  entretanto no se pierde; los fragmentos se cortan de uno en uno.
+
 ## 1.7.0 — 2026-12-28
+
+> - **Sustituir sin `_Originales` montada**: ya no se sustituye y se explica qué montar.
+> - **Permisos al sustituir y renombrar**: hereda los del original; arreglado el `000` con ACL.
+> - **Ajustes, Telegram y pruebas**: arreglos menores.
 
 - **Sustituir sin `_Originales` montada**: si «Guardar copia del original» está
   activado y `/library/_Originales` no está en ningún volumen (pasa al montar
@@ -225,6 +277,12 @@
   «Detalles», confirmaciones propias, «Ficheros de subcarpetas» junto a los
   filtros, índice lateral y buscador en Ajustes, animación al cambiar de
   pestaña y ajustes generales de texto y contraste.
+
+## Agente 1.5.6 — 2026-12-30
+
+- **SSIM**: en originales `.mpg` y `.ts` (su reloj no empieza en cero) y en
+  vídeos entrelazados se mide como en la web: usa el tiempo de inicio del stream
+  y compara también contra el original desentrelazado.
 
 ## Agente 1.5.5 — 2026-12-16
 

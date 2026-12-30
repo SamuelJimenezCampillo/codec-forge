@@ -78,7 +78,7 @@ If you don't want the code on your computer, a file is enough:
     cp -r ~/.config/ghb ./presets
     docker compose up -d
 
-The image (`ghcr.io/samueljimenezcampillo/codec-forge`) is published in each version for `amd64` and `arm64`. By default it pulls `latest`; to set a version, `TAG=1.7.0 docker compose up -d`.
+The image (`ghcr.io/samueljimenezcampillo/codec-forge`) is published in each version for `amd64` and `arm64`. By default it pulls `latest`; to set a version, `TAG=1.7.1 docker compose up -d`.
 
 ### Image tags <a id="etiquetas-de-la-imagen"></a>
 
@@ -86,9 +86,9 @@ The two images (the app and the agent, `ghcr.io/samueljimenezcampillo/codec-forg
 
     docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' codec-forge
 
-The version is set by the workflow from the tag (`v1.7.0` → `1.7.0`) and **the build fails if it does not match `app/version.py`**, so the tag cannot say one thing and the code another. When building by hand, `VERSION=1.7.0 docker compose build` (or `docker build --build-arg VERSION=1.7.0.`); without anything, the image is identified as `dev`.
+The version is set by the workflow from the tag (`v1.7.1` → `1.7.1`) and **the build fails if it does not match `app/version.py`**, so the tag cannot say one thing and the code another. When building by hand, `VERSION=1.7.1 docker compose build` (or `docker build --build-arg VERSION=1.7.1.`); without anything, the image is identified as `dev`.
 
-**Agent is versioned separately.** The app uses `vX.Y.Z` tags (only builds `codec-forge`) and the agent uses `worker-vX.Y.Z` tags (only builds `codec-forge-worker`); each workflow checks its own source, `app/version.py` or `WORKER_VERSION` in `worker.py`. Thus, a version of the app does not require the agents to update if `worker.py` has not changed, and the agent can release its own version when it changes. The current version of the agent is `worker-v1.5.5`, regardless of the app version. `VERSION` in `worker.py` is still the protocol level with the server, not the commercial version. To set the agent image: `WORKER_TAG=1.5.5 docker compose -f docker-compose.worker.image.yml up -d`.
+**Agent is versioned separately.** The app uses `vX.Y.Z` tags (only builds `codec-forge`) and the agent uses `worker-vX.Y.Z` tags (only builds `codec-forge-worker`); each workflow checks its own source, `app/version.py` or `WORKER_VERSION` in `worker.py`. Thus, a version of the app does not require the agents to update if `worker.py` has not changed, and the agent can release its own version when it changes. The current version of the agent is `worker-v1.5.6`, regardless of the app version. `VERSION` in `worker.py` is still the protocol level with the server, not the commercial version. To set the agent image: `WORKER_TAG=1.5.6 docker compose -f docker-compose.worker.image.yml up -d`.
 
 ### With custom paths <a id="con-rutas-propias"></a>
 
@@ -188,7 +188,7 @@ If you do not put `WORKER_TOKEN`, the agents API is open to the local network (a
 
 `.env`:
 
-    TAG=1.7.0
+    TAG=1.7.1
     PORT=8099
     LIBRARY_PATH=/volume1/Biblioteca
     OUTPUT_PATH=/volume1/Biblioteca/HandBrake/Convertidos
@@ -517,6 +517,7 @@ It only appears on **completed and verified** jobs. When pressed:
 2. The conversion takes the place of the original (same name and extension).
 3. If that job was backed up, the button changes to **Undo Replacement**,
    which reverts everything (even if you later unchecked "Save copy").
+4. The copy is kept **forever** by default. If you want it to expire, set days in Settings → Conversion → “Delete those copies after (days)” (counted from when each video was replaced; `0` = keep it forever), and once it is deleted it can no longer be undone. **Delete copies now**, next to it, deletes them all right away. A copy is kept if its conversion is no longer in the library, and anything in `_Originales` that does not belong to a job in the Queue is left alone.
 
 If the same file has two completed conversions, in a batch only one is replaced: the other is rejected saying why.
 
@@ -670,7 +671,7 @@ If you don't want the code on that machine, just like the server: just the file 
     LIBRARY_PATH=/ruta/a/la/biblioteca OUTPUT_PATH=/ruta/a/convertidos \
     docker compose up -d
 
-The agent image has its **own version** (`WORKER_TAG=1.5.5`, or `latest` by default), independent of that of the app: agent versions are published with `worker-vX.Y.Z` tags and are only built when `worker.py` changes. The agent does not need to be updated with each version of the app.
+The agent image has its **own version** (`WORKER_TAG=1.5.6`, or `latest` by default), independent of that of the app: agent versions are published with `worker-vX.Y.Z` tags and are only built when `worker.py` changes. The agent does not need to be updated with each version of the app.
 
 Agent variables (`docker-compose.worker.yml`):
 
@@ -776,7 +777,7 @@ Still, to expose it outside your LAN it is better to use a proxy with authentica
 ./tests/run.sh
 ```
 
-They don't touch your library or convert anything: they create a database, profiles and fake video files in a temporary directory. They cover settings, access control, estimates (per machine, profile, resolution and source codec, with clock and partial saving included), profile editing and validation, queuing (order, move, change machine, cancel), closing jobs (finished / test / canceled / failed), dequeue with dequeue of its conversion, speed tests per codec, replacing the original with its undo, API filters, the agent and the bot's `/status` command (text, escape, pause, external chat) and the quality of the end notification (line, threshold, message editing and checklist) and the flow of `/sustituir` (pagination of 5, dialing, confirmation with the list and external chat), the profile assistant from the Library (resolution of similarities, selection of more than 500 files, VideoToolbox sign and complete API). Right now there are **625 tests**. The CI passes them without root and without `/data`: everything they write goes to a temporary folder. On each push, GitHub Actions executes them and publishes the coverage. The `main` branch is protected: it is only entered by pull request and with the `tests` check in green (it cannot be merged with failing tests).
+They don't touch your library or convert anything: they create a database, profiles and fake video files in a temporary directory. They cover settings, access control, estimates (per machine, profile, resolution and source codec, with clock and partial saving included), profile editing and validation, queuing (order, move, change machine, cancel), closing jobs (finished / test / canceled / failed), dequeue with dequeue of its conversion, speed tests per codec, replacing the original with its undo, API filters, the agent and the bot's `/status` command (text, escape, pause, external chat) and the quality of the end notification (line, threshold, message editing and checklist) and the flow of `/sustituir` (pagination of 5, dialing, confirmation with the list and external chat), the profile assistant from the Library (resolution of similarities, selection of more than 500 files, VideoToolbox sign and complete API). Right now there are **655 tests**. The CI passes them without root and without `/data`: everything they write goes to a temporary folder. On each push, GitHub Actions executes them and publishes the coverage. The `main` branch is protected: it is only entered by pull request and with the `tests` check in green (it cannot be merged with failing tests).
 
 ## License <a id="licencia"></a>
 

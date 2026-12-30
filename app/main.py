@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, bot, db, insights, jobs, scanner, settings, torrents, wizard
+from . import auth, bot, db, insights, jobs, scanner, settings, torrents, wizard, whatsnew
 from . import version
 
 ROOT = os.environ.get("LIBRARY_ROOT", "/media").rstrip("/")
@@ -537,6 +537,23 @@ def api_version():
     return {"version": version.__version__}
 
 
+class WhatsNewSeenIn(BaseModel):
+    versions: list[str] = Field(default_factory=list, max_length=200)
+
+
+@app.get("/api/whats-new")
+def whats_new(all: bool = False):
+    """Novedades que le toca ver al navegador. Con all=1, todas las versiones."""
+    rels = whatsnew.available() if all else whatsnew.unseen()
+    return {"current": version.__version__, "releases": rels,
+            "seen": whatsnew.seen_versions()}
+
+
+@app.post("/api/whats-new/seen")
+def whats_new_seen(body: WhatsNewSeenIn):
+    return {"seen": whatsnew.mark_seen(body.versions)}
+
+
 class SeedPathsIn(BaseModel):
     paths: list[str] = Field(default_factory=list, max_length=2000)
 
@@ -993,7 +1010,15 @@ def test_create(req: TestRequest):
         ids, skipped = jobs.start_test(req.paths, req.preset, req.worker)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    return {"created": len(ids), "ids": ids, "skipped": skipped}
+    # los mismos avisos de imagen que enseña el panel de «Convertir»
+    saltados = {s["path"] for s in skipped}
+    avisos, notas = [], []
+    for p in dict.fromkeys(jobs.library_path(x) for x in req.paths) if ids else ():
+        if p and p not in saltados:
+            avisos += [a for a in jobs.hdr_warnings(p, req.preset) if a not in avisos]
+            notas += [n for n in jobs.video_notes(p, req.preset) if n not in notas]
+    return {"created": len(ids), "ids": ids, "skipped": skipped,
+            "warnings": avisos, "notes": notas}
 
 
 @app.get("/api/tests")
@@ -1345,6 +1370,21 @@ def job_undo_replace(job_id: int):
     if not ok:
         raise HTTPException(409, err or jobs._T("no se pudo deshacer", "could not undo"))
     return {"ok": True}
+
+
+@app.get("/api/originals")
+def originals_info():
+    """Copias de originales que se pueden restaurar: cuántas y cuánto ocupan."""
+    return jobs.saved_originals()
+
+
+@app.post("/api/originals/purge")
+def originals_purge(body: Confirm):
+    """Borra ya todas las copias de originales, sin esperar a que caduquen."""
+    if not body.confirm:
+        raise HTTPException(400, jobs._T("hace falta confirmación explícita",
+                                     "explicit confirmation required"))
+    return jobs.purge_originals()
 
 
 class BulkIds(BaseModel):

@@ -2462,6 +2462,14 @@ def _inside(root, path):
     return os.path.normpath(path).startswith(r + os.sep)
 
 
+def _real_inside(root, path):
+    """Como `_inside` pero resolviendo enlaces. Para borrar o mover: un enlace en
+    medio no puede sacar la operación del árbol que se cree comprobado."""
+    r = os.path.realpath(root)
+    p = os.path.realpath(path)
+    return p.startswith(r + os.sep)
+
+
 def library_path(raw):
     """Ruta de un fichero de la biblioteca, normalizada, o None si se sale de ella.
 
@@ -2577,9 +2585,16 @@ def _watchdog_loop(interval=120, limit=600):
 
 
 def _maintenance_loop(interval=6 * 3600):
-    """Tareas de mantenimiento: purga por retención y muestras que falten."""
-    while True:
-        time.sleep(interval)
+    """Tareas de mantenimiento: copias caducadas de originales, purga por
+    retención y muestras que falten."""
+    espera = 60                  # la primera, nada más arrancar: con reinicios
+    while True:                  # frecuentes no se llegaría nunca al intervalo
+        time.sleep(espera)
+        espera = interval
+        try:
+            purge_expired_originals()
+        except Exception as e:  # noqa: BLE001
+            print(f"[originales] {type(e).__name__}: {e}", flush=True)
         try:
             backfill_stats()
             prune_finished()
@@ -3419,6 +3434,53 @@ def hdr_warnings(path, preset_full):
     return avisos
 
 
+def _field_order(path):
+    """Orden de los campos del original (ver scanner.field_order).
+
+    Las filas escaneadas antes de guardar el dato se miran ahora y se completan,
+    sin obligar a reescanear la biblioteca entera.
+    """
+    conn = db.connect()
+    try:
+        fila = conn.execute("SELECT field_order FROM files WHERE path = ?", (path,)).fetchone()
+        if fila is not None and fila["field_order"] is not None:
+            return fila["field_order"]
+        try:
+            orden = scanner.field_order(_vstream(_probe(path)) or {})
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+            return ""
+        if fila is not None:
+            conn.execute("UPDATE files SET field_order = ? WHERE path = ?", (orden, path))
+            conn.commit()
+        return orden
+    finally:
+        conn.close()
+
+
+INTERLACED = ("tt", "bb", "tb", "bt")
+# con --comb-detect, Decomb solo toca los fotogramas en los que ve rayas
+DEINTERLACE_ARGS = ["--comb-detect", "--decomb"]
+
+
+def adds_deinterlace(path, preset_full):
+    """¿Hay que añadir el filtro? Original marcado como entrelazado y perfil que
+    no desentrelaza. Si el perfil ya lleva su filtro, manda el perfil."""
+    nodo = _preset_node(preset_full) or {}
+    if str(nodo.get("PictureDeinterlaceFilter") or "off").lower() != "off":
+        return False
+    return _field_order(path) in INTERLACED
+
+
+def video_notes(path, preset_full):
+    """Lo que la app hará con la imagen por su cuenta (no son problemas)."""
+    if not adds_deinterlace(path, preset_full):
+        return []
+    return [_T("original entrelazado: se desentrelaza al convertir (Decomb), "
+               "porque el perfil no lo hace",
+               "interlaced source: it will be deinterlaced while converting (Decomb), "
+               "because the profile does not do it")]
+
+
 def preview_tracks(path, preset_full, sel=None):
     """Pistas de audio y subtítulos previstas para la salida. No toca nada.
 
@@ -3439,10 +3501,11 @@ def preview_tracks(path, preset_full, sel=None):
         res["warnings"].append(_T("ffprobe no pudo leer el fichero", "ffprobe could not read the file"))
         return res
     # aparte de `warnings`: no depende de las pistas y la web lo enseña arriba
-    try:
-        res["hdr"] = hdr_warnings(path, preset_full)
-    except Exception:  # noqa: BLE001
-        res["hdr"] = []
+    for clave, mirar in (("hdr", hdr_warnings), ("info", video_notes)):
+        try:
+            res[clave] = mirar(path, preset_full)
+        except Exception:  # noqa: BLE001
+            res[clave] = []
     if sel:
         return _preview_sel(res, sel, a_src, s_src or [], pcfg)
 
@@ -3962,7 +4025,7 @@ def verify_output(src, out, preset_full, size_src=None, tracks_ref=None, sel=Non
 
 
 def _ssim_ventana(src, out, w, h, fmt, inicio, duracion,
-                  out_w=None, out_h=None, src_off=0.0, out_off=0.0):
+                  out_w=None, out_h=None, src_off=0.0, out_off=0.0, ent=False):
     """SSIM de un tramo concreto, con los dos ficheros buscados igual.
 
     `out_w`/`out_h` son las medidas reales de la salida. Si HandBrake recortó
@@ -3975,27 +4038,40 @@ def _ssim_ventana(src, out, w, h, fmt, inicio, duracion,
     """
     out_w = int(out_w or w)
     out_h = int(out_h or h)
-    busca_s = ["-ss", f"{0.0 if inicio <= 0 else inicio + src_off:.3f}",
+    busca_s = ["-ss", f"{max(0.0, inicio + src_off):.3f}",
                "-t", f"{duracion:.3f}"]
-    busca_o = ["-ss", f"{0.0 if inicio <= 0 else inicio + out_off:.3f}",
+    busca_o = ["-ss", f"{max(0.0, inicio + out_off):.3f}",
                "-t", f"{duracion:.3f}"]
+    # la salida va 5 ms por delante: MKV redondea los tiempos a milisegundos y,
+    # si su fotograma cae una pizca después que el del original, ffmpeg cogía el
+    # anterior (un 99,8 % real salía como un 92 %)
+    antes = "[1:v]setpts=PTS-0.005/TB,"
     if (out_w, out_h) == (w, h):
-        cadena_o = f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b]"
+        cadena_o = f"{antes}scale={w}:{h}:flags=bicubic,format={fmt}[b]"
     else:
-        cadena_o = (f"[1:v]scale={w}:{h}:force_original_aspect_ratio=decrease:"
+        cadena_o = (f"{antes}scale={w}:{h}:force_original_aspect_ratio=decrease:"
                     f"flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,"
                     f"format={fmt}[b]")
     lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
              f"{cadena_o};[a][b]ssim")
+    if ent:
+        # original entrelazado: una salida desentrelazada no se parece a las
+        # rayas del original y el SSIM se hunde aunque la imagen esté bien. Se
+        # mide también contra el original desentrelazado y vale el mayor (si
+        # solo estaba marcado y es progresivo, gana la medida normal).
+        lavfi = (f"[0:v]split[s0][s1];[s0]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
+                 f"[s1]yadif=deint=all,scale={w}:{h}:flags=bicubic,format={fmt}[c];"
+                 f"{cadena_o};[b]split[b0][b1];[a][b0]ssim[x];[c][b1]ssim[y]")
     r = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostats", *busca_s, "-i", src,
-         *busca_o, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
+         *busca_o, "-i", out, "-lavfi", lavfi,
+         *(["-map", "[x]", "-map", "[y]"] if ent else []), "-f", "null", "-"],
         capture_output=True, text=True, timeout=3600,
     )
     m = re.findall(r"All:([\d.]+)", r.stderr or "")
     if not m:
         raise RuntimeError("SSIM no disponible: " + (r.stderr or "")[-160:])
-    return float(m[-1])
+    return max(float(x) for x in m) if ent else float(m[-1])
 
 
 def _ssim_info(path):
@@ -4003,7 +4079,7 @@ def _ssim_info(path):
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=width,height,pix_fmt,start_time:format=duration",
+             "stream=width,height,pix_fmt,start_time,field_order:format=duration,start_time",
              "-of", "json", path],
             capture_output=True, text=True, timeout=180)
         d = json.loads(r.stdout or "{}")
@@ -4012,11 +4088,15 @@ def _ssim_info(path):
         h = int(v.get("height") or 0) or None
         dur = float((d.get("format") or {}).get("duration") or 0)
         diez = "10" in str(v.get("pix_fmt") or "")
+        # al buscar con -ss, ffmpeg ya cuenta desde el inicio del fichero: solo
+        # se suma lo que el vídeo empiece después (un .mpg o .ts arranca en
+        # 0,5 o 1,4 s; sumarlo entero comparaba fotogramas distintos)
         try:
-            off = float(v.get("start_time") or 0)
+            off = float(v.get("start_time") or 0) - float((d.get("format") or {}).get("start_time") or 0)
         except (TypeError, ValueError):
             off = 0.0
-        return {"w": w, "h": h, "dur": dur, "diez": diez, "off": off}
+        return {"w": w, "h": h, "dur": dur, "diez": diez, "off": off,
+                "ent": v.get("field_order") in ("tt", "bb", "tb", "bt")}
     except Exception:  # noqa: BLE001
         return {"w": None, "h": None, "dur": 0.0, "diez": False, "off": 0.0}
 
@@ -4043,7 +4123,8 @@ def _midcheck_ssim(src, tmp, si, total, pct, skip_start=0.0, skip_end=0.0):
         centro = ini_rango + (fin_rango - ini_rango) * (i + 0.5) / n
         try:
             valores.append(_ssim_ventana(src, tmp, w, h, fmt, centro - 2.0, 4.0,
-                                         out_w, out_h, si["off"], oi["off"]))
+                                         out_w, out_h, si["off"], oi["off"],
+                                         ent=bool(si.get("ent"))))
         except Exception as e:  # noqa: BLE001
             errores.append(str(e))
             continue
@@ -4109,6 +4190,15 @@ def _remux_mkv(tmp, salida):
     return False
 
 
+def _video_offset(data, v):
+    """Cuánto empieza el vídeo después que su fichero (mismo criterio que
+    _ssim_info): el inicio del fichero ya lo cuenta ffmpeg al buscar con -ss."""
+    try:
+        return float(v.get("start_time") or 0) - float((data.get("format") or {}).get("start_time") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def compute_ssim_detail(src, out, seconds=60, ventanas=5, partes=None,
                         skip_start=0.0, skip_end=0.0):
     """SSIM entre el original y la salida, con el detalle de cada tramo.
@@ -4126,16 +4216,10 @@ def compute_ssim_detail(src, out, seconds=60, ventanas=5, partes=None,
         raise RuntimeError("el original no tiene pista de vídeo")
     w, h = v["width"], v["height"]
     fmt = "yuv420p10le" if "10" in str(v.get("pix_fmt") or "") else "yuv420p"
-    ov = _vstream(_probe(out)) or {}
+    od = _probe(out)
+    ov = _vstream(od) or {}
     out_w, out_h = int(ov.get("width") or w), int(ov.get("height") or h)
-    try:
-        src_off = float(v.get("start_time") or 0)
-    except (TypeError, ValueError):
-        src_off = 0.0
-    try:
-        out_off = float(ov.get("start_time") or 0)
-    except (TypeError, ValueError):
-        out_off = 0.0
+    src_off, out_off = _video_offset(d, v), _video_offset(od, ov)
     try:
         total = float((d.get("format") or {}).get("duration") or 0)
     except (TypeError, ValueError):
@@ -4161,7 +4245,8 @@ def compute_ssim_detail(src, out, seconds=60, ventanas=5, partes=None,
                 ini = min(max(ini_util, centro - trozo / 2), fin_util - trozo)
                 tramos.append((ini, trozo))
     valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur,
-                             out_w, out_h, src_off, out_off)
+                             out_w, out_h, src_off, out_off,
+                             ent=scanner.field_order(v) in INTERLACED)
                for ini, dur in tramos]
     frags = [{"i": i + 1, "t": round(float(ini), 2), "dur": round(float(dur), 2),
               "ssim": round(float(val), 6)}
@@ -4995,6 +5080,9 @@ def _build_cmd(job):
             _T(" (pistas elegidas a mano)", " (tracks picked by hand)")
     else:
         audio_args, note = _audio_plan(origen, job["preset_full"] or "")
+    if (job.get("kind") or "") != "bench" and adds_deinterlace(job["path"], job["preset_full"] or ""):
+        cmd += DEINTERLACE_ARGS
+        note = (note or "") + _T(" (desentrelazado)", " (deinterlaced)")
     if job.get("tune_q") is not None:
         # afinado de perfil: el RF de esa iteración manda sobre el del perfil
         cmd += ["-q", f"{float(job['tune_q']):g}"]
@@ -5549,12 +5637,16 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
         # autosustitución: queda pendiente hasta conocer el SSIM (y solo si los
         # checks pasaron; si alguno falla no se sustituye nunca)
         auto_pend = 1 if (ok and final and auto_replace_on()) else 0
-        _update(conn, job["id"], status="done", progress=100.0, finished=fin,
-                out_path=final or out_base, out_size=size, eta=0, paused_sec=pausado,
-                verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
-                auto_replace_pending=auto_pend,
-                message=("completado y verificado" if ok else "completado, revisar") + note,
-                log="\n".join(log_lines[-25:]))
+        with _lock:                      # con rename_output: o antes o después, no a la vez
+            fila = conn.execute("SELECT out_name FROM jobs WHERE id = ?", (job["id"],)).fetchone()
+            job = dict(job, out_name=fila["out_name"] if fila else None)
+            final = _apply_out_name(final, job["out_name"])
+            _update(conn, job["id"], status="done", progress=100.0, finished=fin,
+                    out_path=final or out_base, out_size=size, eta=0, paused_sec=pausado,
+                    verify=json.dumps(checks, ensure_ascii=False), verify_ok=1 if ok else 0,
+                    auto_replace_pending=auto_pend,
+                    message=("completado y verificado" if ok else "completado, revisar") + note,
+                    log="\n".join(log_lines[-25:]))
         # muestra para las estimaciones (no depende de que el historial se borre)
         try:
             _record_stat(conn, dict(job, out_size=size, finished=fin))
@@ -5562,8 +5654,9 @@ def _close_job(conn, job, rc, out_path, note, log_lines, canceled, jf_interrupt,
             pass
         # el aviso se guarda con su id: cuando llegue el SSIM se edita y se
         # añade la calidad al mismo mensaje, sin mandar otro
-        mid = _notify_done_msg(job, _done_message(job, size, ok, checks),
-                               {"name": job.get("name"), "ok": bool(ok),
+        aviso = dict(job, out_path=final)
+        mid = _notify_done_msg(job, _done_message(aviso, size, ok, checks),
+                               {"name": _final_name(aviso), "ok": bool(ok),
                                 "src": job.get("size") or 0, "out": size or 0})
         if mid:
             try:
@@ -5797,6 +5890,16 @@ def _notify_done_msg(job, texto, data=None):
     return mid
 
 
+def _final_name(job):
+    """Nombre del fichero convertido: el del original con la extensión de la
+    salida («Peli.mpg» → «Peli.mkv»), o el que se le dio desde la cola."""
+    nombre = job.get("name") or ""
+    ext = os.path.splitext(job.get("out_path") or "")[1]
+    if not ext:
+        return nombre
+    return (job.get("out_name") or os.path.splitext(nombre)[0]) + ext
+
+
 def _done_message(job, size, ok, checks):
     src_size = job.get("size") or 0
     saved = f" ({100 * (1 - size / src_size):.0f}%)" if src_size and size else ""
@@ -5810,7 +5913,7 @@ def _done_message(job, size, ok, checks):
         else:
             head += " " + (_T("· revisar (%d/%d)", "· check (%d/%d)")
                            % (pasan, len(checks)))
-    lines = [head, f"<i>{_tg(job['name'])[:90]}</i>"]
+    lines = [head, f"<i>{_tg(_final_name(job))[:90]}</i>"]
     if size and src_size:
         lines.append(f"{_fmt_bytes(src_size)} → {_fmt_bytes(size)}{saved}")
     elif size:
@@ -6153,6 +6256,13 @@ def _add_motion_test(parent_id, src, rel, name, preset, preset_full, worker,
         return None
 
 
+# Se pueden lanzar pruebas mientras otras se preparan: los fragmentos se cortan
+# de uno en uno (varios ffmpeg a la vez ahogarían el disco) y lo que aún no
+# está en la cola se apunta aquí para no duplicarlo.
+_test_cut_lock = threading.Lock()
+_test_cutting = set()            # {(ruta, perfil)}
+
+
 def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=None):
     """Encola pruebas de conversión: 3 fragmentos de 20 s repartidos por el vídeo.
 
@@ -6161,6 +6271,29 @@ def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=Non
     mismas comprobaciones que una conversión de verdad. No entra en la cola
     visible.
     """
+    if verify_tune:                      # la del afinado no compite con las manuales
+        return _prepare_tests(paths, preset, worker, verify_tune, quality)
+    libres, ocupadas, claves = [], [], set()
+    with _lock:
+        for raw in paths:
+            clave = (library_path(raw), preset)
+            if clave[0] and clave in _test_cutting:
+                ocupadas.append({"path": clave[0], "name": os.path.basename(clave[0]),
+                                 "reason": "queued"})
+                continue
+            libres.append(raw)
+            claves.add(clave)
+        _test_cutting.update(claves)
+    try:
+        created, skipped = _prepare_tests(libres, preset, worker, None, quality)
+    finally:
+        with _lock:
+            _test_cutting.difference_update(claves)
+    return created, ocupadas + skipped
+
+
+def _prepare_tests(paths, preset, worker, verify_tune, quality):
+    """Corta los fragmentos de cada vídeo y encola su prueba (ver start_test)."""
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
         raise ValueError(_T("perfil desconocido", "unknown profile"))
@@ -6210,7 +6343,8 @@ def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=Non
         if src_ext not in (".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".webm"):
             src_ext = ".mkv"
         try:
-            clip = _cut_test_montage(p, inicios, trozo, src_ext)
+            with _test_cut_lock:
+                clip = _cut_test_montage(p, inicios, trozo, src_ext)
         except ValueError as e:
             skipped.append({"path": p, "name": os.path.basename(p), "reason": "cut",
                             "detail": str(e)})
@@ -7997,6 +8131,8 @@ JOB_FILTERS = {
               " OR COALESCE(pause_test, 0) = 1)",
     "queued": "status = 'queued'",
     "done": "status = 'done'",
+    "unreplaced": "status = 'done' AND COALESCE(replaced, 0) = 0",
+    "replaced": "status = 'done' AND COALESCE(replaced, 0) = 1",
     "review": "status = 'done' AND COALESCE(verify_ok, 0) != 1",
     "error": "status = 'error'",
     "canceled": "status = 'canceled'",
@@ -9105,11 +9241,15 @@ def prune_finished():
     try:
         # solo los que sustituyeron el original: el resto (errores, cancelados y
         # conversiones sin sustituir) se conservan siempre
-        cur = conn.execute(
-            "DELETE FROM jobs WHERE COALESCE(replaced, 0) = 1"
+        ids = [r["id"] for r in conn.execute(
+            "SELECT * FROM jobs WHERE COALESCE(replaced, 0) = 1"
             " AND COALESCE(replaced_at, finished, created, 0) < ?", (cut,))
+            # mientras haya copia en disco la fila se queda: es la que dice de
+            # quién es y la que permite verla en Ajustes y purgarla más adelante
+            if not _saved_original(dict(r))]
+        conn.executemany("DELETE FROM jobs WHERE id = ?", [(i,) for i in ids])
         conn.commit()
-        return cur.rowcount
+        return len(ids)
     finally:
         conn.close()
 
@@ -9275,6 +9415,7 @@ def status():
             "library_root": LIBRARY_ROOT,      # ejemplo en Ajustes → rutas de Jellyfin/Plex
             "pause_nodes": pause_nodes(),
             "keep_originals": keep_originals(),
+            "originals_keep_days": originals_keep_days(),
             "originals_problem": originals_problem(),   # la web lo explica en vez de sustituir
             # cuántas a la vez por máquina: el resumen de tiempo que queda lo calcula la web
             "worker_slots": str(cfg.get("worker_slots") or ""),
@@ -9672,10 +9813,30 @@ def _clean_out_name(raw, ext):
     return nombre, None
 
 
-def rename_output(job_id, raw_name):
-    """Renombra el fichero convertido de un trabajo terminado y sin sustituir.
+def _apply_out_name(out, nombre):
+    """Pone a la conversión recién hecha el nombre elegido mientras estaba en
+    cola o convirtiéndose. Si no se puede (ya hay otro fichero así), se queda
+    con el que tiene: al sustituir se usará el elegido igualmente."""
+    if not out or not nombre:
+        return out
+    nuevo = os.path.join(os.path.dirname(out), nombre + os.path.splitext(out)[1])
+    if nuevo == out or os.path.exists(nuevo) or not _real_inside(OUTPUT_ROOT, nuevo):
+        return out
+    try:
+        os.rename(out, nuevo)
+    except OSError as e:
+        print(f"[renombrar] {os.path.basename(out)}: {e.strerror or e}", flush=True)
+        return out
+    return nuevo
 
-    Se renombra en la carpeta de salida y se apunta el nombre: al sustituir, el
+
+def rename_output(job_id, raw_name):
+    """Renombra la conversión de un trabajo sin sustituir.
+
+    En cola o convirtiéndose solo se apunta el nombre: HandBrake está
+    escribiendo el fichero, y se le pone al terminar (_apply_out_name).
+
+    Terminado, se renombra en la carpeta de salida y se apunta el nombre: al sustituir, el
     definitivo de la biblioteca se llama así (y el original se borra o va a
     _Originales como siempre). Poner el nombre del original lo deja como antes.
     Devuelve (trabajo, None) o (None, error).
@@ -9685,16 +9846,17 @@ def rename_output(job_id, raw_name):
         return None, _T("no existe ese trabajo", "no such job")
     if (job.get("kind") or "") in ("bench", "test"):
         return None, _T("las pruebas no se renombran", "tests cannot be renamed")
-    if job.get("status") != "done":
-        return None, _T("solo se renombran conversiones terminadas",
-                        "only finished conversions can be renamed")
+    activo = job.get("status") in ("queued", "running")
+    if not activo and job.get("status") != "done":
+        return None, _T("solo se renombra lo que está en cola, convirtiéndose o terminado",
+                        "only queued, running or finished conversions can be renamed")
     if job.get("replaced"):
         return None, _T("ya está sustituido: renómbralo en la biblioteca",
                         "already replaced: rename it in the library")
     out = job.get("out_path") or ""
-    if not out or not os.path.exists(out):
+    if not activo and (not out or not os.path.exists(out)):
         return None, _T("la conversión ya no está en disco", "the conversion is no longer on disk")
-    ext = os.path.splitext(out)[1]
+    ext = _preset_ext(job.get("preset_full") or "") if activo else os.path.splitext(out)[1]
     nombre, err = _clean_out_name(raw_name, ext)
     if err:
         return None, err
@@ -9704,16 +9866,25 @@ def rename_output(job_id, raw_name):
         return None, str(e)
     stem_orig = os.path.splitext(os.path.basename(job["path"]))[0]
     guardar = None if nombre == stem_orig else nombre
-    nuevo = os.path.join(os.path.dirname(out), nombre + ext)
-    if not _inside(OUTPUT_ROOT, nuevo):
+    nuevo = os.path.join(os.path.dirname(out) or OUTPUT_ROOT, nombre + ext)
+    if not _real_inside(OUTPUT_ROOT, nuevo):
         return None, _T("ruta de salida fuera de la carpeta de convertidos",
                         "output path outside the output folder")
     # en la biblioteca no se pisa nunca otro fichero: se avisa ya, no al sustituir
-    destino = _replace_dest(dict(job, out_name=guardar), src_rw)
+    destino = _replace_dest(dict(job, out_name=guardar, out_path=nuevo), src_rw)
     if destino != src_rw and os.path.exists(destino) and not (
             os.path.exists(src_rw) and os.path.samefile(destino, src_rw)):
         return None, _T(f"en la biblioteca ya hay un «{os.path.basename(destino)}»",
                         f"the library already has a «{os.path.basename(destino)}»")
+    if activo:
+        with _lock:
+            conn = db.connect()
+            try:
+                hecho = _update_if(conn, job_id, job["status"], out_name=guardar)
+            finally:
+                conn.close()
+        # arrancó o terminó mientras tanto: otra vez, con el estado de ahora
+        return (get_job(job_id), None) if hecho else rename_output(job_id, raw_name)
     with _lock:
         cur = _state.get("replacing")
         if isinstance(cur, dict) and job_id in (cur.get("ids") or []):
@@ -10196,7 +10367,131 @@ def job_has_backup(job):
     return None
 
 
+# deshacer y borrar copias no pueden coincidir sobre el mismo fichero
+_originals_lock = threading.Lock()
+
+
+def _prune_originals_dirs(carpeta):
+    """Quita las carpetas vacías que queden en _Originales, hacia arriba."""
+    raiz = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
+    while carpeta.startswith(raiz + os.sep):
+        try:
+            os.rmdir(carpeta)
+        except OSError:
+            break
+        carpeta = os.path.dirname(carpeta)
+
+
+def originals_keep_days():
+    """Días que se guarda la copia del original tras sustituir (0 = siempre)."""
+    try:
+        return max(0, int(cfg.get("originals_keep_days") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _saved_original(job):
+    """(copia, conversión en su sitio) de un trabajo sustituido, o None si no
+    tiene copia en disco. Solo mira dentro de _Originales."""
+    if job_has_backup(job) is not True:
+        return None
+    try:
+        rel, src_rw = _swap_paths(job)
+    except ValueError:
+        return None
+    raiz = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
+    copia = job.get("backup_path") or os.path.join(raiz, rel)
+    if not _real_inside(raiz, copia) or not os.path.isfile(copia):
+        return None
+    return copia, os.path.isfile(_replace_dest(job, src_rw))
+
+
+def saved_originals():
+    """Copias de originales que aún se pueden restaurar: {count, size, orphan}.
+
+    `orphan` son las que no se borran porque la conversión ya no está en la
+    biblioteca: esa copia puede ser lo único que queda del vídeo.
+    """
+    conn = db.connect()
+    try:
+        filas = [dict(r) for r in conn.execute("SELECT * FROM jobs WHERE replaced = 1")]
+    finally:
+        conn.close()
+    res = {"count": 0, "size": 0, "orphan": 0}
+    vistas = set()
+    for job in filas:
+        copia = _saved_original(job)
+        if not copia or copia[0] in vistas:
+            continue
+        vistas.add(copia[0])
+        if not copia[1]:
+            res["orphan"] += 1
+            continue
+        try:
+            res["size"] += os.path.getsize(copia[0])
+        except OSError:
+            continue
+        res["count"] += 1
+    return res
+
+
+def purge_originals(older_than_days=None):
+    """Borra para siempre las copias de originales ya sustituidos.
+
+    Con `older_than_days`, solo las sustituidas hace más de esos días. Nunca se
+    borra la copia si la conversión ya no está en la biblioteca, ni nada de
+    _Originales que no sea la copia de un trabajo.
+    Devuelve {deleted, freed, errors: [{id, name, error}]}.
+    """
+    res = {"deleted": 0, "freed": 0, "errors": []}
+    corte = None if older_than_days is None else time.time() - older_than_days * 86400
+    conn = db.connect()
+    try:
+        ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM jobs WHERE replaced = 1"
+            " AND (? IS NULL OR COALESCE(replaced_at, finished, created) < ?)", (corte, corte))]
+        for jid in ids:
+            with _originals_lock:
+                # se relee: se pudo deshacer mientras se borraban las anteriores
+                fila = conn.execute("SELECT * FROM jobs WHERE id = ? AND replaced = 1",
+                                    (jid,)).fetchone()
+                copia = _saved_original(dict(fila)) if fila else None
+                if not copia or not copia[1]:
+                    continue
+                try:
+                    tam = os.path.getsize(copia[0])
+                    os.unlink(copia[0])
+                except OSError as e:
+                    res["errors"].append({"id": jid, "name": fila["name"],
+                                          "error": e.strerror or str(e)})
+                    continue
+                _update(conn, jid, backup_path=None,
+                        message="original sustituido (original borrado)")
+                conn.commit()
+                _prune_originals_dirs(os.path.dirname(copia[0]))
+                res["deleted"] += 1
+                res["freed"] += tam
+    finally:
+        conn.close()
+    if res["deleted"] or res["errors"]:
+        print(f"[originales] {res['deleted']} copias borradas ({_fmt_bytes(res['freed'])}),"
+              f" {len(res['errors'])} con error", flush=True)
+    return res
+
+
+def purge_expired_originals():
+    """Lo que hace sola la app: borrar las copias que pasan de los días de Ajustes."""
+    dias = originals_keep_days()
+    return purge_originals(dias) if dias else None
+
+
 def undo_replace(job_id):
+    """Devuelve el original a su sitio y la conversión a la carpeta de salida."""
+    with _originals_lock:
+        return _undo_replace(job_id)
+
+
+def _undo_replace(job_id):
     conn = db.connect()
     row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if not row or not row["replaced"]:
@@ -10239,15 +10534,7 @@ def undo_replace(job_id):
         # vuelta es copia + borrado y el fichero sale con el dueño del proceso
         # (root). Se deja como el resto de conversiones.
         _fix_owner(salida)
-        # deja limpias las carpetas vacías que hubiera en _Originales
-        carpeta = os.path.dirname(backup)
-        raiz_orig = os.path.join(LIBRARY_RW, ORIGINALS_NAME)
-        while carpeta.startswith(raiz_orig) and carpeta != raiz_orig:
-            try:
-                os.rmdir(carpeta)
-            except OSError:
-                break
-            carpeta = os.path.dirname(carpeta)
+        _prune_originals_dirs(os.path.dirname(backup))
     except Exception as e:  # noqa: BLE001
         conn.close()
         return False, f"{type(e).__name__}: {e}"
@@ -10802,6 +11089,8 @@ def _finish_close(job_id, fin=None):
             for ln in logs:
                 if ln.startswith("RF/ICQ bajado de "):
                     nota = " · " + ln[:160]
+            if all(a in (job.get("cmd") or "") for a in DEINTERLACE_ARGS):
+                nota = _T(" (desentrelazado)", " (deinterlaced)") + nota
             canceled = bool(job.get("cancel_requested"))
             if not canceled and rc == 0:
                 _wait_for_output(job.get("out_path"))

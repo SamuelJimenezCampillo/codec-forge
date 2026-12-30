@@ -43,8 +43,8 @@ FILE_GID = int(os.environ.get("FILE_GID", "0") or 0)
 # 7: pide una prueba extra si el servidor permite «pruebas mientras codifica»
 VERSION = "7"
 # versión propia del agente (independiente de la versión de la app; tags
-# worker-v1.5.5). VERSION es el nivel de protocolo, no la versión comercial.
-WORKER_VERSION = "1.5.5"
+# worker-v1.5.6). VERSION es el nivel de protocolo, no la versión comercial.
+WORKER_VERSION = "1.5.6"
 # si el servidor define WORKER_TOKEN, hay que mandarlo en cada petición
 TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
 
@@ -394,7 +394,8 @@ def _midcheck_ssim(src, tmp, si, total, pct, skip_start=0.0, skip_end=0.0):
         centro = ini_rango + (fin_rango - ini_rango) * (i + 0.5) / n
         try:
             valores.append(_ssim_ventana(src, tmp, w, h, fmt, centro - 2.0, 4.0,
-                                         out_w, out_h, si["off"], oi["off"]))
+                                         out_w, out_h, si["off"], oi["off"],
+                                         ent=bool(si.get("ent"))))
         except Exception as e:  # noqa: BLE001
             errores.append(str(e))
             continue
@@ -870,7 +871,7 @@ def _ssim_info(path):
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=width,height,pix_fmt,start_time:format=duration",
+             "stream=width,height,pix_fmt,start_time,field_order:format=duration,start_time",
              "-of", "json", path],
             capture_output=True, text=True, timeout=180)
         d = json.loads(r.stdout or "{}")
@@ -879,17 +880,21 @@ def _ssim_info(path):
         h = int(v.get("height") or 0) or None
         dur = float((d.get("format") or {}).get("duration") or 0)
         diez = "10" in str(v.get("pix_fmt") or "")
+        # al buscar con -ss, ffmpeg ya cuenta desde el inicio del fichero: solo
+        # se suma lo que el vídeo empiece después (un .mpg o .ts arranca en
+        # 0,5 o 1,4 s; sumarlo entero comparaba fotogramas distintos)
         try:
-            off = float(v.get("start_time") or 0)
+            off = float(v.get("start_time") or 0) - float((d.get("format") or {}).get("start_time") or 0)
         except (TypeError, ValueError):
             off = 0.0
-        return {"w": w, "h": h, "dur": dur, "diez": diez, "off": off}
+        return {"w": w, "h": h, "dur": dur, "diez": diez, "off": off,
+                "ent": v.get("field_order") in ("tt", "bb", "tb", "bt")}
     except Exception:  # noqa: BLE001
         return {"w": None, "h": None, "dur": 0.0, "diez": False, "off": 0.0}
 
 
 def _ssim_ventana(src, out, w, h, fmt, ini, dur, out_w=None, out_h=None,
-                  src_off=0.0, out_off=0.0):
+                  src_off=0.0, out_off=0.0, ent=False):
     """SSIM de un tramo, buscando cada fichero con su propio retraso.
 
     Si la salida viene recortada (bandas negras), estirarla a w×h desalinea
@@ -898,27 +903,40 @@ def _ssim_ventana(src, out, w, h, fmt, ini, dur, out_w=None, out_h=None,
     """
     out_w = int(out_w or w)
     out_h = int(out_h or h)
-    busca_s = ["-ss", f"{0.0 if ini <= 0 else ini + src_off:.3f}",
+    busca_s = ["-ss", f"{max(0.0, ini + src_off):.3f}",
                "-t", f"{dur:.3f}"]
-    busca_o = ["-ss", f"{0.0 if ini <= 0 else ini + out_off:.3f}",
+    busca_o = ["-ss", f"{max(0.0, ini + out_off):.3f}",
                "-t", f"{dur:.3f}"]
+    # la salida va 5 ms por delante: MKV redondea los tiempos a milisegundos y,
+    # si su fotograma cae una pizca después que el del original, ffmpeg cogía el
+    # anterior (un 99,8 % real salía como un 92 %)
+    antes = "[1:v]setpts=PTS-0.005/TB,"
     if (out_w, out_h) == (w, h):
-        cadena_o = f"[1:v]scale={w}:{h}:flags=bicubic,format={fmt}[b]"
+        cadena_o = f"{antes}scale={w}:{h}:flags=bicubic,format={fmt}[b]"
     else:
-        cadena_o = (f"[1:v]scale={w}:{h}:force_original_aspect_ratio=decrease:"
+        cadena_o = (f"{antes}scale={w}:{h}:force_original_aspect_ratio=decrease:"
                     f"flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,"
                     f"format={fmt}[b]")
     lavfi = (f"[0:v]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
              f"{cadena_o};[a][b]ssim")
+    if ent:
+        # original entrelazado: una salida desentrelazada no se parece a las
+        # rayas del original y el SSIM se hunde aunque la imagen esté bien. Se
+        # mide también contra el original desentrelazado y vale el mayor (si
+        # solo estaba marcado y es progresivo, gana la medida normal).
+        lavfi = (f"[0:v]split[s0][s1];[s0]scale={w}:{h}:flags=bicubic,format={fmt}[a];"
+                 f"[s1]yadif=deint=all,scale={w}:{h}:flags=bicubic,format={fmt}[c];"
+                 f"{cadena_o};[b]split[b0][b1];[a][b0]ssim[x];[c][b1]ssim[y]")
     r = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostats", *busca_s, "-i", src,
-         *busca_o, "-i", out, "-lavfi", lavfi, "-f", "null", "-"],
+         *busca_o, "-i", out, "-lavfi", lavfi,
+         *(["-map", "[x]", "-map", "[y]"] if ent else []), "-f", "null", "-"],
         capture_output=True, text=True, timeout=3600,
     )
     m = re.findall(r"All:([\d.]+)", r.stderr or "")
     if not m:
         raise RuntimeError("SSIM no disponible: " + (r.stderr or "")[-160:])
-    return float(m[-1])
+    return max(float(x) for x in m) if ent else float(m[-1])
 
 
 def run_ssim_detail(task):
@@ -954,7 +972,8 @@ def run_ssim_detail(task):
             ini = min(max(ini_util, centro - trozo / 2), fin_util - trozo)
             tramos.append((ini, trozo))
     valores = [_ssim_ventana(src, out, w, h, fmt, ini, dur,
-                             out_w, out_h, si["off"], oi["off"])
+                             out_w, out_h, si["off"], oi["off"],
+                             ent=bool(si.get("ent")))
                for ini, dur in tramos]
     frags = [{"i": i + 1, "t": round(float(ini), 2), "dur": round(float(dur), 2),
               "ssim": round(float(val), 6)}
