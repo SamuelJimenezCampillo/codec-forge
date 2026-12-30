@@ -4,11 +4,11 @@
 
 - **Novedades al actualizar**: al actualizar, un cartel enseña lo nuevo de
   cada versión y lo ya visto no vuelve a salir.
-- **Copias de `_Originales` para siempre por defecto**: si quieres que caduquen,
-  pon días en Ajustes → Conversión → «Borrar esas copias a los (días)»; con `0`
-  (lo normal) se guardan siempre. Al lado, **Borrar copias ahora** las borra
-  todas al momento, con confirmación. Borrada la copia, esa sustitución ya no se
-  puede deshacer.
+- **Copias de `_Originales` ahora pueden caducar**: por defecto no caducan
+  (`0`): se guardan siempre. Si quieres que caduquen, pon días en Ajustes →
+  Conversión → «Borrar esas copias a los (días)». Al lado, **Borrar copias ahora**
+  las borra todas al momento, con confirmación. Borrada la copia, esa sustitución
+  ya no se puede deshacer.
   - No se borra la copia si la conversión ya no está en la biblioteca, ni ningún
     fichero de `_Originales` que no sea la copia de un trabajo de la Cola.
 - **SSIM desalineado**: en originales `.mpg` y `.ts` (su reloj no empieza en cero)
