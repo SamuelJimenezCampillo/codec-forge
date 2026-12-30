@@ -4280,6 +4280,66 @@ class TestPruebaConversion(Base):
         self.assertEqual(jobs.job_counts()[""], 1)
         self.assertEqual(len(jobs.list_tests()), 1)
 
+    def test_las_que_se_preparan_se_ven_y_se_pueden_cancelar(self):
+        rutas = [self.write(os.path.join(LIB, "Peliculas", f"ep{n}.mkv"), b"O" * 100) for n in range(4)]
+        turno, seguir, res, cortadas = threading.Event(), threading.Event(), {}, []
+
+        def monta(path, inicios, seconds, ext):
+            cortadas.append(os.path.basename(path))
+            if len(cortadas) == 2:
+                turno.set()
+                seguir.wait(5)
+            return self.write(os.path.join(OUT, "pruebas", f".fuente-{os.path.basename(path)}"), b"S" * 60)
+
+        def lanza():
+            res["r"] = jobs.start_test(rutas, "AV1 Prueba", "nas", launch="t1")
+
+        with mock.patch.object(jobs, "_probe_duration", return_value=3600.0), \
+                mock.patch.object(jobs, "_cut_test_montage", side_effect=monta), \
+                mock.patch.object(jobs, "_add_motion_test", return_value=None):
+            self.addCleanup(seguir.set)
+            h = threading.Thread(target=lanza)
+            h.start()
+            self.assertTrue(turno.wait(5))
+            # la primera ya está en la cola; las otras, preparándose
+            b = jobs.test_briefs()
+            self.assertEqual([x["status"] for x in b], ["queued"] + ["preparing"] * 3)
+            self.assertEqual({x["group"] for x in b}, {"queued"})
+            self.assertTrue(all(x["active"] for x in b))
+            prep = [x["id"] for x in b[1:]]
+            self.assertTrue(all(i < 0 for i in prep))
+            self.assertEqual([(t["name"], t["status"], t.get("cutting")) for t in jobs.list_tests()][1:],
+                             [("ep1.mkv", "preparing", True), ("ep2.mkv", "preparing", False),
+                              ("ep3.mkv", "preparing", False)])
+            self.assertEqual([x["id"] for x in jobs.test_briefs("EP3")], [prep[2]])
+            # marcadas las cuatro: la primera, con el id de cuando se preparaba
+            hechas, errores = jobs.bulk_tests("cancel", [b[0]["prep"], prep[0], prep[1]])
+            self.assertEqual((sorted(hechas), errores), (sorted([b[0]["prep"], prep[0], prep[1]]), []))
+            seguir.set()
+            h.join(5)
+        ids, skipped = res["r"]
+        self.assertEqual(cortadas, ["ep0.mkv", "ep1.mkv", "ep3.mkv"])       # la 2 ni se cortó
+        self.assertEqual([s["reason"] for s in skipped], ["canceled", "canceled"])
+        self.assertEqual([(self.job(i)["name"], self.job(i)["status"]) for i in ids],
+                         [("ep0.mkv", "canceled"), ("ep3.mkv", "queued")])
+        self.assertEqual(jobs._test_prep, {})
+        self.assertFalse(os.path.exists(os.path.join(OUT, "pruebas", ".fuente-ep1.mkv")))
+
+    def test_cancelar_justo_al_pasar_a_la_cola(self):
+        ruta = self.write(os.path.join(LIB, "Peliculas", "justo.mkv"), b"O" * 100)
+        clip = os.path.join(OUT, "pruebas", ".fuente-justo.mkv")
+        with mock.patch.object(jobs, "_probe_duration", return_value=3600.0), \
+                mock.patch.object(jobs, "_cut_test_montage",
+                                  side_effect=lambda *a: self.write(clip, b"S" * 60)), \
+                mock.patch.object(jobs, "_add_motion_test") as mov, \
+                mock.patch.object(jobs, "_prep_drop", return_value=False):
+            self.addCleanup(jobs._test_prep.clear)
+            ids, skipped = jobs.start_test([ruta], "AV1 Prueba", "nas", launch="t2")
+        self.assertEqual((ids, [s["reason"] for s in skipped]), ([], ["canceled"]))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+        self.assertFalse(os.path.exists(clip))
+        mov.assert_not_called()
+
     def test_lanzar_otra_prueba_mientras_una_se_prepara(self):
         a = self.write(os.path.join(LIB, "Peliculas", "par-a.mkv"), b"O" * 100)
         b = self.write(os.path.join(LIB, "Peliculas", "par-b.mkv"), b"O" * 100)
@@ -4315,7 +4375,7 @@ class TestPruebaConversion(Base):
             t2.join(5)
         self.assertEqual([len(res[k][0]) for k in ("a", "b")], [1, 1])
         self.assertEqual(max(a_la_vez), 1, "los fragmentos se cortan de uno en uno")
-        self.assertEqual(jobs._test_cutting, set())
+        self.assertEqual(jobs._test_prep, {})
 
     def test_movimiento_se_prepara_sin_bloquear_la_prueba(self):
         src = self.write(os.path.join(LIB, "Peliculas", "peli-movil2.mkv"), b"O" * 100)

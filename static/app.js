@@ -2460,7 +2460,7 @@ function ssimFragsTip(x, tipo) {
 }
 
 function testSig(t) {
-  return JSON.stringify([t.status, t.verify_ok, t.ssim, t.ssim_frags, t.ssim_requested, t.verify,
+  return JSON.stringify([t.status, t.cutting, t.verify_ok, t.ssim, t.ssim_frags, t.ssim_requested, t.verify,
     t.out_path, t.out_size, t.est_size, t.est_seconds, t.message, t.finished,
     t.preset_full, t.worker, t.test_at, t.duration, t.video,
     t.status === "queued" ? state.workers.map((w) => w.name) : null,
@@ -2520,7 +2520,8 @@ function testChecksHtml(prueba) {
 }
 
 const testMsg = (t) => (t.status === "preparing"
-  ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…")
+  ? (t.pending || t.cutting ? L("Preparando los fragmentos de la prueba…", "Preparing the test clips…")
+    : L("Esperando a que se preparen las anteriores.", "Waiting for the previous ones to be prepared."))
   : t.status === "queued" && (state.system || {}).hold
     ? L("Esperando: la cola está en pausa.", "Waiting: the queue is paused.") : t.message);
 
@@ -2551,14 +2552,14 @@ function testCardHtml(t) {
       ? `<button class="btn tiny" data-tact="full" data-id="${t.id}">${L("Convertir completamente", "Convert full video")}</button>` : "",
     TEST_CAN.retry({ status: t.status, group: testGroup(t) })
       ? `<button class="btn tiny ghost" data-tact="retry" data-id="${t.id}">${L("Repetir", "Repeat")}</button>` : "",
-    activo || t.repeating ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
+    activo || (preparando && !t.pending) ? `<button class="btn tiny ghost" data-tact="cancel" data-id="${t.id}">${L("Cancelar", "Cancel")}</button>` : "",
     !activo && !preparando ? `<button class="btn tiny ghost danger" data-tact="del" data-id="${t.id}">${L("Borrar prueba", "Delete test")}</button>` : "",
     t.status === "queued" && state.workers.length > 1
       ? `<select data-testworker="${t.id}" title="${L("Cambiar de máquina", "Change machine")}">${workerOptions(t.worker || "local")}</select>` : "",
   ].filter(Boolean).join(" ");
   return `<div class="job testcard ${t.status}" data-id="${t.id}">
     <div class="jobtop">
-      ${preparando && !t.repeating ? "" : `<label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" data-testpick="${t.id}"${state.testSel.has(t.id) ? " checked" : ""}></label>`}
+      ${t.pending ? "" : `<label class="jpick" title="${L("Seleccionar para acciones en lote", "Select for bulk actions")}"><input type="checkbox" data-testpick="${t.id}"${state.testSel.has(t.id) ? " checked" : ""}></label>`}
       <div class="jobname" title="${esc(t.path || t.name)}">${esc(t.name)}</div>
       <span class="st ${t.status}">${statusLabel(t.status)}</span>
     </div>
@@ -2704,17 +2705,23 @@ async function pollTests() {
     if (seq !== pollTests._seq) return;
     state.tests = d.tests || [];
     state.testsAll = d.all || [];
+    // las tarjetas provisionales sobran en cuanto el servidor enseña las suyas
+    state.testsAll.forEach((t) => { if (t.launch) testLaunchSeen.add(t.launch); });
+    state.testStarting = (state.testStarting || []).filter((p) => !testLaunchSeen.has(p.launch));
     state.testsTotal = d.total ?? state.tests.length;
     state.testsBlocked = !!d.blocked;
     renderTestHold();
     state.testsClear = { clearable: d.clearable || 0, running: d.running || 0 };
+    // lo marcado mientras se preparaba sigue marcado al pasar a la cola
+    state.testsAll.forEach((t) => { if (t.prep && state.testSel.delete(t.prep)) state.testSel.add(t.id); });
     const vivas = new Set(state.testsAll.map((t) => t.id));
     state.testSel.forEach((id) => { if (!vivas.has(id)) state.testSel.delete(id); });
     renderTests(state.tests);
     renderTestChips();
     renderTestSelBar();
     $("#testsclear").hidden = !state.testsClear.clearable;
-    activo = state.testsAll.some((t) => t.active);     // aunque el filtro no las enseñe
+    activo = state.testStarting.length > 0
+      || state.testsAll.some((t) => t.active);         // aunque el filtro no las enseñe
   } catch (e) {
     // red caída o servidor reiniciándose: se reintenta sin perder la vista
   }
@@ -2963,13 +2970,14 @@ $("#testsclear").addEventListener("click", async () => {
 // Se puede lanzar otra mientras una se prepara: cada tanda lleva sus tarjetas
 // provisionales, y la selección se suelta ya para poder marcar los siguientes.
 let testLaunchSeq = 0;
+const testLaunchSeen = new Set();       // tandas que el servidor ya está preparando
 $("#testconv").addEventListener("click", async () => {
   const paths = [...state.selected];
   if (!paths.length) return;
   if (!state.preset) { toast(L("Elige un perfil de HandBrake", "Choose a HandBrake profile"), "bad"); return; }
   const preset = state.preset, worker = state.worker;
   const sizes = new Map(paths.map((p) => [p, state.selSizes.get(p)]));
-  const launch = ++testLaunchSeq;
+  const launch = `${Date.now()}-${++testLaunchSeq}`;
   // La tarjeta aparece ya en Prueba; se rellena cuando el servidor corta los
   // fragmentos y encola el trabajo (igual que la ventana del afinado).
   const presetName = ((state.presets || []).find((p) => p.full === preset) || {}).name || preset;
@@ -3000,12 +3008,16 @@ $("#testconv").addEventListener("click", async () => {
     r = await fetch("/api/tests", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths, preset, worker }),
+      body: JSON.stringify({ paths, preset, worker, launch }),
     });
     d = await r.json().catch(() => ({}));
   } catch (e) { r = null; }
   state.testStarting = state.testStarting.filter((p) => p.launch !== launch);
-  if (!r || !r.ok || !d.created) {
+  // con muchas, la respuesta tarda y el navegador o un proxy pueden cortarla:
+  // el servidor sigue preparándolas y se ven en la lista
+  if (testLaunchSeen.has(launch) && (!r || r.status >= 502)) { pollTests(); return; }
+  const canceladas = (d.skipped || []).filter((s) => s.reason === "canceled").length;
+  if (!r || !r.ok || (!d.created && !canceladas)) {
     // no salió ninguna: vuelven a quedar marcados, sin pisar lo que se haya
     // marcado entretanto ni sacar a nadie de la pestaña en la que esté
     if (!state.selected.size) {
@@ -3025,11 +3037,13 @@ $("#testconv").addEventListener("click", async () => {
     return;
   }
   const sk = d.skipped || [];
+  if (canceladas && canceladas === sk.length && !d.created) { pollTests(); return; }   // ya se dijo al cancelar
   const avisos = d.warnings || [];
   let msg = L(`${d.created} prueba(s) en marcha: tres fragmentos de 20 s del vídeo`,
              `${d.created} test(s) running: three 20 s clips from the video`);
   const por = {};
   sk.forEach((s) => { por[s.reason] = (por[s.reason] || 0) + 1; });
+  if (por.canceled) msg += L(` · ${por.canceled} canceladas antes de empezar`, ` · ${por.canceled} canceled before starting`);
   if (por.outside) msg += L(` · ${por.outside} fuera de la biblioteca`, ` · ${por.outside} outside the library`);
   if (por.queued) msg += L(` · ${por.queued} ya tienen una prueba en marcha`, ` · ${por.queued} already have a test running`);
   if (por.missing) msg += L(` · ${por.missing} no existen`, ` · ${por.missing} do not exist`);

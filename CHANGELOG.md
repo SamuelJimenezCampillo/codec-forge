@@ -8,6 +8,7 @@
 
 > - **Vídeos en Safari**: ya no se quedan en negro, y se ve cómo va la copia o por qué falla.
 > - **Pruebas sin esperar**: de serie pausan la conversión en marcha; si ya tenías ajustes guardados, actívalo con «Ajustes de pruebas».
+> - **Cancelar pruebas**: también las que aún se están preparando.
 > - **Pausar cola**: para también las pruebas y se avisa en su pestaña.
 > - **Móvil**: se ven todos los botones al seleccionar trabajos.
 
@@ -18,6 +19,10 @@
   siempre qué pasa: el porcentaje y lo que queda mientras se prepara, si está
   cargando, o por qué ha fallado, con **Reintentar**. Mientras se prepara, la
   conversión de este servidor se congela y sigue sola al acabar.
+- **Cancelar pruebas antes de que empiecen**: al pedir muchas, las que aún se están
+  preparando no se podían marcar ni cancelar, y al recargar ni se veían. Ahora salen
+  en la lista desde el principio, «Seleccionar todo» las incluye y siguen marcadas
+  cuando pasan a la cola.
 - **Las pruebas van siempre antes que la cola**, también si has subido un trabajo al
   principio, y se hacen aunque hayas pausado a mano la conversión en marcha (que
   sigue en pausa al terminar). **Pausar cola** las para también: las que están en

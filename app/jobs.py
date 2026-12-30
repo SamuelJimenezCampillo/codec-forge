@@ -4,6 +4,7 @@ import copy
 import errno
 import hashlib
 import html
+import itertools
 import json
 import os
 import re
@@ -6331,40 +6332,78 @@ def _add_motion_test(parent_id, src, rel, name, preset, preset_full, worker,
 # de uno en uno (varios ffmpeg a la vez ahogarían el disco) y lo que aún no
 # está en la cola se apunta aquí para no duplicarlo.
 _test_cut_lock = threading.Lock()
-_test_cutting = set()            # {(ruta, perfil)}
+# Pruebas pedidas cuyos fragmentos aún no se han cortado. Cortarlos lleva
+# segundos por vídeo: con cientos, las últimas tardan mucho en estar en la cola,
+# y mientras tanto hay que poder verlas y cancelarlas. Llevan un id negativo
+# (todavía no son un trabajo); _prep_jobs dice en qué trabajo acabó cada una.
+_test_prep = {}                  # id -> {path, name, preset, …}, en el orden en que se cortan
+_prep_jobs = {}                  # id -> id del trabajo (las últimas PREP_JOBS_MAX)
+PREP_JOBS_MAX = 5000
+_prep_ids = itertools.count(-1, -1)
 
 
-def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=None):
+def _prep_drop(pid, job_id=None):
+    """Quita una prueba de las que se están preparando: porque se cancela o,
+    con `job_id`, porque ya es un trabajo. False si ya no estaba."""
+    with _lock:
+        if _test_prep.pop(pid, None) is None:
+            return False
+        if job_id:
+            _prep_jobs[pid] = job_id
+            while len(_prep_jobs) > PREP_JOBS_MAX:
+                _prep_jobs.pop(next(iter(_prep_jobs)))
+        return True
+
+
+def _prep_list():
+    """Las que se están preparando y se enseñan en la pestaña Prueba."""
+    with _lock:
+        return [dict(p, id=pid) for pid, p in _test_prep.items() if p["visible"]]
+
+
+def start_test(paths, preset, worker=LOCAL_WORKER, verify_tune=None, quality=None, launch=None):
     """Encola pruebas de conversión: 3 fragmentos de 20 s repartidos por el vídeo.
 
     Los trozos se cortan ya (sin recodificar) y se unen en OUTPUT_ROOT/pruebas;
     el trabajo que se encola es un HandBrake normal sobre ese montaje, con las
     mismas comprobaciones que una conversión de verdad. No entra en la cola
     visible.
+
+    `launch` es la marca de la tanda que pide la web: con ella, las que faltan
+    por preparar salen en la pestaña Prueba y se pueden cancelar.
     """
     if verify_tune:                      # la del afinado no compite con las manuales
         return _prepare_tests(paths, preset, worker, verify_tune, quality)
-    libres, ocupadas, claves = [], [], set()
+    rutas = [(raw, library_path(raw)) for raw in paths]
+    libres, ocupadas, pids = [], [], []
+    ahora = time.time()
     with _lock:
-        for raw in paths:
-            clave = (library_path(raw), preset)
-            if clave[0] and clave in _test_cutting:
-                ocupadas.append({"path": clave[0], "name": os.path.basename(clave[0]),
-                                 "reason": "queued"})
+        en_ello = {(p["path"], p["preset_full"]) for p in _test_prep.values()}
+        for raw, p in rutas:
+            if p and (p, preset) in en_ello:
+                ocupadas.append({"path": p, "name": os.path.basename(p), "reason": "queued"})
                 continue
+            pid = None
+            if p:
+                en_ello.add((p, preset))
+                pid = next(_prep_ids)
+                _test_prep[pid] = {
+                    "path": p, "name": os.path.basename(p), "preset_full": preset,
+                    "preset": preset.rsplit("/", 1)[-1], "worker": worker or LOCAL_WORKER,
+                    "created": ahora, "launch": launch, "visible": bool(launch), "cutting": False}
             libres.append(raw)
-            claves.add(clave)
-        _test_cutting.update(claves)
+            pids.append(pid)
     try:
-        created, skipped = _prepare_tests(libres, preset, worker, None, quality)
+        created, skipped = _prepare_tests(libres, preset, worker, None, quality, pids)
     finally:
-        with _lock:
-            _test_cutting.difference_update(claves)
+        for pid in pids:
+            _prep_drop(pid)
     return created, ocupadas + skipped
 
 
-def _prepare_tests(paths, preset, worker, verify_tune, quality):
-    """Corta los fragmentos de cada vídeo y encola su prueba (ver start_test)."""
+def _prepare_tests(paths, preset, worker, verify_tune, quality, pids=None):
+    """Corta los fragmentos de cada vídeo y encola su prueba (ver start_test).
+    `pids`: el id en _test_prep de cada una; si ya no está, se canceló."""
     presets = {p["full"]: p for p in load_presets()}
     if preset not in presets:
         raise ValueError(_T("perfil desconocido", "unknown profile"))
@@ -6375,8 +6414,22 @@ def _prepare_tests(paths, preset, worker, verify_tune, quality):
     os.makedirs(_pruebas_root(), exist_ok=True)
     created, skipped = [], []
     ahora = time.time()
-    for raw in paths:
+
+    def cancelada(pid, cortando=False):
+        if pid is None:
+            return False
+        with _lock:
+            if pid not in _test_prep:
+                return True
+            _test_prep[pid]["cutting"] = cortando
+            return False
+
+    for raw, pid in zip(paths, pids or [None] * len(paths)):
         p = library_path(raw)
+        if cancelada(pid):
+            skipped.append({"path": str(raw), "name": os.path.basename(str(raw)),
+                            "reason": "canceled"})
+            continue
         if not p:
             skipped.append({"path": str(raw), "name": os.path.basename(str(raw)),
                             "reason": "outside"})
@@ -6415,10 +6468,16 @@ def _prepare_tests(paths, preset, worker, verify_tune, quality):
             src_ext = ".mkv"
         try:
             with _test_cut_lock:
-                clip = _cut_test_montage(p, inicios, trozo, src_ext)
+                # esperando el turno también se puede cancelar
+                clip = None if cancelada(pid, True) else _cut_test_montage(p, inicios, trozo, src_ext)
         except ValueError as e:
             skipped.append({"path": p, "name": os.path.basename(p), "reason": "cut",
                             "detail": str(e)})
+            continue
+        if clip is None or cancelada(pid, True):
+            if clip:
+                _rm_file(clip)
+            skipped.append({"path": p, "name": os.path.basename(p), "reason": "canceled"})
             continue
         clip_dur = _probe_duration(clip) or trozo
         try:
@@ -6440,9 +6499,15 @@ def _prepare_tests(paths, preset, worker, verify_tune, quality):
                  fila["name"] if fila else os.path.basename(p),
                  clip_size, clip_dur, leaf, preset, ahora, worker or LOCAL_WORKER,
                  prio, clip, at, verify_tune, quality))
-            created.append(cur.lastrowid)
             parent_id = cur.lastrowid
             conn.commit()
+            if pid is not None and not _prep_drop(pid, parent_id):
+                # la cancelaron justo ahora: el trabajo recién creado sobra
+                cancel(parent_id)
+                delete_test(parent_id)
+                skipped.append({"path": p, "name": os.path.basename(p), "reason": "canceled"})
+                continue
+            created.append(parent_id)
             # La prueba hija (10 s de más movimiento) no se crea en los
             # fragmentos del afinado (tune_id): se añade a las pruebas manuales
             # y, al terminar bien, a la prueba independiente del afinado.
@@ -6482,6 +6547,8 @@ def list_tests(limit=50, ids=None):
         ids = [b["id"] for b in test_briefs()]
     ids = [int(i) for i in ids][:limit]
     puesto = {tid: n for n, tid in enumerate(ids)}
+    preparando = [dict(p, status="preparing", progress=0, duration=60.0)
+                  for p in _prep_list() if p["id"] in puesto]
     repitiendo = _repeating()
     conn = db.connect()
     out = []
@@ -6547,11 +6614,11 @@ def list_tests(limit=50, ids=None):
                 m["video"] = bool(output_file(m))
                 d["motion"] = m
             if d["id"] in repitiendo:
-                d.update(status="preparing", repeating=True)
+                d.update(status="preparing", cutting=True)
             out.append(d)
     finally:
         conn.close()
-    return out
+    return sorted(out + preparando, key=lambda d: puesto[d["id"]])
 
 
 # filtros de la pestaña Prueba: cada prueba está en uno y solo en uno
@@ -6584,9 +6651,13 @@ def test_briefs(q=""):
     encoding, group}. `active` cuenta también la de la escena muy movida;
     `encoding`, que alguna de las dos está convirtiendo ya; `group`, su filtro
     (TEST_GROUPS). Primero lo que convierte, luego lo que espera en el orden
-    en que va a salir (como la Cola) y después el resto, lo más nuevo arriba."""
+    en que va a salir (como la Cola), lo que se está preparando y después el
+    resto, lo más nuevo arriba. `prep` es el id que tenía mientras se preparaba:
+    lo marcado en la web sigue marcado al convertirse en trabajo."""
     cond, params = name_clause(q, ["t.name"])
     repitiendo = _repeating()
+    # antes que la base: si una pasa a trabajo entremedias sale dos veces, no ninguna
+    preparando = [p for p in _prep_list() if (q or "").strip().lower() in p["name"].lower()]
     conn = db.connect()
     try:
         rows = conn.execute(
@@ -6610,6 +6681,16 @@ def test_briefs(q=""):
         out.append({"id": r["id"], "status": "preparing" if prepara else r["status"],
                     "worker": r["worker"], "active": activa, "encoding": convirtiendo,
                     "group": _test_group(r["status"], r["verify_ok"], activa, convirtiendo)})
+    with _lock:
+        antes = {job: pid for pid, job in _prep_jobs.items()}
+    for b in out:
+        if b["id"] in antes:
+            b["prep"] = antes[b["id"]]
+    ya = {b.get("prep") for b in out}
+    n = sum(1 for r in rows if r["status"] in ("running", "queued"))
+    out[n:n] = [{"id": p["id"], "status": "preparing", "worker": p["worker"], "active": True,
+                 "encoding": False, "group": "queued", "launch": p["launch"]}
+                for p in preparando if p["id"] not in ya]
     return out
 
 
@@ -6778,6 +6859,16 @@ TEST_BULK_ACTIONS = ("cancel", "delete", "full", "retry", "worker", "top", "bott
 
 
 def bulk_tests(action, ids, worker=None):
+    """_bulk_tests, con los ids de las que se estaban preparando al pedirlo
+    cambiados por los del trabajo en que se hayan convertido desde entonces."""
+    with _lock:
+        pedidas = {_prep_jobs.get(int(i), int(i)): int(i) for i in ids}
+    hechas, errores = _bulk_tests(action, list(pedidas), worker)
+    return ([pedidas.get(i, i) for i in hechas],
+            [dict(e, id=pedidas.get(e["id"], e["id"])) for e in errores])
+
+
+def _bulk_tests(action, ids, worker=None):
     """El botón de cada tarjeta de Prueba, para muchas a la vez: cancelar,
     borrar, convertir completamente, repetir, cambiar de máquina o de puesto.
     Las que no admiten la acción se saltan con su motivo. Devuelve
@@ -6798,7 +6889,9 @@ def bulk_tests(action, ids, worker=None):
     for tid in pedidas:
         b = info.get(tid)
         try:
-            if not b:
+            if tid < 0 and action == "cancel":
+                ok, err = cancel(tid), _T("no existe esa prueba", "no such test")
+            elif not b:
                 ok, err = False, _T("no existe esa prueba", "no such test")
             elif action == "cancel":
                 # con la principal ya terminada, cancel() solo para la de la
@@ -8815,6 +8908,13 @@ def _kill_later(pid, seconds=8):
 
 
 def cancel(job_id, _again=False):
+    if job_id < 0:                      # prueba que se está preparando
+        if _prep_drop(job_id):
+            return True
+        with _lock:                     # justo acaba de pasar a la cola
+            job_id = _prep_jobs.get(job_id)
+        if not job_id:
+            return False
     if _repeat_drop(job_id):
         return True                     # prueba que se iba a repetir: se queda como estaba
     # Cancelar una prueba cancela también su fragmento de escena movida.

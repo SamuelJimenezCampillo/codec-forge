@@ -959,6 +959,7 @@ class TestRequest(BaseModel):
     paths: list[str]
     preset: str
     worker: str = jobs.LOCAL_WORKER
+    launch: str = ""          # marca de la tanda: la web reconoce con ella las que se preparan
 
 
 class TuneRequest(BaseModel):
@@ -1007,7 +1008,8 @@ def test_create(req: TestRequest):
     if not req.paths:
         raise HTTPException(400, jobs._T("sin ficheros seleccionados", "no files selected"))
     try:
-        ids, skipped = jobs.start_test(req.paths, req.preset, req.worker)
+        ids, skipped = jobs.start_test(req.paths, req.preset, req.worker,
+                                       launch=req.launch[:40] or "api")
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     # los mismos avisos de imagen que enseña el panel de «Convertir»
