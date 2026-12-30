@@ -86,8 +86,8 @@ class TestNovedades(Base):
         self.assertEqual(self.client.get("/api/whats-new").json()["releases"], [])
 
     def test_varias_versiones_de_golpe_una_pagina_por_version(self):
-        whatsnew.mark_seen(["1.8.0"])
         self.con_fecha("1.9.0")
+        whatsnew.mark_seen(["1.8.0"])
         vistas = [r["version"] for r in whatsnew.unseen()]
         self.assertEqual(vistas, ["1.9.0", "1.8.2", "1.8.1"])
         r = self.client.get("/api/whats-new")
@@ -98,18 +98,18 @@ class TestNovedades(Base):
         self.assertEqual(whatsnew.seen_versions(), ["1.8.0", "1.8.1", "1.8.2", "1.9.0"])
 
     def test_no_ensena_versiones_del_futuro(self):
-        whatsnew.mark_seen(["1.8.0"])
         self.con_fecha("1.8.1")
+        whatsnew.mark_seen(["1.8.0"])
         self.assertEqual([r["version"] for r in whatsnew.unseen()], ["1.8.1"])
 
     def test_no_resucita_versiones_anteriores_a_la_ultima_vista(self):
-        whatsnew.mark_seen(["1.8.1"])
         self.con_fecha("1.9.0")
+        whatsnew.mark_seen(["1.8.1"])
         self.assertEqual([r["version"] for r in whatsnew.unseen()], ["1.9.0", "1.8.2"])
 
     def test_todas_sirve_para_el_boton_de_version(self):
-        whatsnew.mark_seen(["1.8.0", "1.8.1", "1.8.2", "1.9.0"])
         self.con_fecha("1.9.0")
+        whatsnew.mark_seen(["1.8.0", "1.8.1", "1.8.2", "1.9.0"])
         r = self.client.get("/api/whats-new?all=1")
         self.assertEqual([x["version"] for x in r.json()["releases"]],
                          ["1.9.0", "1.8.2", "1.8.1", "1.8.0"])
@@ -140,6 +140,21 @@ class TestNovedades(Base):
         whatsnew.mark_seen(["1.9.0", "../../etc", "v1.8.0", None, 7])
         self.assertEqual(whatsnew.seen_versions(), ["1.9.0"])
         self.assertEqual(whatsnew.unseen(), [])
+
+    def test_marcar_ignora_versiones_que_no_son_novedades_conocidas(self):
+        self.con_fecha("1.9.0")
+        r = self.client.post("/api/whats-new/seen",
+                             json={"versions": ["99.0.0", "9" * 5000 + ".0.0", "1.8.99"]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["seen"], [])
+        self.assertEqual(self.client.get("/api/whats-new").json()["seen"], [])
+
+    def test_changelog_con_utf8_invalido_no_rompe(self):
+        with open(self.ruta, "wb") as fh:
+            fh.write(b"# Cambios\n\n## 1.9.0 \xff\xfe\n- **Algo**: x\n")
+        self.assertEqual(whatsnew.releases(), [])
+        r = self.client.get("/api/whats-new")
+        self.assertEqual(r.status_code, 200)
 
     def test_sin_changelog_no_rompe(self):
         with mock.patch.object(whatsnew, "CHANGELOG", "/no/existe/CHANGELOG.md"):

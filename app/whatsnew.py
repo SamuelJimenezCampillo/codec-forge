@@ -11,6 +11,7 @@ principio de los tiempos.
 import json
 import os
 import re
+import threading
 
 from . import db, version
 
@@ -20,6 +21,9 @@ CHANGELOG = os.environ.get(
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "CHANGELOG.md"),
 )
 META_KEY = "whats_new_seen"
+_LOCK = threading.Lock()
+_MAX_VERSION = 32
+_MAX_SEEN = 500
 
 # versiones que se vuelven a enseñar una vez junto a la siguiente
 # (la 1.7.0 estrena el panel de novedades; en la 1.7.1 sale de nuevo con ella)
@@ -32,14 +36,14 @@ _VER = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 def _key(v):
-    return tuple(int(x) for x in v.split("."))
+    return tuple(int(x) if len(x) <= 9 else 10 ** 9 for x in v.split("."))
 
 
 def _read_changelog():
     try:
         with open(CHANGELOG, encoding="utf-8") as fh:
             return fh.read()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return ""
 
 
@@ -88,7 +92,9 @@ def _parse_seen(raw):
         data = []
     if not isinstance(data, list):
         return []
-    return sorted({v for v in data if isinstance(v, str) and _VER.match(v)}, key=_key)
+    return sorted({v for v in data
+                   if isinstance(v, str) and len(v) <= _MAX_VERSION and _VER.match(v)},
+                  key=_key)
 
 
 def seen_versions():
@@ -140,14 +146,19 @@ def unseen():
 
 def mark_seen(versions):
     """Apunta como vistas las versiones indicadas. Devuelve la lista guardada."""
+    validas = {r["version"] for r in available()}
     limpias = sorted({v for v in (versions or [])
-                      if isinstance(v, str) and _VER.match(v)}, key=_key)
-    conn = db.connect()
-    try:
-        seen = _parse_seen(db.get_meta(conn, META_KEY))
-        union = sorted(set(seen) | set(limpias), key=_key)
-        db.set_meta(conn, META_KEY, json.dumps(union))
-        conn.commit()
-    finally:
-        conn.close()
+                      if isinstance(v, str) and len(v) <= _MAX_VERSION
+                      and _VER.match(v) and v in validas}, key=_key)
+    with _LOCK:
+        conn = db.connect()
+        try:
+            seen = _parse_seen(db.get_meta(conn, META_KEY))
+            union = sorted(set(seen) | set(limpias), key=_key)
+            if len(union) > _MAX_SEEN:
+                union = union[-_MAX_SEEN:]
+            db.set_meta(conn, META_KEY, json.dumps(union))
+            conn.commit()
+        finally:
+            conn.close()
     return union
