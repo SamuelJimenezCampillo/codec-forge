@@ -4,7 +4,6 @@
 
 - **Novedades al actualizar**: al actualizar, un cartel enseña lo nuevo de
   cada versión y lo ya visto no vuelve a salir.
-
 - **Las copias de `_Originales` ya no caducan por defecto**: se guardan siempre
   salvo que pongas días en Ajustes → Conversión → «Borrar esas copias a los
   (días)» (`0` = guardarlas siempre). Al lado, **Borrar copias ahora** las borra

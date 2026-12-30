@@ -7230,6 +7230,7 @@ function pendingFromParams(p) {
    nueva, una página por versión (de la más antigua a la más nueva). Lo visto
    se apunta en el servidor para no repetirlo; la versión del pie abre todas. */
 const NEWS = { list: [], i: 0, mark: [] };
+const NEWS_CHANGELOG = "https://github.com/SamuelJimenezCampillo/codec-forge/blob/main/CHANGELOG.md";
 
 function newsDate(d) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || "");
@@ -7276,7 +7277,9 @@ function newsRender() {
   // con una sola versión no hay pestañas: la cabecera lleva la etiqueta
   const etiqueta = varias ? "" : `<span class="newsver on">v${esc(r.version)}</span>`;
   $("#newsbody").innerHTML = `<div class="newsh">${etiqueta}` +
-    `<span class="dim small">${esc(newsDate(r.date))}</span></div><ul class="newslist">${newsItems(r.body)}</ul>`;
+    `<span class="dim small">${esc(newsDate(r.date))}</span></div><ul class="newslist">${newsItems(r.body)}</ul>` +
+    `<p class="newsmore"><a href="${NEWS_CHANGELOG}" target="_blank" rel="noopener">` +
+    `${L("Ver el changelog completo", "See the full changelog")} ↗</a></p>`;
   $("#newsstep").textContent = L(`${NEWS.i + 1} de ${NEWS.list.length}`,
     `${NEWS.i + 1} of ${NEWS.list.length}`);
   $("#newsprev").hidden = NEWS.i === 0;

@@ -690,6 +690,9 @@ input.invalid{border-color:var(--h264) !important;box-shadow:0 0 0 1px var(--h26
 .newslist code{font-family:var(--font-mono);font-size:var(--text-sm);background:var(--panel2);
   border:1px solid var(--line);border-radius:var(--radius-xs);padding:0 var(--space-1)}
 .newslist b{color:var(--txt)}
+.newsmore{margin:var(--space-3) 0 0;font-size:var(--text-md)}
+.newsmore a{color:var(--accent);text-decoration:none}
+.newsmore a:hover{text-decoration:underline}
 .newsfoot{justify-content:flex-end}
 .newsfoot #newsstep{margin-right:auto}
 
