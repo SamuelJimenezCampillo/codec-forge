@@ -1,6 +1,6 @@
 # Cambios
 
-## Sin publicar
+## 1.7.1 — 2026-12-30
 
 - **Novedades al actualizar**: al subir de versión la web enseña un cartel con
   lo importante de cada versión nueva, una página por versión (de la más
