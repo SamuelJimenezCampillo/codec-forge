@@ -15,6 +15,7 @@ CHANGELOG = """# Cambios
 - **No debe salir**: todavía no está publicado.
 
 ## 1.9.0 — 2026-12-30
+
 > - **Resumen**: lo importante en una línea.
 > - **Otra**: segunda línea del resumen.
 

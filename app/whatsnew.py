@@ -57,7 +57,7 @@ def releases():
         elif cur is not None:
             # la cita (>) al principio es el resumen del cartel; el resto, el detalle
             q = re.match(r"^>\s?(.*)$", line)
-            if q and not cur["body"]:
+            if q and not "\n".join(cur["body"]).strip():
                 cur["summary"].append(q.group(1))
             else:
                 cur["body"].append(line)
